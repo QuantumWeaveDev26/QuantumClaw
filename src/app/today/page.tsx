@@ -343,6 +343,7 @@ export default function QuantumClawApp() {
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [polishingDraft, setPolishingDraft] = useState(false);
   const [approvalsExpanded, setApprovalsExpanded] = useState(true);
   const [assistantInput, setAssistantInput] = useState('');
   const [assistantBusy, setAssistantBusy] = useState(false);
@@ -903,6 +904,40 @@ export default function QuantumClawApp() {
       days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
       prompt: '',
     });
+  };
+
+  const handlePolishDraft = async (
+    rawText: string,
+    chat: ClawChat | null,
+    onResult: (polished: string) => void
+  ) => {
+    const trimmed = rawText.trim();
+    if (!trimmed || polishingDraft) return;
+    setPolishingDraft(true);
+    try {
+      const res = await fetch('/api/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Rewrite and polish this WhatsApp reply to ${chat?.name || 'my contact'} so it sounds natural, warm, concise, and professional. Return ONLY the polished message text with no quotes or explanation:\n\n${trimmed}`,
+          source: 'web_agent',
+        }),
+      });
+      const data = await res.json();
+      const polished = String(data?.reply || '').trim().replace(/^["']|["']$/g, '');
+      if (polished && !polished.startsWith('*Matching WhatsApp')) {
+        onResult(polished);
+        showToast('Draft polished', 'success');
+      } else {
+        // Clean local polish fallback (capitalize + clean spacing)
+        const clean = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+        onResult(clean);
+      }
+    } catch {
+      showToast('Could not polish draft', 'error');
+    } finally {
+      setPolishingDraft(false);
+    }
   };
 
   const handleToggleApp = async (app: ConnectedApp) => {
@@ -1811,9 +1846,19 @@ export default function QuantumClawApp() {
                         className="flex-1 resize-none rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] px-3.5 py-2.5 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                       />
                       <button
+                        type="button"
+                        disabled={polishingDraft || !replyText.trim()}
+                        onClick={() => handlePolishDraft(replyText, selectedChat, setReplyText)}
+                        title="Polish draft with AI"
+                        className="h-10 px-3 rounded-xl border border-[#E5E7EB] bg-white text-[#111827] text-xs font-medium hover:bg-[#F8F9FA] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${polishingDraft ? 'animate-pulse' : ''}`} />
+                        Polish
+                      </button>
+                      <button
                         type="submit"
                         disabled={sendingReply || !replyText.trim()}
-                        className="h-10 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
+                        className="h-10 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
                         {sendingReply ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2052,45 +2097,57 @@ export default function QuantumClawApp() {
                     No WhatsApp chats match your filter.
                   </div>
                 ) : (
-                  filteredInboxChats.map((chat) => {
-                    const active = selectedInboxChat?.id === chat.id;
-                    return (
-                      <button
-                        key={chat.id}
-                        type="button"
-                        onClick={() => setInboxChatId(chat.id)}
-                        className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
-                          active ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-medium text-[#111827] truncate">
-                            {chat.name}
-                          </span>
-                          <span className="text-[11px] text-[#9CA3AF] shrink-0">
-                            {formatShortTime(chat.lastTimestamp)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#6B7280] truncate mt-0.5">
-                          {chat.lastMessage || 'No messages'}
-                        </p>
-                        <div className="flex items-center gap-1.5 mt-2">
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#111827] font-medium">
-                            {triageLabel(chat.triage)}
-                          </span>
-                          <span
-                            className={`text-[10px] px-2 py-0.5 rounded-full ${
-                              chat.permission === 'blocked'
-                                ? 'bg-red-50 text-[#DC2626]'
-                                : 'bg-[#F4F4F6] text-[#6B7280]'
-                            }`}
-                          >
-                            {permissionLabel(chat.permission)}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })
+                  [...filteredInboxChats]
+                    .sort((a, b) => {
+                      const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
+                      const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;
+                      return bSelf - aSelf;
+                    })
+                    .map((chat) => {
+                      const active = selectedInboxChat?.id === chat.id;
+                      const isSelf = chat.name.toLowerCase().includes('(you)');
+                      return (
+                        <button
+                          key={chat.id}
+                          type="button"
+                          onClick={() => setInboxChatId(chat.id)}
+                          className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
+                            active ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium text-[#111827] truncate flex items-center gap-1.5">
+                              {isSelf && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111827] text-white font-medium">
+                                  Pinned
+                                </span>
+                              )}
+                              {chat.name}
+                            </span>
+                            <span className="text-[11px] text-[#9CA3AF] shrink-0">
+                              {formatShortTime(chat.lastTimestamp)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#6B7280] truncate mt-0.5">
+                            {chat.lastMessage || 'No messages'}
+                          </p>
+                          <div className="flex items-center gap-1.5 mt-2">
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#111827] font-medium">
+                              {triageLabel(chat.triage)}
+                            </span>
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-full ${
+                                chat.permission === 'blocked'
+                                  ? 'bg-red-50 text-[#DC2626]'
+                                  : 'bg-[#F4F4F6] text-[#6B7280]'
+                              }`}
+                            >
+                              {permissionLabel(chat.permission)}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
                 )}
               </div>
             </section>
@@ -2180,9 +2237,19 @@ export default function QuantumClawApp() {
                       className="flex-1 h-10 px-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-sm focus:bg-white focus:outline-none focus:border-[#111827]"
                     />
                     <button
+                      type="button"
+                      disabled={polishingDraft || !inboxReply.trim()}
+                      onClick={() => handlePolishDraft(inboxReply, selectedInboxChat, setInboxReply)}
+                      title="Polish draft with AI"
+                      className="h-10 px-3 rounded-xl border border-[#E5E7EB] bg-white text-[#111827] text-xs font-medium hover:bg-[#F8F9FA] disabled:opacity-40 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${polishingDraft ? 'animate-pulse' : ''}`} />
+                      Polish
+                    </button>
+                    <button
                       type="submit"
                       disabled={sendingReply || !inboxReply.trim()}
-                      className="h-10 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-10 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
                       <Send className="w-3.5 h-3.5" />
                       Send
@@ -2195,6 +2262,111 @@ export default function QuantumClawApp() {
                 </div>
               )}
             </section>
+
+            {/* Right Pane in Inbox: OPEN MATTERS + Contextual QuantumClaw Assistant (Perisclaw 3-pane parity) */}
+            <aside className="w-[340px] shrink-0 border-l border-[#E5E7EB] bg-white hidden xl:flex flex-col min-h-0">
+              <div className="h-14 px-4 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-[#10B981]" />
+                  <span className="text-xs font-semibold text-[#111827]">QuantumClaw Assistant</span>
+                </div>
+                <span className="text-[10px] uppercase tracking-wider text-[#6B7280]">
+                  {selectedInboxChat ? 'Chat-scoped' : 'Ready'}
+                </span>
+              </div>
+
+              {/* OPEN MATTERS */}
+              <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#FAFAFB]">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] mb-2">
+                  Open Matters
+                </p>
+                {selectedInboxChat ? (
+                  <div className="p-2.5 rounded-xl bg-white border border-[#E5E7EB]">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          selectedInboxChat.triage === 'needs_you'
+                            ? 'bg-rose-500'
+                            : selectedInboxChat.triage === 'waiting'
+                              ? 'bg-amber-500'
+                              : 'bg-emerald-500'
+                        }`}
+                      />
+                      <span className="text-xs font-medium text-[#111827] truncate">
+                        {triageLabel(selectedInboxChat.triage)} · {selectedInboxChat.name}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#6B7280] mt-1 line-clamp-2">
+                      {selectedInboxChat.commitmentNote ||
+                        selectedInboxChat.lastMessage ||
+                        'No open commitments detected.'}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#9CA3AF]">Select a chat to view open matters.</p>
+                )}
+              </div>
+
+              {/* Assistant Thread */}
+              <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+                {agentHistory.length === 0 ? (
+                  <div className="py-10 text-center px-3">
+                    <p className="text-xs font-medium text-[#111827]">
+                      Tell QuantumClaw what to do about this chat, or ask anything.
+                    </p>
+                    <p className="text-[11px] text-[#6B7280] mt-1">
+                      Summarize history, draft a reply, check Gmail/Sheets, or search across all 342 chats.
+                    </p>
+                  </div>
+                ) : (
+                  agentHistory.slice(-14).map((item, idx) => (
+                    <div
+                      key={`${item.time}-${idx}`}
+                      className={`flex ${item.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`max-w-[88%] rounded-2xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
+                          item.role === 'user'
+                            ? 'bg-[#111827] text-white'
+                            : 'bg-[#F4F4F6] text-[#111827]'
+                        }`}
+                      >
+                        {item.text}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  if (selectedInboxChat) {
+                    setSelectedChatId(selectedInboxChat.id);
+                  }
+                  handleAssistantSend(e);
+                }}
+                className="p-3 border-t border-[#E5E7EB] flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={assistantInput}
+                  onChange={(e) => setAssistantInput(e.target.value)}
+                  placeholder="Tell QuantumClaw what to do…"
+                  className="flex-1 h-9 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-xs focus:bg-white focus:outline-none focus:border-[#111827]"
+                />
+                <button
+                  type="submit"
+                  disabled={assistantBusy || !assistantInput.trim()}
+                  className="h-9 w-9 rounded-xl bg-[#111827] text-white flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0"
+                >
+                  {assistantBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </form>
+            </aside>
           </div>
         )}
 
