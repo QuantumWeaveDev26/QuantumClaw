@@ -5,7 +5,7 @@ import {
   ClawWorkspace,
   WikiEntry,
 } from './types';
-import { getActiveSkillsPrompt, getSkillById } from './skills';
+import { getActiveSkillsPrompt, getSkillById, listSkills } from './skills';
 
 const WORKER_SEND_URL = process.env.WA_WORKER_URL
   ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
@@ -595,6 +595,48 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
+  // 2b. Help cheat sheet right inside WhatsApp
+  if (/^(help|commands|\?)$/i.test(cleanPrompt)) {
+    return {
+      reply: [
+        `*${state.settings.brandName} — WhatsApp Commands*`,
+        `_(1,010+ AI skills are auto-loaded in the background — just ask naturally!)_`,
+        '',
+        '• *morning briefing* — Daily digest of chats, missions & approvals',
+        '• *radar* / *who is waiting* — Needs You / Waiting / Later triage',
+        '• *draft message to [Name] saying [text]* — Drafts with approval guardrail',
+        '• *approve* / *👍* or *reject* — Send or discard the latest draft',
+        '• *mission: [goal]* — Track a multi-day autonomous follow-up goal',
+        '• *save to wiki: [note]* — Store SOPs, pricing, or links in memory',
+        '• *block [Name]* / *unblock [Name]* — Hide personal chats from AI',
+        '• *Voice notes* — Speak in English, Hindi, or Kannada!',
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  // 2c. Block / Unblock / Read-Only privacy commands right inside WhatsApp
+  const privMatch = cleanPrompt.match(/^(block|unblock|read[\s-]?only)\s+(?:chat\s+)?(.+)$/i);
+  if (privMatch) {
+    const mode = privMatch[1].toLowerCase();
+    const targetName = privMatch[2].trim();
+    const chat = findMatchingChat(state, targetName);
+    if (!chat) {
+      return {
+        reply: `Could not find a synced chat matching *${targetName}*.`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    chat.permission = mode === 'block' ? 'blocked' : mode === 'unblock' ? 'read_write' : 'read_only';
+    return {
+      reply: `Privacy updated: *${chat.name}* is now set to *${chat.permission.replace('_', ' ').toUpperCase()}*.`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
   // 3. Morning Briefing
   if (
     /\b(morning\s+briefing|daily\s+brief|brief\s+me|start\s+my\s+day|executive\s+briefing)\b/i.test(
@@ -793,17 +835,25 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // 8. Generative AI Reasoning (with Active Skills + Workspace Context) + Local Fallback
-  const skillsPrompt = getActiveSkillsPrompt(state);
+  // 8. Generative AI Reasoning (Auto-Matched Skills from 1,010 catalog + Workspace Context) + Local Fallback
+  const manualSkillsPrompt = getActiveSkillsPrompt(state);
+  const autoMatched = listSkills({ q: cleanPrompt, limit: 3 });
+  const autoSkillsBlock =
+    autoMatched.items.length > 0
+      ? `AUTO-MATCHED SKILLS FROM CATALOG (1,010 skills):\n${autoMatched.items
+          .map((s) => `- [${s.category}] ${s.name}: ${s.description}`)
+          .join('\n')}`
+      : '';
   const workspaceContext = buildWorkspaceContext(state);
 
   const systemPrompt = [
-    `You are ${state.settings.brandName}, an executive WhatsApp AI chief-of-staff inspired by Perisclaw.`,
-    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided workspace context and enabled skills.',
+    `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw). Everything happens inside WhatsApp — never tell the user to open a web dashboard.`,
+    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided workspace context and auto-matched skills.',
     'Never claim you already sent an external WhatsApp message unless an approval draft was explicitly sent.',
     '',
     workspaceContext,
-    skillsPrompt ? `\n${skillsPrompt}` : '',
+    manualSkillsPrompt ? `\n${manualSkillsPrompt}` : '',
+    autoSkillsBlock ? `\n${autoSkillsBlock}` : '',
   ]
     .filter(Boolean)
     .join('\n');
