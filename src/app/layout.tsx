@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'QuantumClaw — Autonomous WhatsApp Executive AI OS',
+  title: 'QuantumClaw — Your Executive Assistant on WhatsApp',
   description:
-    'Perisclaw-class WhatsApp Executive AI Agent with Commitment Radar, Approval-First Guardrails, Autonomous Missions, Personal Wiki, and 1,010+ Open-Source Skills.',
+    'WhatsApp-native Executive AI Assistant with Commitment Radar, Approval-First Guardrails, Autonomous Missions, Browser Vault, and MCP.',
 };
 
 export default function RootLayout({
@@ -13,8 +13,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="h-full">
-      <body className="h-full bg-[#f8fafc] text-slate-900 antialiased overflow-hidden">
+    <html lang="en" className="scroll-smooth">
+      <body className="min-h-screen bg-[#FAFAFA] text-[#111827] antialiased overflow-x-hidden">
         {children}
       </body>
     </html>

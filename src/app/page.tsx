@@ -16,34 +16,34 @@ import {
 
 export default function QuantumClawLandingPage() {
   return (
-    <div className="min-h-screen bg-[#07090D] text-white selection:bg-emerald-500/30">
-      {/* Top Navbar (Perisclaw Dark Minimalist Style) */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#07090D]/80 backdrop-blur-md">
+    <div className="min-h-screen bg-[#FAFAFA] text-[#111827] selection:bg-emerald-100 selection:text-emerald-900">
+      {/* Minimal Sticky Navbar */}
+      <header className="sticky top-0 z-40 border-b border-[#E5E7EB] bg-white/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
           <Link href="/" className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 text-[#07090D] font-black shadow-[0_0_20px_rgba(16,185,129,0.45)]">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#111827] text-emerald-400">
               <Sparkles className="h-4 w-4" />
             </span>
-            <span className="text-base font-bold tracking-tight text-white">quantumclaw</span>
+            <span className="text-base font-bold tracking-tight text-[#111827]">QuantumClaw</span>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
-            <a href="#features" className="hover:text-white transition-colors">Features</a>
-            <a href="#how-it-works" className="hover:text-white transition-colors">How it works</a>
-            <a href="#security" className="hover:text-white transition-colors">Security</a>
-            <a href="#pricing" className="hover:text-white transition-colors">Pricing</a>
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#6B7280]">
+            <a href="#features" className="hover:text-[#111827] transition-colors">Features</a>
+            <a href="#how-it-works" className="hover:text-[#111827] transition-colors">How it works</a>
+            <a href="#security" className="hover:text-[#111827] transition-colors">Security</a>
+            <a href="#pricing" className="hover:text-[#111827] transition-colors">Pricing</a>
           </nav>
 
           <div className="flex items-center gap-3">
             <Link
               href="/login"
-              className="hidden sm:inline-block text-sm font-medium text-slate-300 hover:text-white transition-colors"
+              className="hidden sm:inline-block text-sm font-medium text-[#4B5563] hover:text-[#111827] transition-colors"
             >
               Sign in
             </Link>
             <Link
               href="/login"
-              className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#07090D] hover:bg-slate-200 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#111827] px-4 py-2 text-sm font-semibold text-white hover:bg-black transition-colors"
             >
               Start for free <ArrowRight className="h-3.5 w-3.5" />
             </Link>
@@ -51,108 +51,109 @@ export default function QuantumClawLandingPage() {
         </div>
       </header>
 
-      {/* Hero Section */}
-      <section className="relative overflow-hidden px-6 pt-20 pb-24 text-center">
-        {/* Ambient glow */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto h-[420px] max-w-3xl rounded-full bg-gradient-to-tr from-emerald-500/20 via-teal-400/10 to-indigo-500/20 blur-3xl" />
-
-        <div className="relative mx-auto max-w-4xl space-y-6">
-          <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-4 py-1.5 text-xs font-medium text-slate-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Built by QuantumWeave AI · Isolated Container Architecture
+      {/* Editorial Minimal Hero */}
+      <section className="px-6 pt-20 pb-20 text-center bg-gradient-to-b from-white to-[#FAFAFA]">
+        <div className="mx-auto max-w-4xl space-y-6">
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-4 py-1.5 text-xs font-medium text-[#4B5563] shadow-xs">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            Built by QuantumWeave AI · Isolated Private Assistant
           </div>
 
-          <h1 className="text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08] text-white">
+          <h1 className="text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08] text-[#111827]">
             Meet QuantumClaw.
             <br />
-            <span className="italic font-normal text-slate-300">Your Executive Assistant</span>
+            <span className="font-serif-heading italic font-normal text-[#4B5563]">Your Executive Assistant</span>
             <br />
-            On <span className="text-emerald-400">WhatsApp</span>
+            On <span className="text-emerald-600">WhatsApp</span>
           </h1>
 
-          <p className="mx-auto max-w-2xl text-base sm:text-lg text-slate-400 leading-relaxed">
-            Not another clunky chatbot. QuantumClaw <em className="text-slate-200">lives</em> inside your WhatsApp —
-            with full context of your conversations, commitments, voice notes (English, Hindi &amp; Kannada), and
-            approval-first safety guardrails.
+          <p className="mx-auto max-w-2xl text-base sm:text-lg text-[#4B5563] leading-relaxed">
+            Not another clunky chatbot. QuantumClaw <em className="text-[#111827] font-medium">lives</em> inside your
+            WhatsApp — with full context of your conversations, commitments, voice notes (English, Hindi &amp; Kannada),
+            and approval-first safety guardrails.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <Link
               href="/login"
-              className="inline-flex items-center gap-2 rounded-full bg-white px-6 py-3.5 text-sm font-bold text-[#07090D] hover:bg-slate-200 transition-all shadow-lg"
+              className="inline-flex items-center gap-2 rounded-full bg-[#111827] px-6 py-3.5 text-sm font-semibold text-white hover:bg-black transition-all shadow-sm"
             >
               Start for free <ArrowRight className="h-4 w-4" />
             </Link>
             <a
               href="#how-it-works"
-              className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-6 py-3.5 text-sm font-semibold text-white hover:bg-white/10 transition-colors"
+              className="inline-flex items-center gap-2 rounded-full border border-[#D1D5DB] bg-white px-6 py-3.5 text-sm font-semibold text-[#111827] hover:bg-[#F4F4F6] transition-colors"
             >
               See how it works
             </a>
           </div>
-          <p className="text-xs text-slate-500">Start your 7-day free trial · No card required · Works with your existing WhatsApp</p>
+          <p className="text-xs text-[#6B7280]">
+            Start your 7-day free trial · No card required · Works with your existing WhatsApp
+          </p>
         </div>
 
-        {/* Visual Product Preview Card */}
-        <div className="relative mx-auto mt-16 max-w-5xl rounded-2xl border border-white/10 bg-[#0F141B] p-4 sm:p-6 shadow-2xl text-left">
+        {/* Clean White Product Preview Card */}
+        <div className="mx-auto mt-14 max-w-5xl rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-6 shadow-sm text-left">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-3">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+            <div className="rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#111827]">
                 <span>Today · Commitment Radar</span>
-                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">Live</span>
+                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                  Live
+                </span>
               </div>
               <div className="space-y-2 text-xs">
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5">
-                  <div className="font-semibold text-amber-200">Needs You (3)</div>
-                  <p className="text-slate-400 mt-0.5">Rakesh asked for revised pricing quote · 14m ago</p>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+                  <div className="font-semibold text-amber-900">Needs You (3)</div>
+                  <p className="text-[#4B5563] mt-0.5">Rakesh asked for revised pricing quote · 14m ago</p>
                 </div>
-                <div className="rounded-lg border border-sky-500/20 bg-sky-500/10 p-2.5">
-                  <div className="font-semibold text-sky-200">Waiting (5)</div>
-                  <p className="text-slate-400 mt-0.5">Vendor agreement sign-off · Auto follow-up Fri 5 PM</p>
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5">
+                  <div className="font-semibold text-sky-900">Waiting (5)</div>
+                  <p className="text-[#4B5563] mt-0.5">Vendor agreement sign-off · Auto follow-up Fri 5 PM</p>
                 </div>
-                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
-                  <div className="font-semibold text-slate-300">Morning Briefing</div>
-                  <p className="text-slate-400 mt-0.5">Sent to your Self-Chat daily at 9:30 AM IST</p>
+                <div className="rounded-lg border border-[#E5E7EB] bg-white p-2.5">
+                  <div className="font-semibold text-[#111827]">Morning Briefing</div>
+                  <p className="text-[#6B7280] mt-0.5">Sent to your Self-Chat daily at 9:30 AM IST</p>
                 </div>
               </div>
             </div>
 
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                <MessageSquare className="h-4 w-4" /> WhatsApp &ldquo;Message Yourself&rdquo;
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                <MessageSquare className="h-4 w-4 text-emerald-600" /> WhatsApp &ldquo;Message Yourself&rdquo;
               </div>
               <div className="space-y-2 text-xs">
-                <div className="ml-auto max-w-[85%] rounded-xl bg-emerald-600/30 border border-emerald-500/30 px-3 py-2 text-emerald-50">
+                <div className="ml-auto max-w-[85%] rounded-xl bg-[#111827] px-3 py-2 text-white">
                   Draft a polite reply to Rakesh confirming our 4 PM slot today
                 </div>
-                <div className="max-w-[92%] rounded-xl bg-white/10 border border-white/10 px-3 py-2 text-slate-200 space-y-1.5">
-                  <p className="font-semibold text-emerald-300">Approval Draft Ready</p>
-                  <p>&ldquo;Hi Rakesh, confirming our quick 10-min call today at 4:00 PM IST. Looking forward!&rdquo;</p>
-                  <p className="text-[11px] text-slate-400">Reply 👍 or &ldquo;send&rdquo; to deliver.</p>
+                <div className="max-w-[92%] rounded-xl bg-white border border-[#E5E7EB] px-3 py-2 text-[#111827] space-y-1 shadow-2xs">
+                  <p className="font-semibold text-emerald-700">Approval Draft Ready</p>
+                  <p className="text-[#374151]">
+                    &ldquo;Hi Rakesh, confirming our quick 10-min call today at 4:00 PM IST. Looking forward!&rdquo;
+                  </p>
+                  <p className="text-[11px] text-[#6B7280]">Reply 👍 or &ldquo;send&rdquo; to deliver.</p>
                 </div>
-                <div className="ml-auto w-fit rounded-xl bg-emerald-600/30 border border-emerald-500/30 px-3 py-1.5 text-sm">
-                  👍
-                </div>
+                <div className="ml-auto w-fit rounded-xl bg-[#111827] px-3 py-1 text-sm text-white">👍</div>
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-3">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+            <div className="rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[#111827]">
                 <span>Autonomous Missions &amp; MCP</span>
-                <Cpu className="h-4 w-4 text-indigo-400" />
+                <Cpu className="h-4 w-4 text-[#4B5563]" />
               </div>
-              <div className="space-y-2 text-xs text-slate-300">
-                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
-                  <div className="font-semibold text-white">Mission: Close Proposal</div>
-                  <p className="text-slate-400 mt-0.5">Checks in every 24h until signed · Alerts on pushback</p>
+              <div className="space-y-2 text-xs">
+                <div className="rounded-lg border border-[#E5E7EB] bg-white p-2.5">
+                  <div className="font-semibold text-[#111827]">Mission: Close Proposal</div>
+                  <p className="text-[#6B7280] mt-0.5">Checks in every 24h until signed · Alerts on pushback</p>
                 </div>
-                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
-                  <div className="font-semibold text-white">MCP Connected</div>
-                  <p className="text-slate-400 mt-0.5">Claude, ChatGPT &amp; Cursor can query your WhatsApp safely</p>
+                <div className="rounded-lg border border-[#E5E7EB] bg-white p-2.5">
+                  <div className="font-semibold text-[#111827]">MCP Connected</div>
+                  <p className="text-[#6B7280] mt-0.5">Claude, ChatGPT &amp; Cursor query your WhatsApp safely</p>
                 </div>
-                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
-                  <div className="font-semibold text-white">Voice Notes (EN / HI / KN)</div>
-                  <p className="text-slate-400 mt-0.5">Speak naturally — transcribed via Sarvam Saaras v3</p>
+                <div className="rounded-lg border border-[#E5E7EB] bg-white p-2.5">
+                  <div className="font-semibold text-[#111827]">Voice Notes (EN / HI / KN)</div>
+                  <p className="text-[#6B7280] mt-0.5">Speak naturally — transcribed via Sarvam Saaras v3</p>
                 </div>
               </div>
             </div>
@@ -161,11 +162,13 @@ export default function QuantumClawLandingPage() {
       </section>
 
       {/* Core Features Grid */}
-      <section id="features" className="border-t border-white/10 px-6 py-20">
+      <section id="features" className="border-t border-[#E5E7EB] bg-white px-6 py-20">
         <div className="mx-auto max-w-6xl space-y-12">
           <div className="max-w-2xl space-y-3">
-            <h2 className="text-3xl font-bold tracking-tight">Everything an executive assistant does — right inside WhatsApp</h2>
-            <p className="text-slate-400 text-sm sm:text-base">
+            <h2 className="text-3xl font-bold tracking-tight text-[#111827]">
+              Everything an executive assistant does — right inside WhatsApp
+            </h2>
+            <p className="text-[#6B7280] text-sm sm:text-base">
               No separate bot number. Link your own WhatsApp as a Linked Device and let QuantumClaw keep your chats,
               follow-ups, and commitments organized 24/7.
             </p>
@@ -206,12 +209,15 @@ export default function QuantumClawLandingPage() {
             ].map((f) => {
               const Icon = f.icon;
               return (
-                <div key={f.title} className="rounded-2xl border border-white/10 bg-[#0F141B] p-6 space-y-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 border border-white/10 text-emerald-400">
+                <div
+                  key={f.title}
+                  className="rounded-2xl border border-[#E5E7EB] bg-[#FAFAFA] p-6 space-y-3 hover:border-[#D1D5DB] transition-colors"
+                >
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white border border-[#E5E7EB] text-[#111827]">
                     <Icon className="h-5 w-5" />
                   </div>
-                  <h3 className="text-base font-bold text-white">{f.title}</h3>
-                  <p className="text-sm text-slate-400 leading-relaxed">{f.desc}</p>
+                  <h3 className="text-base font-bold text-[#111827]">{f.title}</h3>
+                  <p className="text-sm text-[#4B5563] leading-relaxed">{f.desc}</p>
                 </div>
               );
             })}
@@ -220,34 +226,36 @@ export default function QuantumClawLandingPage() {
       </section>
 
       {/* 3-Step How It Works */}
-      <section id="how-it-works" className="border-t border-white/10 bg-[#0B0F15] px-6 py-20">
+      <section id="how-it-works" className="border-t border-[#E5E7EB] bg-[#FAFAFA] px-6 py-20">
         <div className="mx-auto max-w-5xl space-y-12">
           <div className="text-center space-y-2">
-            <h2 className="text-3xl font-bold tracking-tight">Live in under 60 seconds</h2>
-            <p className="text-slate-400 text-sm sm:text-base">Zero API approvals. Works directly with your existing WhatsApp.</p>
+            <h2 className="text-3xl font-bold tracking-tight text-[#111827]">Live in under 60 seconds</h2>
+            <p className="text-[#6B7280] text-sm sm:text-base">
+              Zero API approvals. Works directly with your existing WhatsApp.
+            </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {[
               {
                 step: '01',
                 title: 'Sign in & Add Your Number',
-                desc: 'Create your isolated QuantumClaw container and enter your WhatsApp number.',
+                desc: 'Open your isolated QuantumClaw workspace and enter your WhatsApp number.',
               },
               {
                 step: '02',
                 title: 'Scan One QR Code',
-                desc: 'Link via WhatsApp → Linked Devices. Your personal/family chats stay 100% protected by Blocked Chats.',
+                desc: 'Link via WhatsApp → Linked Devices. Personal and family chats stay protected by Blocked Chats.',
               },
               {
                 step: '03',
                 title: 'Say "hello" in Message Yourself',
-                desc: 'Complete the 30-second welcome interview inside WhatsApp — and manage your entire day by text or voice note.',
+                desc: 'Complete the 30-second welcome interview inside WhatsApp — and run your day by text or voice note.',
               },
             ].map((s) => (
-              <div key={s.step} className="rounded-2xl border border-white/10 bg-[#111720] p-6 space-y-2">
-                <span className="text-xs font-bold tracking-widest text-emerald-400">STEP {s.step}</span>
-                <h3 className="text-lg font-bold text-white">{s.title}</h3>
-                <p className="text-sm text-slate-400 leading-relaxed">{s.desc}</p>
+              <div key={s.step} className="rounded-2xl border border-[#E5E7EB] bg-white p-6 space-y-2 shadow-2xs">
+                <span className="text-xs font-bold tracking-widest text-emerald-600">STEP {s.step}</span>
+                <h3 className="text-lg font-bold text-[#111827]">{s.title}</h3>
+                <p className="text-sm text-[#4B5563] leading-relaxed">{s.desc}</p>
               </div>
             ))}
           </div>
@@ -255,20 +263,22 @@ export default function QuantumClawLandingPage() {
       </section>
 
       {/* Security & Privacy */}
-      <section id="security" className="border-t border-white/10 px-6 py-20">
-        <div className="mx-auto max-w-5xl rounded-3xl border border-white/10 bg-gradient-to-br from-[#0F141B] to-[#0B1218] p-8 sm:p-12">
+      <section id="security" className="border-t border-[#E5E7EB] bg-white px-6 py-20">
+        <div className="mx-auto max-w-5xl rounded-3xl border border-[#E5E7EB] bg-[#F8F9FA] p-8 sm:p-12">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
             <div className="space-y-4">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
                 <Lock className="h-3.5 w-3.5" /> Private by Architecture
               </div>
-              <h2 className="text-3xl font-bold tracking-tight">Isolated container per user. Your chats stay yours.</h2>
-              <p className="text-sm text-slate-400 leading-relaxed">
+              <h2 className="text-3xl font-bold tracking-tight text-[#111827]">
+                Isolated container per user. Your chats stay yours.
+              </h2>
+              <p className="text-sm text-[#4B5563] leading-relaxed">
                 Every QuantumClaw instance runs in its own isolated container with zero cross-tenant sharing, strict
                 per-chat permissions, and a global emergency &ldquo;Pause all sending&rdquo; switch.
               </p>
             </div>
-            <ul className="space-y-3 text-sm text-slate-200">
+            <ul className="space-y-3 text-sm text-[#374151]">
               {[
                 'Per-chat Read & Write, Read-Only, or Blocked privacy firewall',
                 'WhatsApp Groups ignored by default',
@@ -277,7 +287,7 @@ export default function QuantumClawLandingPage() {
                 'Scoped MCP grants (Read-only default) with 1-click Revoke',
               ].map((item) => (
                 <li key={item} className="flex items-start gap-2.5">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
                   <span>{item}</span>
                 </li>
               ))}
@@ -287,21 +297,23 @@ export default function QuantumClawLandingPage() {
       </section>
 
       {/* Pricing / CTA */}
-      <section id="pricing" className="border-t border-white/10 px-6 py-20 text-center">
+      <section id="pricing" className="border-t border-[#E5E7EB] bg-[#FAFAFA] px-6 py-20 text-center">
         <div className="mx-auto max-w-3xl space-y-6">
-          <h2 className="text-3xl sm:text-4xl font-bold tracking-tight">Ready to put an AI chief-of-staff inside your WhatsApp?</h2>
-          <p className="text-slate-400 text-sm sm:text-base">
+          <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-[#111827]">
+            Ready to put an AI chief-of-staff inside your WhatsApp?
+          </h2>
+          <p className="text-[#6B7280] text-sm sm:text-base">
             Start with a 7-day free trial internally or deploy a dedicated private container for your team.
           </p>
           <div className="pt-2">
             <Link
               href="/login"
-              className="inline-flex items-center gap-2 rounded-full bg-white px-7 py-3.5 text-sm font-bold text-[#07090D] hover:bg-slate-200 transition-colors"
+              className="inline-flex items-center gap-2 rounded-full bg-[#111827] px-7 py-3.5 text-sm font-semibold text-white hover:bg-black transition-colors"
             >
               Start for free <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
-          <div className="flex items-center justify-center gap-4 text-xs text-slate-500 pt-2">
+          <div className="flex items-center justify-center gap-4 text-xs text-[#6B7280] pt-2">
             <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> 60-sec setup</span>
             <span>·</span>
             <span>No separate WhatsApp number needed</span>
@@ -311,7 +323,7 @@ export default function QuantumClawLandingPage() {
         </div>
       </section>
 
-      <footer className="border-t border-white/10 px-6 py-8 text-center text-xs text-slate-500">
+      <footer className="border-t border-[#E5E7EB] bg-white px-6 py-8 text-center text-xs text-[#6B7280]">
         © {new Date().getFullYear()} QuantumClaw by QuantumWeave AI / BrandMint AI · All rights reserved.
       </footer>
     </div>
