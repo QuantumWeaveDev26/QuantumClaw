@@ -445,7 +445,31 @@ async function captureQrScreenshot() {
   return withPageLock('qr-screenshot', async () => {
     const p = await ensureBrowser();
     if (!p) throw new Error('Browser not available');
-    const buf = await p.screenshot({ type: 'png', fullPage: false });
+    // Crop directly onto the WhatsApp QR canvas/container so it fills the card crisply for instant phone scanning
+    const qrEl =
+      (await p.$('div[data-ref] canvas')) ||
+      (await p.$('canvas[aria-label*="Scan" i]')) ||
+      (await p.$('div[data-ref]')) ||
+      (await p.$('canvas'));
+    let buf;
+    if (qrEl) {
+      const box = await qrEl.boundingBox().catch(() => null);
+      if (box && box.width >= 120 && box.height >= 120) {
+        const pad = 16;
+        buf = await p.screenshot({
+          type: 'png',
+          clip: {
+            x: Math.max(0, box.x - pad),
+            y: Math.max(0, box.y - pad),
+            width: box.width + pad * 2,
+            height: box.height + pad * 2,
+          },
+        });
+      }
+    }
+    if (!buf) {
+      buf = await p.screenshot({ type: 'png', fullPage: false });
+    }
     qrCapturedAt = new Date().toISOString();
     return buf;
   });
