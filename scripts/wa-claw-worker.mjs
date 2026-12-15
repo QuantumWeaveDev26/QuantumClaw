@@ -462,40 +462,140 @@ async function fetchAndCacheAvatarLocally(jid, chatId) {
   }
 }
 
+const CONTACTS_CACHE_PATH = path.join(DATA_DIR, 'baileys-contacts.json');
+
+function loadContactsCache() {
+  try {
+    if (!fs.existsSync(CONTACTS_CACHE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(CONTACTS_CACHE_PATH, 'utf-8'));
+    for (const [jid, val] of Object.entries(raw || {})) {
+      contactsByJid.set(jid, val);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function saveContactsCache() {
+  try {
+    const obj = Object.fromEntries(contactsByJid.entries());
+    fs.writeFileSync(CONTACTS_CACHE_PATH, JSON.stringify(obj), 'utf-8');
+  } catch {
+    // ignore
+  }
+}
+
+loadContactsCache();
+
 async function fetchAllWorkspaceAvatars() {
   if (!sock || !waLoggedIn) return { ok: false, updated: 0 };
   const ws = readWorkspaceLocal();
   if (!ws || !Array.isArray(ws.chats)) return { ok: false, updated: 0 };
 
-  let updated = 0;
-  const targets = ws.chats
-    .filter((c) => !c.avatarUrl || !c.avatarUrl.startsWith('/api/wa-bridge/media/avatars/'))
-    .slice(0, 120);
+  // 1. Build name -> phone / group JID lookup from Baileys contacts, groups & existing phone chats
+  const nameToPhone = new Map();
+  for (const [jid, c] of contactsByJid.entries()) {
+    if (!jid.endsWith('@s.whatsapp.net')) continue;
+    const phone = jidToPhone(jid);
+    const nm = (c?.name || c?.verifiedName || c?.notify || '').trim().toLowerCase();
+    if (nm && phone.length >= 10 && phone.length <= 13) nameToPhone.set(nm, phone);
+  }
+  for (const c of ws.chats) {
+    const phone = normalizePhone(c.phone || '');
+    const nm = (c.name || '').trim().toLowerCase();
+    if (nm && phone.length >= 10 && phone.length <= 13 && !nameToPhone.has(nm)) {
+      nameToPhone.set(nm, phone);
+    }
+  }
+  const nameToGroupJid = new Map();
+  for (const [gid, subject] of groupNamesByJid.entries()) {
+    if (subject) nameToGroupJid.set(subject.trim().toLowerCase(), gid);
+  }
 
-  for (const chat of targets) {
-    if (!sock || !waLoggedIn) break;
+  // 2. Backfill missing phones/group JIDs on legacy slug chats & merge exact-name duplicates
+  const byMergedKey = new Map();
+  let mergedCount = 0;
+  for (const chat of ws.chats) {
+    const lowerName = (chat.name || '').trim().toLowerCase();
+    if (!chat.phone && !chat.isGroup) {
+      if (nameToGroupJid.has(lowerName)) {
+        const gid = nameToGroupJid.get(lowerName);
+        chat.isGroup = true;
+        chat.id = `group-${gid.split('@')[0]}`;
+      } else if (nameToPhone.has(lowerName)) {
+        chat.phone = nameToPhone.get(lowerName);
+      }
+    }
+
+    const dedupeKey =
+      chat.isGroup && chat.id.startsWith('group-')
+        ? chat.id
+        : chat.phone && normalizePhone(chat.phone).length >= 10
+          ? normalizePhone(chat.phone)
+          : chat.id;
+
+    const existing = byMergedKey.get(dedupeKey);
+    if (!existing) {
+      byMergedKey.set(dedupeKey, chat);
+    } else {
+      mergedCount++;
+      if (!existing.avatarUrl && chat.avatarUrl) existing.avatarUrl = chat.avatarUrl;
+      if (existing.name.startsWith('+') && !chat.name.startsWith('+')) existing.name = chat.name;
+      const msgMap = new Map((existing.messages || []).map((m) => [m.id, m]));
+      for (const m of chat.messages || []) {
+        if (!msgMap.has(m.id)) msgMap.set(m.id, m);
+      }
+      existing.messages = Array.from(msgMap.values())
+        .sort((a, b) => Date.parse(a.timestamp || '0') - Date.parse(b.timestamp || '0'))
+        .slice(-2000);
+    }
+  }
+  ws.chats = Array.from(byMergedKey.values());
+
+  // 3. Collect ALL chats with a resolvable JID that don't have a local cached DP yet
+  const targets = [];
+  for (const chat of ws.chats) {
+    if (chat.avatarUrl && chat.avatarUrl.startsWith('/api/wa-bridge/media/avatars/')) continue;
     const digits = normalizePhone(chat.phone || chat.id);
     let jid = '';
     if (chat.isGroup && chat.id.startsWith('group-')) {
       jid = `${chat.id.slice(6)}@g.us`;
     } else if (digits.length >= 10 && digits.length <= 13) {
       jid = `${digits}@s.whatsapp.net`;
-    } else {
-      continue;
     }
-
-    const localUrl = await fetchAndCacheAvatarLocally(jid, chat.id);
-    if (localUrl) {
-      chat.avatarUrl = localUrl;
-      updated++;
-    }
+    if (jid) targets.push({ chat, jid });
   }
 
-  if (updated > 0) {
+  let updated = 0;
+  for (let i = 0; i < Math.min(targets.length, 300); i += 8) {
+    if (!sock || !waLoggedIn) break;
+    const slice = targets.slice(i, i + 8);
+    await Promise.all(
+      slice.map(async ({ chat, jid }) => {
+        const localUrl = await fetchAndCacheAvatarLocally(jid, chat.id);
+        if (localUrl) {
+          chat.avatarUrl = localUrl;
+          updated++;
+        }
+      })
+    );
+  }
+
+  if (updated > 0 || mergedCount > 0) {
+    const avatarByChatId = new Map(ws.chats.filter((c) => c.avatarUrl).map((c) => [c.id, c.avatarUrl]));
+    const avatarByName = new Map(
+      ws.chats.filter((c) => c.avatarUrl).map((c) => [c.name.trim().toLowerCase(), c.avatarUrl])
+    );
+    for (const m of ws.matters || []) {
+      const av = avatarByChatId.get(m.chatId) || avatarByName.get((m.chatName || '').trim().toLowerCase());
+      if (av) m.avatarUrl = av;
+    }
     fs.writeFileSync(WORKSPACE_PATH, JSON.stringify(ws, null, 2), 'utf-8');
-    log(`Cached ${updated} real WhatsApp DP avatars locally in data/media/avatars/.`);
+    log(
+      `Cached ${updated} real WhatsApp DP avatars locally (merged ${mergedCount} duplicate rows, total valid targets=${targets.length}).`
+    );
   }
-  return { ok: true, updated };
+  return { ok: true, updated, mergedCount, totalTargets: targets.length };
 }
 
 async function fetchProfilePicturesInBackground(jids) {
@@ -893,6 +993,7 @@ async function connectBaileys() {
           verifiedName: c.verifiedName || contactsByJid.get(c.id)?.verifiedName,
         });
       }
+      saveContactsCache();
       scheduleFlushToApp(2000);
     });
 
@@ -914,7 +1015,9 @@ async function connectBaileys() {
         const res = ingestWhatsAppMessage(waMsg, { queueMedia: true });
         if (!res) continue;
 
-        if (type === 'notify') {
+        // Multi-device self-chat messages from WhatsApp Desktop arrive as type 'append' or 'notify'
+        const isSelf = isSelfJid(waMsg?.key?.remoteJid);
+        if (type === 'notify' || (type === 'append' && isSelf)) {
           await handleSelfChatCommand(waMsg, res.info).catch((err) =>
             log(`Self-chat command error: ${err?.message || err}`)
           );
