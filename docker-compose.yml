@@ -1,0 +1,15 @@
+services:
+  quantumclaw:
+    build: .
+    container_name: quantumclaw-agent
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    volumes:
+      - quantumclaw_data:/data
+    shm_size: "1gb"
+
+volumes:
+  quantumclaw_data:

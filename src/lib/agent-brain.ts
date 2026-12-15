@@ -1,0 +1,825 @@
+import {
+  ApprovalDraft,
+  ClawChat,
+  ClawMission,
+  ClawWorkspace,
+  WikiEntry,
+} from './types';
+import { getActiveSkillsPrompt, getSkillById } from './skills';
+
+const WORKER_SEND_URL = process.env.WA_WORKER_URL
+  ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
+  : 'http://127.0.0.1:3011/send-direct';
+
+export interface SendDispatchResult {
+  ok: boolean;
+  error?: string;
+}
+
+export async function dispatchWhatsAppSend(
+  phone: string,
+  message: string
+): Promise<SendDispatchResult> {
+  const digits = phone.replace(/\D/g, '');
+  if (!digits) {
+    return { ok: false, error: 'Missing target phone number.' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(WORKER_SEND_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: digits, message }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return {
+        ok: false,
+        error: text || `WhatsApp worker returned HTTP ${res.status}`,
+      };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (data.ok === false) {
+      return { ok: false, error: data.error || 'WhatsApp worker rejected send.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to reach WhatsApp worker';
+    return {
+      ok: false,
+      error: `WhatsApp worker offline (${msg}). Start worker on 127.0.0.1:3011 to deliver live messages.`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function formatIstNow(): string {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
+function normalizeDigits(val: string): string {
+  return val.replace(/\D/g, '');
+}
+
+function findMatchingChat(state: ClawWorkspace, target: string): ClawChat | undefined {
+  const clean = target.trim().toLowerCase();
+  const digits = normalizeDigits(target);
+  if (!clean && !digits) return undefined;
+
+  return (
+    state.chats.find(
+      (c) =>
+        (digits.length >= 7 && normalizeDigits(c.phone).endsWith(digits.slice(-10))) ||
+        c.name.toLowerCase() === clean
+    ) ||
+    state.chats.find(
+      (c) =>
+        clean.length >= 2 &&
+        (c.name.toLowerCase().includes(clean) || clean.includes(c.name.toLowerCase()))
+    )
+  );
+}
+
+export function buildCommitmentRadar(state: ClawWorkspace): string {
+  const activeChats = state.chats.filter((c) => c.permission !== 'blocked');
+  const needsYou = activeChats.filter((c) => c.triage === 'needs_you');
+  const waiting = activeChats.filter((c) => c.triage === 'waiting');
+  const later = activeChats.filter((c) => c.triage === 'later');
+  const pendingApprovals = state.approvals.filter((a) => a.status === 'pending');
+
+  const lines: string[] = [
+    `*${state.settings.brandName} — Commitment Radar & Triage*`,
+    `_${formatIstNow()} IST_`,
+    '',
+    `*Needs You (${needsYou.length})*`,
+  ];
+
+  if (needsYou.length === 0) {
+    lines.push('• Clear — no chats urgently waiting on your reply.');
+  } else {
+    for (const c of needsYou.slice(0, 8)) {
+      const note = c.commitmentNote ? ` — ${c.commitmentNote}` : '';
+      const snippet = c.lastMessage ? ` ("${c.lastMessage.slice(0, 80)}")` : '';
+      lines.push(`• *${c.name}* (${c.phone || 'no phone'})${note}${snippet}`);
+    }
+  }
+
+  lines.push('', `*Waiting On Others (${waiting.length})*`);
+  if (waiting.length === 0) {
+    lines.push('• None currently marked as waiting.');
+  } else {
+    for (const c of waiting.slice(0, 8)) {
+      const note = c.commitmentNote ? ` — ${c.commitmentNote}` : '';
+      lines.push(`• *${c.name}*${note}`);
+    }
+  }
+
+  lines.push('', `*Later / Parked:* ${later.length} chat(s)`);
+  lines.push(`*Pending Approvals:* ${pendingApprovals.length} draft(s)`);
+
+  if (pendingApprovals.length > 0) {
+    const latest = pendingApprovals[0];
+    lines.push(
+      `  ↳ Latest draft to *${latest.targetName}*: "${latest.message.slice(0, 90)}" (reply *approve* or *reject*)`
+    );
+  }
+
+  return lines.join('\n');
+}
+
+export function buildMorningBriefing(state: ClawWorkspace): string {
+  const activeChats = state.chats.filter((c) => c.permission !== 'blocked');
+  const needsYou = activeChats.filter((c) => c.triage === 'needs_you');
+  const waiting = activeChats.filter((c) => c.triage === 'waiting');
+  const later = activeChats.filter((c) => c.triage === 'later');
+  const pendingApprovals = state.approvals.filter((a) => a.status === 'pending');
+  const activeMissions = state.missions.filter(
+    (m) => m.status === 'active' || m.status === 'waiting_reply' || m.status === 'escalated'
+  );
+
+  const lines: string[] = [
+    `*Good Morning, ${state.settings.ownerName}*`,
+    `*${state.settings.brandName} Executive Briefing* • _${formatIstNow()} IST_`,
+    '',
+    `*1. Needs Your Reply (${needsYou.length})*`,
+  ];
+
+  if (needsYou.length === 0) {
+    lines.push('• Inbox zero on priority chats.');
+  } else {
+    for (const c of needsYou.slice(0, 6)) {
+      const detail = c.commitmentNote || c.lastMessage || 'Follow up needed';
+      lines.push(`• *${c.name}*: ${detail.slice(0, 100)}`);
+    }
+  }
+
+  lines.push('', `*2. Waiting / Commitments (${waiting.length})*`);
+  if (waiting.length === 0) {
+    lines.push('• No open commitments waiting on others.');
+  } else {
+    for (const c of waiting.slice(0, 5)) {
+      lines.push(`• *${c.name}*: ${(c.commitmentNote || c.lastMessage || 'Awaiting response').slice(0, 90)}`);
+    }
+  }
+
+  lines.push('', `*3. Pending Approval Drafts (${pendingApprovals.length})*`);
+  if (pendingApprovals.length === 0) {
+    lines.push('• No drafts awaiting approval.');
+  } else {
+    for (const a of pendingApprovals.slice(0, 4)) {
+      lines.push(`• To *${a.targetName}*: "${a.message.slice(0, 85)}"`);
+    }
+  }
+
+  lines.push('', `*4. Active Missions (${activeMissions.length})*`);
+  if (activeMissions.length === 0) {
+    lines.push('• No active multi-day missions right now.');
+  } else {
+    for (const m of activeMissions.slice(0, 5)) {
+      lines.push(`• *${m.title}* [${m.status}] — ${m.targetName || 'Unassigned'} (Due: ${m.deadlineIst || 'TBD'})`);
+    }
+  }
+
+  lines.push(
+    '',
+    `_Parked: ${later.length} chats • Wiki entries: ${state.wiki.length} • Active Skills: ${state.enabledSkillIds.length}_`
+  );
+
+  return lines.join('\n');
+}
+
+function searchWiki(state: ClawWorkspace, query: string): WikiEntry[] {
+  const terms = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+
+  if (terms.length === 0) return state.wiki.slice(0, 3);
+
+  const scored = state.wiki
+    .map((entry) => {
+      const hay = `${entry.title} ${entry.category} ${entry.content} ${entry.tags.join(' ')}`.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (entry.title.toLowerCase().includes(term)) score += 3;
+        if (entry.tags.some((t) => t.toLowerCase().includes(term))) score += 2;
+        if (hay.includes(term)) score += 1;
+      }
+      return { entry, score };
+    })
+    .filter((s) => s.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return scored.slice(0, 4).map((s) => s.entry);
+}
+
+function searchChats(state: ClawWorkspace, query: string): ClawChat[] {
+  const terms = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+  if (terms.length === 0) return [];
+
+  return state.chats
+    .filter((c) => c.permission !== 'blocked')
+    .filter((c) => {
+      const hay = `${c.name} ${c.phone} ${c.commitmentNote || ''} ${c.lastMessage}`.toLowerCase();
+      return terms.some((t) => hay.includes(t));
+    })
+    .slice(0, 4);
+}
+
+function buildWorkspaceContext(state: ClawWorkspace): string {
+  const needsYou = state.chats
+    .filter((c) => c.permission !== 'blocked' && c.triage === 'needs_you')
+    .slice(0, 10)
+    .map((c) => `- ${c.name} (${c.phone}): ${c.commitmentNote || c.lastMessage}`)
+    .join('\n');
+
+  const waiting = state.chats
+    .filter((c) => c.permission !== 'blocked' && c.triage === 'waiting')
+    .slice(0, 10)
+    .map((c) => `- ${c.name} (${c.phone}): ${c.commitmentNote || c.lastMessage}`)
+    .join('\n');
+
+  const missions = state.missions
+    .slice(0, 8)
+    .map((m) => `- ${m.title} [${m.status}] target=${m.targetName} deadline=${m.deadlineIst}: ${m.goal}`)
+    .join('\n');
+
+  const wiki = state.wiki
+    .slice(0, 12)
+    .map((w) => `- [${w.category}] ${w.title}: ${w.content}${w.url ? ` (${w.url})` : ''}`)
+    .join('\n');
+
+  const pendingApprovals = state.approvals
+    .filter((a) => a.status === 'pending')
+    .slice(0, 5)
+    .map((a) => `- id=${a.id} to=${a.targetName} (${a.targetPhone}): "${a.message}"`)
+    .join('\n');
+
+  return [
+    `OWNER: ${state.settings.ownerName} (${state.settings.ownerPhone})`,
+    `APPROVAL_FIRST_MODE: ${state.settings.approvalFirstMode ? 'ON (never send without owner approval)' : 'OFF'}`,
+    `NEEDS_YOU_CHATS:\n${needsYou || '(none)'}`,
+    `WAITING_CHATS:\n${waiting || '(none)'}`,
+    `PENDING_APPROVALS:\n${pendingApprovals || '(none)'}`,
+    `MISSIONS:\n${missions || '(none)'}`,
+    `PERSONAL_WIKI:\n${wiki || '(none)'}`,
+  ].join('\n\n');
+}
+
+async function callOpenAI(
+  apiKey: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        temperature: 0.3,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGemini(
+  apiKey: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: { temperature: 0.3 },
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+    };
+    return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callSarvam(
+  apiKey: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch('https://api.sarvam.ai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-subscription-key': apiKey,
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'sarvam-m',
+        reasoning_effort: 'low',
+        temperature: 0.3,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      choices?: { message?: { content?: string } }[];
+    };
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callConfiguredLlm(
+  state: ClawWorkspace,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<{ text: string; provider: 'openai' | 'gemini' | 'sarvam' } | null> {
+  const openaiKey = (state.settings.openaiApiKey || process.env.OPENAI_API_KEY || '').trim();
+  const geminiKey = (state.settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  const sarvamKey = (state.settings.sarvamApiKey || process.env.SARVAM_API_KEY || '').trim();
+  const pref = state.settings.aiProvider || 'auto';
+
+  const order: ('openai' | 'gemini' | 'sarvam')[] =
+    pref === 'openai'
+      ? ['openai', 'gemini', 'sarvam']
+      : pref === 'gemini'
+      ? ['gemini', 'openai', 'sarvam']
+      : pref === 'sarvam'
+      ? ['sarvam', 'openai', 'gemini']
+      : ['openai', 'gemini', 'sarvam'];
+
+  for (const provider of order) {
+    if (provider === 'openai' && openaiKey) {
+      const text = await callOpenAI(openaiKey, systemPrompt, userPrompt);
+      if (text) return { text, provider: 'openai' };
+    }
+    if (provider === 'gemini' && geminiKey) {
+      const text = await callGemini(geminiKey, systemPrompt, userPrompt);
+      if (text) return { text, provider: 'gemini' };
+    }
+    if (provider === 'sarvam' && sarvamKey) {
+      const text = await callSarvam(sarvamKey, systemPrompt, userPrompt);
+      if (text) return { text, provider: 'sarvam' };
+    }
+  }
+
+  return null;
+}
+
+function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): string {
+  const wikiHits = searchWiki(state, prompt);
+  const chatHits = searchChats(state, prompt);
+  const enabledSkills = state.enabledSkillIds
+    .map((id) => getSkillById(id))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+  const lines: string[] = [];
+
+  if (wikiHits.length > 0) {
+    lines.push('*From Your Personal Wiki:*');
+    for (const w of wikiHits.slice(0, 3)) {
+      lines.push(`• *${w.title}* [${w.category}]: ${w.content}${w.url ? ` (${w.url})` : ''}`);
+    }
+    lines.push('');
+  }
+
+  if (chatHits.length > 0) {
+    lines.push('*Relevant Chats:*');
+    for (const c of chatHits.slice(0, 3)) {
+      lines.push(`• *${c.name}* [${c.triage}]: ${c.commitmentNote || c.lastMessage}`);
+    }
+    lines.push('');
+  }
+
+  if (enabledSkills.length > 0) {
+    const promptLower = prompt.toLowerCase();
+    const matchedSkills = enabledSkills.filter((s) => {
+      const words = `${s.name} ${s.category} ${s.description}`.toLowerCase();
+      return promptLower
+        .split(/\s+/)
+        .filter((w) => w.length >= 4)
+        .some((w) => words.includes(w));
+    });
+    const skillsToShow = matchedSkills.length > 0 ? matchedSkills : enabledSkills.slice(0, 3);
+    lines.push(
+      `*Active Skills Context (${enabledSkills.length} enabled):* ${skillsToShow
+        .map((s) => `\`${s.name}\``)
+        .join(', ')}`
+    );
+    lines.push('');
+  }
+
+  if (lines.length === 0) {
+    lines.push(
+      `*${state.settings.brandName} Local Executive Engine* is ready.`,
+      '',
+      'Try quick commands:',
+      '• *morning briefing* — executive daily summary',
+      '• *radar* — Needs You / Waiting / Later triage',
+      '• *message Rahul saying We are on track for 4 PM* — creates an approval-first draft',
+      '• *approve* or *reject* — resolve the latest pending draft',
+      '• *mission: Follow up with Acme on signed proposal by Friday* — launch a multi-day mission',
+      '• *save to wiki: Q2 Pricing — Starter ₹24,999, Pro ₹59,999* — store knowledge',
+      '',
+      '_Tip: Add an OpenAI, Gemini, or Sarvam API key in Settings for full generative AI & skill execution._'
+    );
+  } else {
+    lines.push(
+      '_Running in fast local mode (no LLM API key active). Add OpenAI, Gemini, or Sarvam in Settings for full generative synthesis._'
+    );
+  }
+
+  return lines.join('\n');
+}
+
+export interface RunAgentParams {
+  prompt: string;
+  senderName?: string;
+  senderPhone?: string;
+  source?: 'self_chat' | 'mission' | 'automation' | 'web_agent';
+  state: ClawWorkspace;
+}
+
+export interface RunAgentResult {
+  reply: string;
+  provider: 'openai' | 'gemini' | 'sarvam' | 'local';
+  createdApproval?: ApprovalDraft;
+  createdMission?: ClawMission;
+  createdWiki?: WikiEntry;
+  approvedDraft?: ApprovalDraft;
+  rejectedDraft?: ApprovalDraft;
+  mutated: boolean;
+}
+
+export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAgentResult> {
+  const { state, source = 'web_agent' } = params;
+  const prefix = (state.settings.commandPrefix || '/qclaw').trim();
+
+  let cleanPrompt = (params.prompt || '').trim();
+  if (prefix && cleanPrompt.toLowerCase().startsWith(prefix.toLowerCase())) {
+    cleanPrompt = cleanPrompt.slice(prefix.length).trim();
+  }
+
+  const lower = cleanPrompt.toLowerCase();
+  const now = new Date().toISOString();
+
+  // 1. Approve pending draft
+  if (
+    /^(approve|send|yes\s*send|👍|✅|ok\s*send)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)
+  ) {
+    const idMatch = cleanPrompt.match(/^(?:approve|send)\s+([a-z0-9_-]+)$/i);
+    const targetId = idMatch?.[1];
+    const draft = targetId
+      ? state.approvals.find((a) => a.status === 'pending' && a.id === targetId)
+      : state.approvals.find((a) => a.status === 'pending');
+
+    if (!draft) {
+      return {
+        reply: 'No pending approval drafts right now.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
+    const sendRes = await dispatchWhatsAppSend(draft.targetPhone, draft.message);
+    draft.resolvedAt = now;
+    if (sendRes.ok) {
+      draft.status = 'approved_sent';
+      draft.error = undefined;
+      return {
+        reply: `Approved and sent to *${draft.targetName}* (${draft.targetPhone}):\n"${draft.message}"`,
+        provider: 'local',
+        approvedDraft: draft,
+        mutated: true,
+      };
+    } else {
+      draft.status = 'failed';
+      draft.error = sendRes.error;
+      return {
+        reply: `Draft for *${draft.targetName}* was approved, but delivery failed: ${sendRes.error}`,
+        provider: 'local',
+        approvedDraft: draft,
+        mutated: true,
+      };
+    }
+  }
+
+  // 2. Reject pending draft
+  if (/^(reject|cancel|discard|👎|❌)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)) {
+    const idMatch = cleanPrompt.match(/^(?:reject|cancel|discard)\s+([a-z0-9_-]+)$/i);
+    const targetId = idMatch?.[1];
+    const draft = targetId
+      ? state.approvals.find((a) => a.status === 'pending' && a.id === targetId)
+      : state.approvals.find((a) => a.status === 'pending');
+
+    if (!draft) {
+      return {
+        reply: 'No pending approval drafts to reject.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
+    draft.status = 'rejected';
+    draft.resolvedAt = now;
+    return {
+      reply: `Discarded draft to *${draft.targetName}*. Nothing was sent.`,
+      provider: 'local',
+      rejectedDraft: draft,
+      mutated: true,
+    };
+  }
+
+  // 3. Morning Briefing
+  if (
+    /\b(morning\s+briefing|daily\s+brief|brief\s+me|start\s+my\s+day|executive\s+briefing)\b/i.test(
+      lower
+    ) ||
+    lower === 'briefing'
+  ) {
+    return {
+      reply: buildMorningBriefing(state),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  // 4. Commitment Radar & Triage
+  if (
+    /\b(commitment\s*radar|triage|commitments|needs\s+you|pending\s+replies|who\s+is\s+waiting)\b/i.test(
+      lower
+    ) ||
+    lower === 'radar'
+  ) {
+    return {
+      reply: buildCommitmentRadar(state),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  // 5. Create Multi-Day Mission (`mission: ...`)
+  const missionMatch = cleanPrompt.match(/^(?:new\s+|create\s+)?mission\s*[:\-]\s*(.+)$/i);
+  if (missionMatch) {
+    const body = missionMatch[1].trim();
+    const byMatch = body.match(/\bby\s+([^,.]+)$/i);
+    const deadlineIst = byMatch ? byMatch[1].trim() : 'In 48 hours IST';
+    const withMatch = body.match(/\b(?:with|to|for)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/);
+    const targetName = withMatch ? withMatch[1].trim() : 'Unassigned';
+    const matchedChat = targetName !== 'Unassigned' ? findMatchingChat(state, targetName) : undefined;
+
+    const mission: ClawMission = {
+      id: `mission-${Date.now()}`,
+      title: body.length > 56 ? `${body.slice(0, 56)}...` : body,
+      goal: body,
+      targetName: matchedChat?.name || targetName,
+      targetPhone: matchedChat?.phone || '',
+      deadlineIst,
+      status: 'active',
+      requireApproval: state.settings.approvalFirstMode,
+      checkInIntervalHours: 24,
+      log: [{ time: now, note: `Mission created via ${source}.` }],
+      createdAt: now,
+    };
+
+    state.missions.unshift(mission);
+    return {
+      reply: [
+        `*Mission Activated:* ${mission.title}`,
+        `• Target: *${mission.targetName}*${mission.targetPhone ? ` (${mission.targetPhone})` : ''}`,
+        `• Deadline: ${mission.deadlineIst}`,
+        `• Guardrail: ${mission.requireApproval ? 'Approval-First ON' : 'Autonomous Send'}`,
+      ].join('\n'),
+      provider: 'local',
+      createdMission: mission,
+      mutated: true,
+    };
+  }
+
+  // 5b. List missions
+  if (/^(list\s+|show\s+|active\s+)?missions$/i.test(lower)) {
+    if (state.missions.length === 0) {
+      return {
+        reply: 'No missions yet. Start one with `mission: Follow up with <Name> on <Goal> by <Deadline>`.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const lines = [
+      `*Missions (${state.missions.length})*`,
+      ...state.missions.slice(0, 10).map(
+        (m) => `• *${m.title}* [${m.status}] — ${m.targetName || 'Unassigned'} (Due: ${m.deadlineIst || 'TBD'})`
+      ),
+    ];
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
+  }
+
+  // 6. Save to Personal Wiki (`save to wiki: ...`)
+  const wikiMatch = cleanPrompt.match(
+    /^(?:save\s+to\s+wiki|wiki\s+save|add\s+to\s+wiki|remember)\s*[:\-]\s*(.+)$/i
+  );
+  if (wikiMatch) {
+    const raw = wikiMatch[1].trim();
+    const urlMatch = raw.match(/https?:\/\/\S+/i);
+    const parts = raw.split(/\s+[—\-]\s+|:\s+/);
+    const title = parts.length > 1 ? parts[0].trim().slice(0, 80) : raw.slice(0, 60);
+    const content = parts.length > 1 ? parts.slice(1).join(' — ').trim() : raw;
+
+    const entry: WikiEntry = {
+      id: `wiki-${Date.now()}`,
+      title,
+      category: urlMatch ? 'Link' : 'Note',
+      content,
+      url: urlMatch ? urlMatch[0] : undefined,
+      tags: title
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, '')
+        .split(/\s+/)
+        .filter((t) => t.length >= 3)
+        .slice(0, 5),
+      createdAt: now,
+    };
+
+    state.wiki.unshift(entry);
+    return {
+      reply: `*Saved to Personal Wiki:*\n• *${entry.title}* [${entry.category}]\n• ${entry.content}`,
+      provider: 'local',
+      createdWiki: entry,
+      mutated: true,
+    };
+  }
+
+  // 7. Approval-First Outbound Draft (`message/reply/send/tell/draft ...`)
+  const sendMatch = cleanPrompt.match(
+    /^(?:draft\s+(?:a\s+)?(?:message|reply)\s+to|message|reply\s+to|send\s+(?:a\s+message\s+)?to|whatsapp|text|tell)\s+(.+?)\s+(?:saying|that|:)\s+(.+)$/i
+  );
+  if (sendMatch) {
+    const rawTarget = sendMatch[1].trim();
+    const messageBody = sendMatch[2].trim().replace(/^["']|["']$/g, '');
+    const matchedChat = findMatchingChat(state, rawTarget);
+
+    if (matchedChat && matchedChat.permission === 'blocked') {
+      return {
+        reply: `Blocked: *${matchedChat.name}* is set to \`blocked\` in chat permissions. Update permissions first to message them.`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
+    if (matchedChat && matchedChat.permission === 'read_only') {
+      return {
+        reply: `Read-Only Guardrail: *${matchedChat.name}* is set to \`read_only\`. Switch their permission to \`read_write\` in the dashboard to send messages.`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
+    const digits = normalizeDigits(rawTarget);
+    const targetPhone = matchedChat?.phone || (digits.length >= 7 ? digits : '');
+    const targetName = matchedChat?.name || rawTarget;
+
+    const draft: ApprovalDraft = {
+      id: `appr-${Date.now()}`,
+      targetPhone,
+      targetName,
+      message: messageBody,
+      reason: `Requested via ${source}${params.senderName ? ` by ${params.senderName}` : ''}`,
+      source,
+      status: 'pending',
+      createdAt: now,
+    };
+
+    state.approvals.unshift(draft);
+
+    if (!state.settings.approvalFirstMode && targetPhone) {
+      const sendRes = await dispatchWhatsAppSend(targetPhone, messageBody);
+      draft.resolvedAt = now;
+      if (sendRes.ok) {
+        draft.status = 'approved_sent';
+        return {
+          reply: `Sent directly (Approval-First OFF) to *${targetName}* (${targetPhone}):\n"${messageBody}"`,
+          provider: 'local',
+          createdApproval: draft,
+          mutated: true,
+        };
+      } else {
+        draft.status = 'failed';
+        draft.error = sendRes.error;
+        return {
+          reply: `Tried sending directly to *${targetName}*, but failed: ${sendRes.error}`,
+          provider: 'local',
+          createdApproval: draft,
+          mutated: true,
+        };
+      }
+    }
+
+    return {
+      reply: [
+        `*Approval Draft Created* (Guardrail ON)`,
+        `• To: *${targetName}*${targetPhone ? ` (${targetPhone})` : ' (add phone in Approvals before sending)'}`,
+        `• Draft: "${messageBody}"`,
+        '',
+        'Reply *approve* / *👍* to send, or *reject* to discard.',
+      ].join('\n'),
+      provider: 'local',
+      createdApproval: draft,
+      mutated: true,
+    };
+  }
+
+  // 8. Generative AI Reasoning (with Active Skills + Workspace Context) + Local Fallback
+  const skillsPrompt = getActiveSkillsPrompt(state);
+  const workspaceContext = buildWorkspaceContext(state);
+
+  const systemPrompt = [
+    `You are ${state.settings.brandName}, an executive WhatsApp AI chief-of-staff inspired by Perisclaw.`,
+    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided workspace context and enabled skills.',
+    'Never claim you already sent an external WhatsApp message unless an approval draft was explicitly sent.',
+    '',
+    workspaceContext,
+    skillsPrompt ? `\n${skillsPrompt}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const llmResult = await callConfiguredLlm(state, systemPrompt, cleanPrompt);
+  if (llmResult) {
+    return {
+      reply: llmResult.text,
+      provider: llmResult.provider,
+      mutated: false,
+    };
+  }
+
+  return {
+    reply: buildDeterministicFallbackReply(state, cleanPrompt),
+    provider: 'local',
+    mutated: false,
+  };
+}

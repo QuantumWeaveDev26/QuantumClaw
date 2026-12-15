@@ -1,0 +1,1286 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { chromium } from 'playwright-core';
+
+const execFileAsync = promisify(execFile);
+
+const PORT = 3011;
+const APP_PORT = process.env.PORT || 8080;
+const APP_BASE_URL = `http://127.0.0.1:${APP_PORT}`;
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+const PROFILE_DIR = path.join(DATA_DIR, 'wa-chrome-profile');
+const STATE_PATH = path.join(DATA_DIR, 'quantumclaw-state.json');
+const WA_URL = 'https://web.whatsapp.com';
+const SYNC_MAX_WAIT_MS = 10 * 60 * 1000; // Never interrupt WA chat sync for up to 10 minutes
+const STARTED_AT = Date.now();
+
+const DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
+
+/** @type {import('playwright-core').BrowserContext | null} */
+let context = null;
+/** @type {import('playwright-core').Page | null} */
+let page = null;
+let launching = false;
+let resetting = false;
+
+let waLoggedIn = false;
+let waState = 'booting'; // booting | qr_ready | syncing | logged_in | error | offline
+let syncStartedAt = null;
+let lastSyncAt = null;
+let lastActivityAt = null;
+let lastError = null;
+let qrCapturedAt = null;
+
+const stats = {
+  messagesHandled: 0,
+  voiceNotesTranscribed: 0,
+  approvalsResolved: 0,
+  chatsSynced: 0,
+  briefingsSent: 0,
+  watchdogRecoveries: 0,
+};
+
+// Track processed inbound message keys so we never reply twice
+const processedMsgKeys = new Set();
+const MAX_PROCESSED_KEYS = 2000;
+let initialMessageSeedDone = false;
+
+// Serialize Playwright page actions so background loops & HTTP requests never collide
+let pageQueue = Promise.resolve();
+function withPageLock(label, fn) {
+  const run = pageQueue.then(async () => {
+    try {
+      return await fn();
+    } catch (err) {
+      log(`Lock task [${label}] error: ${err?.message || err}`);
+      throw err;
+    }
+  });
+  pageQueue = run.catch(() => {});
+  return run;
+}
+
+function log(msg) {
+  const ts = new Date().toISOString();
+  console.log(`[wa-claw-worker ${ts}] ${msg}`);
+}
+
+function rememberMsgKey(key) {
+  processedMsgKeys.add(key);
+  if (processedMsgKeys.size > MAX_PROCESSED_KEYS) {
+    const first = processedMsgKeys.values().next().value;
+    if (first) processedMsgKeys.delete(first);
+  }
+}
+
+function normalizePhone(input) {
+  return String(input || '').replace(/[^\d]/g, '');
+}
+
+function phonesMatch(a, b) {
+  const na = normalizePhone(a);
+  const nb = normalizePhone(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 10 && nb.length >= 10) {
+    return na.slice(-10) === nb.slice(-10);
+  }
+  return false;
+}
+
+function getIstClock(date = new Date()) {
+  const istMs = date.getTime() + 5.5 * 60 * 60 * 1000;
+  const ist = new Date(istMs);
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const yyyy = ist.getUTCFullYear();
+  const mm = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(ist.getUTCDate()).padStart(2, '0');
+  const hh = String(ist.getUTCHours()).padStart(2, '0');
+  const min = String(ist.getUTCMinutes()).padStart(2, '0');
+  return {
+    dateStr: `${yyyy}-${mm}-${dd}`,
+    timeStr: `${hh}:${min}`,
+    day: days[ist.getUTCDay()],
+    iso: ist.toISOString(),
+  };
+}
+
+function readWorkspaceLocal() {
+  try {
+    if (fs.existsSync(STATE_PATH)) {
+      return JSON.parse(fs.readFileSync(STATE_PATH, 'utf-8'));
+    }
+  } catch (err) {
+    log(`Failed reading local workspace: ${err?.message || err}`);
+  }
+  return null;
+}
+
+function writeWorkspaceLocal(ws) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    ws.updatedAt = new Date().toISOString();
+    fs.writeFileSync(STATE_PATH, JSON.stringify(ws, null, 2), 'utf-8');
+  } catch (err) {
+    log(`Failed writing local workspace: ${err?.message || err}`);
+  }
+}
+
+async function fetchJson(url, options = {}, timeoutMs = 25000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text };
+    }
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveChromiumPath() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      // ignore
+    }
+  }
+  return undefined;
+}
+
+function clearStaleChromiumLocks(dir) {
+  const lockNames = [
+    'SingletonLock',
+    'SingletonCookie',
+    'SingletonSocket',
+    'DevToolsActivePort',
+    'lockfile',
+    path.join('Default', 'LOCK'),
+  ];
+  for (const name of lockNames) {
+    const target = path.join(dir, name);
+    try {
+      if (fs.existsSync(target) || fs.lstatSync(target)) {
+        fs.rmSync(target, { force: true });
+        log(`Cleared stale lockfile: ${name}`);
+      }
+    } catch {
+      // file does not exist
+    }
+  }
+}
+
+async function ensureBrowser({ forceNavigate = false } = {}) {
+  if (resetting) return null;
+  if (page && !page.isClosed() && context) {
+    if (forceNavigate) {
+      const url = page.url();
+      if (!url.startsWith(WA_URL)) {
+        await page.goto(WA_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      }
+    }
+    return page;
+  }
+
+  if (launching) {
+    // Wait briefly for in-flight launch
+    for (let i = 0; i < 30 && launching; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return page && !page.isClosed() ? page : null;
+  }
+
+  launching = true;
+  try {
+    fs.mkdirSync(PROFILE_DIR, { recursive: true });
+    clearStaleChromiumLocks(PROFILE_DIR);
+
+    const executablePath = resolveChromiumPath();
+    const headless = process.env.WA_HEADLESS !== 'false';
+    log(`Launching persistent Chromium (headless=${headless}, exe=${executablePath || 'playwright-default'})`);
+
+    context = await chromium.launchPersistentContext(PROFILE_DIR, {
+      executablePath,
+      headless,
+      userAgent: DESKTOP_UA,
+      viewport: { width: 1280, height: 860 },
+      locale: 'en-US',
+      timezoneId: 'Asia/Kolkata',
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--disable-blink-features=AutomationControlled',
+        '--window-size=1280,860',
+      ],
+    });
+
+    const pages = context.pages();
+    page = pages.length > 0 ? pages[0] : await context.newPage();
+
+    page.on('close', () => {
+      log('WhatsApp page closed.');
+      waLoggedIn = false;
+      waState = 'offline';
+    });
+
+    context.on('close', () => {
+      log('Chromium context closed.');
+      context = null;
+      page = null;
+      waLoggedIn = false;
+      waState = 'offline';
+    });
+
+    waState = 'booting';
+    lastError = null;
+    await page.goto(WA_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    lastActivityAt = new Date().toISOString();
+    log('Navigated to WhatsApp Web.');
+    return page;
+  } catch (err) {
+    lastError = err?.message || String(err);
+    waState = 'error';
+    log(`Browser launch failed: ${lastError}`);
+    return null;
+  } finally {
+    launching = false;
+  }
+}
+
+async function resetSession() {
+  resetting = true;
+  try {
+    log('Resetting WhatsApp session and wiping profile cache...');
+    waLoggedIn = false;
+    waState = 'booting';
+    syncStartedAt = null;
+    initialMessageSeedDone = false;
+    processedMsgKeys.clear();
+
+    if (context) {
+      try {
+        await context.close();
+      } catch {
+        // ignore close errors
+      }
+      context = null;
+      page = null;
+    }
+
+    await new Promise((r) => setTimeout(r, 800));
+    try {
+      fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
+    } catch (err) {
+      log(`Warning removing profile dir: ${err?.message || err}`);
+    }
+    fs.mkdirSync(PROFILE_DIR, { recursive: true });
+  } finally {
+    resetting = false;
+  }
+
+  await ensureBrowser({ forceNavigate: true });
+  return { ok: true, reset: true, waState };
+}
+
+async function inspectWhatsAppState(p) {
+  return p.evaluate(() => {
+    const bodyText = (document.body?.innerText || '').trim();
+    const lower = bodyText.toLowerCase();
+
+    const hasPaneSide = Boolean(document.querySelector('#pane-side'));
+    const hasChatSearch = Boolean(
+      document.querySelector('[data-testid="chat-list-search"]') ||
+        document.querySelector('div[contenteditable="true"][data-tab="3"]')
+    );
+    const hasQrCanvas = Boolean(
+      document.querySelector('canvas[aria-label*="Scan" i]') ||
+        document.querySelector('[data-testid="qrcode"] canvas') ||
+        document.querySelector('[data-ref] canvas')
+    );
+
+    const isSyncing =
+      lower.includes('loading your chats') ||
+      lower.includes('organizing messages') ||
+      lower.includes('downloading recent messages') ||
+      lower.includes('logging in') ||
+      lower.includes('connecting') && !hasPaneSide && !hasQrCanvas;
+
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
+    let useHereFound = false;
+    let reloadFound = false;
+    let qrReloadFound = false;
+
+    for (const btn of buttons) {
+      const txt = (btn.innerText || btn.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (!txt) continue;
+      if (txt === 'use here') useHereFound = true;
+      if (txt === 'reload' || txt === 'retry' || txt === 'retry now') reloadFound = true;
+      if (txt.includes('reload qr') || txt.includes('click to reload')) qrReloadFound = true;
+    }
+
+    return {
+      hasPaneSide,
+      hasChatSearch,
+      hasQrCanvas,
+      isSyncing,
+      useHereFound,
+      reloadFound,
+      qrReloadFound,
+      url: location.href,
+    };
+  });
+}
+
+async function runWatchdogTick() {
+  if (resetting || launching) return;
+  await withPageLock('watchdog', async () => {
+    const p = await ensureBrowser();
+    if (!p) return;
+
+    const info = await inspectWhatsAppState(p);
+
+    if (info.useHereFound) {
+      log('Watchdog: detected "Use Here" prompt — clicking to reclaim session.');
+      await p
+        .locator('button:has-text("Use Here"), [role="button"]:has-text("Use Here")')
+        .first()
+        .click({ timeout: 5000 })
+        .catch(() => {});
+      stats.watchdogRecoveries++;
+      lastActivityAt = new Date().toISOString();
+      return;
+    }
+
+    // NEVER interrupt WhatsApp's "Loading your chats" / "Organizing messages" sync for up to 10 minutes
+    if (info.isSyncing) {
+      if (!syncStartedAt) {
+        syncStartedAt = Date.now();
+        log('Watchdog: WhatsApp is syncing chats/messages — waiting patiently (up to 10 min).');
+      }
+      waState = 'syncing';
+      waLoggedIn = false;
+      const elapsed = Date.now() - syncStartedAt;
+      if (elapsed > SYNC_MAX_WAIT_MS) {
+        log('Watchdog: sync exceeded 10 minutes — reloading WhatsApp Web once.');
+        syncStartedAt = null;
+        stats.watchdogRecoveries++;
+        await p.reload({ waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+      }
+      return;
+    }
+
+    syncStartedAt = null;
+
+    if (info.hasPaneSide || info.hasChatSearch) {
+      if (!waLoggedIn) {
+        log('Watchdog: WhatsApp Web is logged in and ready.');
+      }
+      waLoggedIn = true;
+      waState = 'logged_in';
+      lastError = null;
+      return;
+    }
+
+    if (info.qrReloadFound) {
+      log('Watchdog: QR expired — clicking reload QR.');
+      await p
+        .locator('button:has-text("Reload"), [role="button"]:has-text("reload")')
+        .first()
+        .click({ timeout: 5000 })
+        .catch(() => {});
+      waLoggedIn = false;
+      waState = 'qr_ready';
+      stats.watchdogRecoveries++;
+      return;
+    }
+
+    if (info.hasQrCanvas) {
+      waLoggedIn = false;
+      waState = 'qr_ready';
+      return;
+    }
+
+    if (info.reloadFound) {
+      log('Watchdog: detected "Reload" / "Retry" button — clicking to recover.');
+      await p
+        .locator('button:has-text("Reload"), button:has-text("Retry")')
+        .first()
+        .click({ timeout: 5000 })
+        .catch(() => {});
+      stats.watchdogRecoveries++;
+      return;
+    }
+
+    waLoggedIn = false;
+    waState = 'booting';
+  }).catch(() => {});
+}
+
+async function captureQrScreenshot() {
+  return withPageLock('qr-screenshot', async () => {
+    const p = await ensureBrowser();
+    if (!p) throw new Error('Browser not available');
+    const buf = await p.screenshot({ type: 'png', fullPage: false });
+    qrCapturedAt = new Date().toISOString();
+    return buf;
+  });
+}
+
+async function sendDirectMessage(phone, message) {
+  const cleanPhone = normalizePhone(phone);
+  const text = String(message || '').trim();
+  if (!cleanPhone) throw new Error('Valid phone number is required');
+  if (!text) throw new Error('Message text is required');
+
+  return withPageLock(`send-direct:${cleanPhone}`, async () => {
+    const p = await ensureBrowser();
+    if (!p) throw new Error('Browser not available');
+    if (!waLoggedIn) {
+      const state = await inspectWhatsAppState(p);
+      if (!state.hasPaneSide && !state.hasChatSearch) {
+        throw new Error('WhatsApp Web is not logged in yet');
+      }
+      waLoggedIn = true;
+      waState = 'logged_in';
+    }
+
+    const sendUrl = `${WA_URL}/send?phone=${cleanPhone}&text=${encodeURIComponent(text)}`;
+    await p.goto(sendUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    // Wait for compose box or invalid phone popup
+    const composeSelector =
+      'footer div[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-tab="10"]';
+    const sendBtnSelector = 'button[aria-label="Send"], span[data-icon="send"], button[data-testid="compose-btn-send"]';
+
+    await p.waitForSelector(composeSelector, { timeout: 25000 });
+    await p.waitForTimeout(600);
+
+    const sendBtn = p.locator(sendBtnSelector).first();
+    if (await sendBtn.isVisible().catch(() => false)) {
+      await sendBtn.click({ timeout: 5000 });
+    } else {
+      const box = p.locator(composeSelector).first();
+      await box.focus();
+      await p.keyboard.press('Enter');
+    }
+
+    await p.waitForTimeout(1000);
+    lastActivityAt = new Date().toISOString();
+    log(`Sent WhatsApp message to ${cleanPhone} (${text.length} chars).`);
+    return { ok: true, phone: cleanPhone, sentAt: lastActivityAt };
+  });
+}
+
+async function sendReplyInCurrentChat(p, replyText) {
+  const text = String(replyText || '').trim();
+  if (!text) return false;
+
+  const composeSelector =
+    'footer div[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-tab="10"]';
+  const box = p.locator(composeSelector).first();
+  if (!(await box.isVisible().catch(() => false))) return false;
+
+  await box.click();
+  // Insert multi-line text using Shift+Enter for newlines
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]) {
+      await p.keyboard.insertText(lines[i]);
+    }
+    if (i < lines.length - 1) {
+      await p.keyboard.press('Shift+Enter');
+    }
+  }
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(600);
+  lastActivityAt = new Date().toISOString();
+  return true;
+}
+
+async function transcribeVoiceNoteWithSarvam(audioBase64, mimeType, sarvamApiKey) {
+  if (!sarvamApiKey || !audioBase64) return null;
+  const rawBuffer = Buffer.from(audioBase64, 'base64');
+  if (rawBuffer.length < 100) return null;
+
+  let uploadBuffer = rawBuffer;
+  let uploadName = 'voice-note.ogg';
+  let uploadMime = mimeType || 'audio/ogg';
+
+  // Convert ogg/opus to wav via ffmpeg if available for maximum Sarvam compatibility
+  const tmpIn = path.join(DATA_DIR, `vn-${Date.now()}.ogg`);
+  const tmpOut = path.join(DATA_DIR, `vn-${Date.now()}.wav`);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(tmpIn, rawBuffer);
+    await execFileAsync('ffmpeg', ['-y', '-i', tmpIn, '-ar', '16000', '-ac', '1', tmpOut], {
+      timeout: 15000,
+    });
+    if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 100) {
+      uploadBuffer = fs.readFileSync(tmpOut);
+      uploadName = 'voice-note.wav';
+      uploadMime = 'audio/wav';
+    }
+  } catch {
+    // ffmpeg unavailable or failed; fall back to sending original audio bytes
+  } finally {
+    try {
+      if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
+      if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  const form = new FormData();
+  form.append('file', new Blob([uploadBuffer], { type: uploadMime }), uploadName);
+  form.append('model', 'saaras:v3');
+  form.append('language_code', 'unknown');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch('https://api.sarvam.ai/speech-to-text', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': sarvamApiKey,
+      },
+      body: form,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      log(`Sarvam saaras:v3 STT HTTP ${res.status}`);
+      return null;
+    }
+    const json = await res.json();
+    const transcript = (json?.transcript || json?.text || '').trim();
+    if (transcript) {
+      stats.voiceNotesTranscribed++;
+      log(`Transcribed voice note via Sarvam saaras:v3 (${transcript.length} chars).`);
+    }
+    return transcript || null;
+  } catch (err) {
+    log(`Sarvam STT error: ${err?.message || err}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function extractLatestVoiceAudioFromOpenChat(p) {
+  return p.evaluate(async () => {
+    const audios = Array.from(document.querySelectorAll('#main audio'));
+    if (audios.length === 0) return null;
+    const lastAudio = audios[audios.length - 1];
+    const src = lastAudio.src || lastAudio.currentSrc;
+    if (!src) return null;
+    try {
+      const resp = await fetch(src);
+      const blob = await resp.blob();
+      const buf = await blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return {
+        base64: btoa(binary),
+        mimeType: blob.type || 'audio/ogg',
+      };
+    } catch {
+      return null;
+    }
+  });
+}
+
+function isApprovalConfirmation(text) {
+  const clean = String(text || '').trim().toLowerCase();
+  return (
+    clean === '👍' ||
+    clean === '👍🏻' ||
+    clean === '👍🏼' ||
+    clean === '👍🏽' ||
+    clean === '👍🏾' ||
+    clean === '👍🏿' ||
+    clean === 'send' ||
+    clean === 'approve' ||
+    clean === 'approved' ||
+    clean === 'yes send'
+  );
+}
+
+async function handlePendingApprovalReply(ws) {
+  const pending = (ws?.approvals || []).find((a) => a.status === 'pending');
+  if (!pending) return null;
+
+  const res = await fetchJson(`${APP_BASE_URL}/api/workspace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'resolve_approval',
+      id: pending.id,
+      decision: 'approve',
+    }),
+  });
+
+  if (res.ok) {
+    stats.approvalsResolved++;
+    return `Approved and queued/sent draft to ${pending.targetName || pending.targetPhone}: "${pending.message.slice(0, 120)}"`;
+  }
+  return `Could not resolve approval ${pending.id}: ${res.data?.error || res.status}`;
+}
+
+async function readOpenChatMessages(p) {
+  return p.evaluate(() => {
+    const headerTitle =
+      document.querySelector('#main header span[title]')?.getAttribute('title') ||
+      document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')?.textContent ||
+      '';
+    const rows = Array.from(document.querySelectorAll('#main div[data-id]')).slice(-10);
+    const messages = rows.map((row) => {
+      const dataId = row.getAttribute('data-id') || '';
+      const isOutbound = dataId.startsWith('true_');
+      const textEl = row.querySelector('span.selectable-text, [data-testid="msg-text"]');
+      const body = (textEl?.textContent || '').trim();
+      const hasAudio = Boolean(
+        row.querySelector('audio, [data-icon="audio-play"], [data-testid="audio-play"], [aria-label*="Voice message" i]')
+      );
+      const timeEl = row.querySelector('[data-pre-plain-text]');
+      const prePlain = timeEl?.getAttribute('data-pre-plain-text') || '';
+      return {
+        id: dataId || `${prePlain}:${body.slice(0, 32)}`,
+        direction: isOutbound ? 'outbound' : 'inbound',
+        body,
+        hasAudio,
+        prePlain,
+      };
+    });
+    return { headerTitle: headerTitle.trim(), messages };
+  });
+}
+
+async function pollAuthorizedMessagesTick() {
+  if (!waLoggedIn || resetting || launching) return;
+
+  await withPageLock('poll-messages', async () => {
+    const p = page;
+    if (!p || p.isClosed()) return;
+
+    const ws = readWorkspaceLocal();
+    const settings = ws?.settings || {};
+    const ownerPhone = normalizePhone(settings.ownerPhone || '');
+    const ownerName = (settings.ownerName || '').toLowerCase();
+    const commandPrefix = (settings.commandPrefix || '/qclaw').trim();
+    const sarvamKey = process.env.SARVAM_API_KEY || settings.sarvamApiKey || '';
+
+    const authorizedList = Array.isArray(settings.authorizedPhones) ? settings.authorizedPhones : [];
+    const authorizedNames = new Set(
+      [ownerName, 'you', ...authorizedList.map((a) => String(a.name || '').toLowerCase())].filter(Boolean)
+    );
+    const authorizedPhones = new Set(
+      [ownerPhone, ...authorizedList.map((a) => normalizePhone(a.phone))].filter(Boolean)
+    );
+
+    // 1. Inspect sidebar for unread chats from authorized owner/team or self-chat
+    const candidates = await p.evaluate(() => {
+      const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]'));
+      return items.slice(0, 18).map((el, idx) => {
+        const titleEl = el.querySelector('span[title]');
+        const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+        const unreadEl = el.querySelector('[aria-label*="unread" i], [data-testid="icon-unread-count"]');
+        const isUnread = Boolean(unreadEl);
+        const previewEl = el.querySelector('span[dir="ltr"], span[dir="auto"]');
+        const preview = (previewEl?.textContent || '').trim();
+        return { idx, title, isUnread, preview };
+      });
+    });
+
+    const targetChat = candidates.find((c) => {
+      const lowerTitle = c.title.toLowerCase();
+      const digitsTitle = normalizePhone(c.title);
+      const isSelf = lowerTitle.includes('(you)') || lowerTitle === 'you' || (ownerPhone && phonesMatch(digitsTitle, ownerPhone));
+      const isAuthName = Array.from(authorizedNames).some((n) => n && lowerTitle.includes(n));
+      const isAuthPhone = Array.from(authorizedPhones).some((ph) => ph && phonesMatch(digitsTitle, ph));
+      const hasCommandPrefix = commandPrefix && c.preview.toLowerCase().startsWith(commandPrefix.toLowerCase());
+      return c.isUnread && (isSelf || isAuthName || isAuthPhone || hasCommandPrefix);
+    });
+
+    if (targetChat) {
+      const rowLocator = p
+        .locator('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+        .nth(targetChat.idx);
+      await rowLocator.click({ timeout: 5000 }).catch(() => {});
+      await p.waitForTimeout(500);
+    }
+
+    // 2. Check currently open chat (covers self-chat left open on screen as well)
+    const openChat = await readOpenChatMessages(p);
+    if (!openChat.headerTitle || openChat.messages.length === 0) return;
+
+    const lowerHeader = openChat.headerTitle.toLowerCase();
+    const headerDigits = normalizePhone(openChat.headerTitle);
+    const isSelfChat =
+      lowerHeader.includes('(you)') ||
+      lowerHeader === 'you' ||
+      (ownerPhone && phonesMatch(headerDigits, ownerPhone)) ||
+      (ownerName && lowerHeader === ownerName);
+
+    const isAuthorizedChat =
+      isSelfChat ||
+      Array.from(authorizedNames).some((n) => n && lowerHeader.includes(n)) ||
+      Array.from(authorizedPhones).some((ph) => ph && phonesMatch(headerDigits, ph));
+
+    // Seed existing messages on first tick so we never re-reply to historical messages
+    if (!initialMessageSeedDone) {
+      for (const m of openChat.messages) {
+        rememberMsgKey(`${openChat.headerTitle}::${m.id}`);
+      }
+      initialMessageSeedDone = true;
+      return;
+    }
+
+    const latest = openChat.messages[openChat.messages.length - 1];
+    if (!latest) return;
+
+    const msgKey = `${openChat.headerTitle}::${latest.id}`;
+    if (processedMsgKeys.has(msgKey)) return;
+
+    // In non-self chats, only respond to inbound messages; in self-chat, owner's own message is outbound
+    if (!isSelfChat && latest.direction === 'outbound') {
+      rememberMsgKey(msgKey);
+      return;
+    }
+
+    // Avoid replying to our own QuantumClaw bot replies in self-chat
+    if (latest.body.startsWith('⚡ QuantumClaw:') || latest.body.startsWith('[QuantumClaw]')) {
+      rememberMsgKey(msgKey);
+      return;
+    }
+
+    let messageText = latest.body;
+    let isVoiceNote = false;
+
+    // Handle Voice Notes (English / Hindi / Kannada via Sarvam saaras:v3)
+    if (!messageText && latest.hasAudio && isAuthorizedChat && sarvamKey) {
+      const audio = await extractLatestVoiceAudioFromOpenChat(p);
+      if (audio?.base64) {
+        const transcript = await transcribeVoiceNoteWithSarvam(audio.base64, audio.mimeType, sarvamKey);
+        if (transcript) {
+          messageText = transcript;
+          isVoiceNote = true;
+        }
+      }
+    }
+
+    if (!messageText) return;
+
+    const startsWithPrefix =
+      commandPrefix && messageText.toLowerCase().startsWith(commandPrefix.toLowerCase());
+
+    if (!isAuthorizedChat && !startsWithPrefix) {
+      return;
+    }
+
+    rememberMsgKey(msgKey);
+
+    // Quick Approval via 👍 / send / approve in Self-Chat
+    if (isSelfChat && isApprovalConfirmation(messageText)) {
+      const approvalMsg = await handlePendingApprovalReply(ws);
+      if (approvalMsg) {
+        await sendReplyInCurrentChat(p, `⚡ QuantumClaw: ${approvalMsg}`);
+        return;
+      }
+    }
+
+    const cleanPrompt = startsWithPrefix
+      ? messageText.slice(commandPrefix.length).trim()
+      : messageText.trim();
+    if (!cleanPrompt) return;
+
+    log(`Routing WhatsApp message from "${openChat.headerTitle}" to /api/agent...`);
+    const agentRes = await fetchJson(`${APP_BASE_URL}/api/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: cleanPrompt,
+        senderName: openChat.headerTitle,
+        senderPhone: headerDigits || ownerPhone,
+        source: isSelfChat ? 'self_chat' : 'whatsapp',
+        isVoiceNote,
+      }),
+    });
+
+    const reply =
+      agentRes.data?.reply ||
+      agentRes.data?.message ||
+      agentRes.data?.text ||
+      (agentRes.ok ? '' : `Agent temporarily unavailable (${agentRes.status}).`);
+
+    if (reply) {
+      const formatted = isSelfChat ? `⚡ QuantumClaw: ${reply}` : reply;
+      await sendReplyInCurrentChat(p, formatted);
+      stats.messagesHandled++;
+    }
+  }).catch(() => {});
+}
+
+async function syncChatsNow() {
+  return withPageLock('sync-chats', async () => {
+    const p = await ensureBrowser();
+    if (!p || !waLoggedIn) {
+      return { ok: false, syncedCount: 0, error: 'WhatsApp Web not logged in' };
+    }
+
+    const ws = readWorkspaceLocal();
+    const excludeGroups = ws?.settings?.excludeGroups !== false;
+    const blockedSet = new Set(
+      (ws?.chats || []).filter((c) => c.permission === 'blocked').map((c) => c.id)
+    );
+
+    const rawChats = await p.evaluate(() => {
+      const items = Array.from(
+        document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+      );
+      const out = [];
+      for (const el of items.slice(0, 30)) {
+        const titleEl = el.querySelector('span[title]');
+        const name = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+        if (!name) continue;
+
+        const isGroup = Boolean(
+          el.querySelector('[data-icon="default-group"], [data-icon="default-community"], [data-testid="default-group"]')
+        );
+        const isOutbound = Boolean(
+          el.querySelector(
+            '[data-icon="status-check"], [data-icon="status-dblcheck"], [data-icon="msg-check"], [data-icon="msg-dblcheck"], [data-icon="msg-time"]'
+          )
+        );
+
+        const spans = Array.from(el.querySelectorAll('span[dir="ltr"], span[dir="auto"]'))
+          .map((s) => (s.textContent || '').trim())
+          .filter(Boolean);
+        const lastMessage = spans.length > 1 ? spans[spans.length - 1] : spans[0] || '';
+
+        const timeEl = el.querySelector('[data-testid="cell-frame-primary-detail"], div._ak8i');
+        const timeLabel = (timeEl?.textContent || '').trim();
+
+        const digits = name.replace(/[^\d]/g, '');
+        const id = digits.length >= 10 ? digits : `chat-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+
+        out.push({
+          id,
+          name,
+          phone: digits.length >= 10 ? digits : '',
+          isGroup,
+          lastMessage,
+          lastDirection: isOutbound ? 'outbound' : 'inbound',
+          lastTimestamp: new Date().toISOString(),
+          timeLabel,
+        });
+      }
+      return out;
+    });
+
+    const filtered = rawChats.filter((chat) => {
+      if (excludeGroups && chat.isGroup) return false;
+      if (blockedSet.has(chat.id)) return false;
+      return true;
+    });
+
+    const syncRes = await fetchJson(`${APP_BASE_URL}/api/wa-bridge/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chats: filtered }),
+    });
+
+    lastSyncAt = new Date().toISOString();
+    stats.chatsSynced += filtered.length;
+    log(`Synced ${filtered.length} WhatsApp chats to /api/wa-bridge/sync (ok=${syncRes.ok}).`);
+    return { ok: syncRes.ok, syncedCount: filtered.length, result: syncRes.data };
+  });
+}
+
+function buildFallbackBriefing(ws, automation) {
+  const chats = ws?.chats || [];
+  const needsYou = chats.filter((c) => c.triage === 'needs_you' && c.permission !== 'blocked');
+  const waiting = chats.filter((c) => c.triage === 'waiting' && c.permission !== 'blocked');
+  const pendingApprovals = (ws?.approvals || []).filter((a) => a.status === 'pending');
+  const activeMissions = (ws?.missions || []).filter(
+    (m) => m.status === 'active' || m.status === 'waiting_reply'
+  );
+
+  const lines = [
+    `⚡ QuantumClaw — ${automation?.name || 'Executive Briefing'}`,
+    `• Needs You: ${needsYou.length}${needsYou.length ? ` (${needsYou.slice(0, 4).map((c) => c.name).join(', ')})` : ''}`,
+    `• Waiting On Others: ${waiting.length}${waiting.length ? ` (${waiting.slice(0, 4).map((c) => c.name).join(', ')})` : ''}`,
+    `• Pending Approvals: ${pendingApprovals.length}`,
+    `• Active Missions: ${activeMissions.length}`,
+  ];
+  if (pendingApprovals.length > 0) {
+    lines.push(`Reply 👍 or "approve" to send the next pending draft.`);
+  }
+  return lines.join('\n');
+}
+
+async function runBriefingAutomation(automationId = null) {
+  const ws = readWorkspaceLocal();
+  if (!ws) return { ok: false, error: 'Workspace state not found' };
+
+  const automation =
+    (automationId && (ws.automations || []).find((a) => a.id === automationId)) ||
+    (ws.automations || []).find((a) => a.type === 'morning_briefing' && a.active) ||
+    (ws.automations || [])[0];
+
+  const prompt =
+    automation?.prompt ||
+    'Compile today’s Needs You chats, Waiting commitments, pending approvals, and active missions.';
+
+  let text = '';
+  try {
+    const agentRes = await fetchJson(`${APP_BASE_URL}/api/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: prompt,
+        source: 'automation',
+        automationId: automation?.id,
+      }),
+    });
+    text = agentRes.data?.reply || agentRes.data?.message || '';
+  } catch {
+    // fallback below
+  }
+
+  if (!text) {
+    text = buildFallbackBriefing(ws, automation);
+  }
+
+  const ownerPhone = normalizePhone(ws.settings?.ownerPhone || '');
+  const targets =
+    Array.isArray(automation?.targetPhones) && automation.targetPhones.length > 0
+      ? automation.targetPhones
+      : ownerPhone
+        ? [ownerPhone]
+        : [];
+
+  const delivered = [];
+  for (const target of targets) {
+    const clean = normalizePhone(target);
+    if (!clean) continue;
+    const isOwner = phonesMatch(clean, ownerPhone);
+
+    if (!isOwner && ws.settings?.approvalFirstMode) {
+      // Draft approval safely instead of sending directly to external target
+      ws.approvals = ws.approvals || [];
+      ws.approvals.unshift({
+        id: `appr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        targetPhone: clean,
+        targetName: clean,
+        message: text,
+        reason: `Automation: ${automation?.name || 'Briefing'}`,
+        source: 'automation',
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+      delivered.push({ phone: clean, mode: 'approval_draft' });
+    } else if (waLoggedIn) {
+      try {
+        await sendDirectMessage(clean, text);
+        delivered.push({ phone: clean, mode: 'sent' });
+        stats.briefingsSent++;
+      } catch (err) {
+        delivered.push({ phone: clean, mode: 'failed', error: err?.message || String(err) });
+      }
+    } else {
+      delivered.push({ phone: clean, mode: 'skipped_not_logged_in' });
+    }
+  }
+
+  if (automation) {
+    automation.lastRunDateIst = getIstClock().dateStr;
+  }
+  writeWorkspaceLocal(ws);
+  return { ok: true, automationId: automation?.id || null, delivered, preview: text.slice(0, 240) };
+}
+
+async function runSchedulerTick() {
+  const ws = readWorkspaceLocal();
+  if (!ws) return;
+
+  const ist = getIstClock();
+  let mutated = false;
+
+  // 1. Check active automations on IST schedule
+  for (const auto of ws.automations || []) {
+    if (!auto.active) continue;
+    if (auto.lastRunDateIst === ist.dateStr) continue;
+    if (Array.isArray(auto.days) && auto.days.length > 0 && !auto.days.includes(ist.day)) continue;
+    if (auto.scheduleTimeIst !== ist.timeStr) continue;
+
+    log(`IST Scheduler: firing automation "${auto.name}" (${ist.day} ${ist.timeStr} IST).`);
+    await runBriefingAutomation(auto.id).catch((err) => {
+      log(`Automation "${auto.name}" error: ${err?.message || err}`);
+    });
+  }
+
+  // 2. Check active missions due for check-in
+  const nowMs = Date.now();
+  const freshWs = readWorkspaceLocal() || ws;
+  for (const mission of freshWs.missions || []) {
+    if (mission.status !== 'active' && mission.status !== 'waiting_reply') continue;
+    const targetPhone = normalizePhone(mission.targetPhone);
+    if (!targetPhone) continue;
+
+    const intervalMs = Math.max(1, Number(mission.checkInIntervalHours || 24)) * 60 * 60 * 1000;
+    const nextDueMs = mission.nextCheckAt
+      ? Date.parse(mission.nextCheckAt)
+      : mission.lastActionAt
+        ? Date.parse(mission.lastActionAt) + intervalMs
+        : nowMs;
+
+    if (Number.isNaN(nextDueMs) || nowMs < nextDueMs) continue;
+
+    // Respect per-chat Privacy Firewall
+    const matchingChat = (freshWs.chats || []).find((c) => phonesMatch(c.phone || c.id, targetPhone));
+    if (matchingChat && (matchingChat.permission === 'blocked' || matchingChat.permission === 'read_only')) {
+      log(`Mission "${mission.title}" skipped due to Privacy Firewall (${matchingChat.permission}).`);
+      mission.nextCheckAt = new Date(nowMs + intervalMs).toISOString();
+      mutated = true;
+      continue;
+    }
+
+    let draftText = `Hi ${mission.targetName || 'there'}, quick follow-up regarding "${mission.title}". Could you please share an update?`;
+    try {
+      const agentRes = await fetchJson(`${APP_BASE_URL}/api/agent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Draft a concise, polite WhatsApp follow-up message for mission "${mission.title}" to ${mission.targetName}. Goal: ${mission.goal}. Deadline: ${mission.deadlineIst}. Return only the message text.`,
+          source: 'mission',
+          missionId: mission.id,
+        }),
+      });
+      if (agentRes.data?.reply) {
+        draftText = String(agentRes.data.reply).trim();
+      }
+    } catch {
+      // use fallback draftText
+    }
+
+    const requireApproval = mission.requireApproval !== false || freshWs.settings?.approvalFirstMode !== false;
+    const nowIso = new Date().toISOString();
+
+    if (requireApproval) {
+      freshWs.approvals = freshWs.approvals || [];
+      freshWs.approvals.unshift({
+        id: `appr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        targetPhone,
+        targetName: mission.targetName || targetPhone,
+        message: draftText,
+        reason: `Mission check-in: ${mission.title}`,
+        source: 'mission',
+        status: 'pending',
+        createdAt: nowIso,
+      });
+      mission.log = mission.log || [];
+      mission.log.push({ time: nowIso, note: 'Drafted follow-up for owner approval.' });
+
+      // Notify owner in self-chat if logged in
+      const ownerPhone = normalizePhone(freshWs.settings?.ownerPhone || '');
+      if (waLoggedIn && ownerPhone) {
+        await sendDirectMessage(
+          ownerPhone,
+          `⚡ QuantumClaw Approval Needed\nMission: ${mission.title}\nTo: ${mission.targetName} (${targetPhone})\nDraft: "${draftText}"\n\nReply 👍 or "approve" to send.`
+        ).catch(() => {});
+      }
+    } else if (waLoggedIn) {
+      try {
+        await sendDirectMessage(targetPhone, draftText);
+        mission.status = 'waiting_reply';
+        mission.log = mission.log || [];
+        mission.log.push({ time: nowIso, note: `Sent autonomous follow-up to ${targetPhone}.` });
+      } catch (err) {
+        mission.log = mission.log || [];
+        mission.log.push({ time: nowIso, note: `Send failed: ${err?.message || err}` });
+      }
+    }
+
+    mission.lastActionAt = nowIso;
+    mission.nextCheckAt = new Date(nowMs + intervalMs).toISOString();
+    mutated = true;
+  }
+
+  if (mutated) {
+    writeWorkspaceLocal(freshWs);
+  }
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf-8');
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+  const pathname = urlObj.pathname;
+  const method = req.method || 'GET';
+
+  try {
+    if (method === 'GET' && pathname === '/status') {
+      return sendJson(res, 200, {
+        ok: true,
+        running: true,
+        waLoggedIn,
+        waState,
+        port: PORT,
+        appPort: APP_PORT,
+        profileDir: PROFILE_DIR,
+        uptimeSec: Math.floor((Date.now() - STARTED_AT) / 1000),
+        syncStartedAt,
+        lastSyncAt,
+        lastActivityAt,
+        qrCapturedAt,
+        lastError,
+        stats,
+      });
+    }
+
+    if (method === 'GET' && pathname === '/qr') {
+      try {
+        const png = await captureQrScreenshot();
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Content-Length': png.length,
+        });
+        return res.end(png);
+      } catch (err) {
+        return sendJson(res, 503, {
+          ok: false,
+          error: err?.message || 'Unable to capture WhatsApp screenshot',
+        });
+      }
+    }
+
+    if (method === 'POST' && pathname === '/open') {
+      await withPageLock('open', () => ensureBrowser({ forceNavigate: true }));
+      return sendJson(res, 200, { ok: true, waLoggedIn, waState });
+    }
+
+    if (method === 'POST' && pathname === '/reset-session') {
+      const result = await resetSession();
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/send-direct') {
+      const body = await readRequestBody(req);
+      const result = await sendDirectMessage(body.phone, body.message);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/sync-chats') {
+      const result = await syncChatsNow();
+      return sendJson(res, result.ok ? 200 : 503, result);
+    }
+
+    if (method === 'POST' && pathname === '/run-briefing-now') {
+      const body = await readRequestBody(req);
+      const result = await runBriefingAutomation(body.automationId || null);
+      return sendJson(res, result.ok ? 200 : 500, result);
+    }
+
+    return sendJson(res, 404, { ok: false, error: 'Not found' });
+  } catch (err) {
+    log(`HTTP ${method} ${pathname} error: ${err?.message || err}`);
+    return sendJson(res, 500, { ok: false, error: err?.message || 'Internal worker error' });
+  }
+});
+
+// Start HTTP server and background loops
+server.listen(PORT, '127.0.0.1', () => {
+  log(`QuantumClaw WhatsApp Worker listening on http://127.0.0.1:${PORT} (App API on :${APP_PORT})`);
+
+  // Boot Chromium asynchronously so /status responds immediately
+  ensureBrowser().catch(() => {});
+
+  // Smart 24/7 Watchdog every 15s
+  setInterval(() => {
+    runWatchdogTick();
+  }, 15_000);
+
+  // Self-chat & authorized owner/team messages + voice notes every 4s
+  setInterval(() => {
+    pollAuthorizedMessagesTick();
+  }, 4_000);
+
+  // Sync non-blocked, non-group chats to Commitment Radar every 5 minutes
+  setInterval(() => {
+    if (waLoggedIn) {
+      syncChatsNow().catch(() => {});
+    }
+  }, 5 * 60 * 1000);
+
+  // IST Automation & Mission check-in scheduler every 60s
+  setInterval(() => {
+    runSchedulerTick().catch(() => {});
+  }, 60_000);
+});
+
+async function shutdown(signal) {
+  log(`Received ${signal} — shutting down cleanly...`);
+  try {
+    server.close();
+    if (context) await context.close();
+  } catch {
+    // ignore
+  }
+  process.exit(0);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

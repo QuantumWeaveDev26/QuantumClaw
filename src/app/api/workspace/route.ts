@@ -1,0 +1,409 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getWorkspace, saveWorkspace } from '@/lib/store';
+import { dispatchWhatsAppSend } from '@/lib/agent-brain';
+import {
+  ChatPermission,
+  ClawAutomation,
+  ClawMission,
+  ClawSettings,
+  ClawWorkspace,
+  TriageBucket,
+  WikiEntry,
+} from '@/lib/types';
+
+export const dynamic = 'force-dynamic';
+
+function buildWorkspaceStats(state: ClawWorkspace) {
+  const activeChats = state.chats.filter((c) => c.permission !== 'blocked');
+  return {
+    totalChats: state.chats.length,
+    needsYouCount: activeChats.filter((c) => c.triage === 'needs_you').length,
+    waitingCount: activeChats.filter((c) => c.triage === 'waiting').length,
+    laterCount: activeChats.filter((c) => c.triage === 'later').length,
+    pendingApprovals: state.approvals.filter((a) => a.status === 'pending').length,
+    activeMissions: state.missions.filter(
+      (m) => m.status === 'active' || m.status === 'waiting_reply' || m.status === 'escalated'
+    ).length,
+    activeAutomations: state.automations.filter((a) => a.active).length,
+    wikiCount: state.wiki.length,
+    enabledSkillsCount: state.enabledSkillIds.length,
+    savedSkillsCount: Object.keys(state.savedSkills || {}).length,
+  };
+}
+
+export async function GET() {
+  try {
+    const workspace = getWorkspace();
+    return NextResponse.json({
+      ok: true,
+      workspace,
+      stats: buildWorkspaceStats(workspace),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to load workspace';
+    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json()) as Record<string, unknown>;
+    const action = typeof body.action === 'string' ? body.action : '';
+    const state = getWorkspace();
+    const now = new Date().toISOString();
+
+    switch (action) {
+      case 'update_settings': {
+        const incoming = (body.settings || body.payload || {}) as Partial<ClawSettings>;
+        state.settings = {
+          ...state.settings,
+          ...incoming,
+        };
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'set_chat_permission': {
+        const chatId = String(body.chatId || body.id || '');
+        const permission = body.permission as ChatPermission;
+        if (!chatId || !['read_write', 'read_only', 'blocked'].includes(permission)) {
+          return NextResponse.json(
+            { ok: false, error: 'Valid chatId and permission are required.' },
+            { status: 400 }
+          );
+        }
+        const chat = state.chats.find((c) => c.id === chatId);
+        if (!chat) {
+          return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
+        }
+        chat.permission = permission;
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          chat,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'set_chat_triage': {
+        const chatId = String(body.chatId || body.id || '');
+        const triage = body.triage as TriageBucket;
+        if (!chatId || !['needs_you', 'waiting', 'later'].includes(triage)) {
+          return NextResponse.json(
+            { ok: false, error: 'Valid chatId and triage bucket are required.' },
+            { status: 400 }
+          );
+        }
+        const chat = state.chats.find((c) => c.id === chatId);
+        if (!chat) {
+          return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
+        }
+        chat.triage = triage;
+        if (typeof body.commitmentNote === 'string') {
+          chat.commitmentNote = body.commitmentNote.trim() || undefined;
+        }
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          chat,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'add_wiki': {
+        const raw = (body.entry || body) as Partial<WikiEntry>;
+        const title = String(raw.title || '').trim();
+        const content = String(raw.content || '').trim();
+        if (!title || !content) {
+          return NextResponse.json(
+            { ok: false, error: 'Title and content are required.' },
+            { status: 400 }
+          );
+        }
+        const validCategories: WikiEntry['category'][] = [
+          'SOP',
+          'Note',
+          'Link',
+          'Pricing',
+          'Client',
+          'Voice Note',
+        ];
+        const category = validCategories.includes(raw.category as WikiEntry['category'])
+          ? (raw.category as WikiEntry['category'])
+          : 'Note';
+
+        const tags = Array.isArray(raw.tags)
+          ? raw.tags.map((t) => String(t).trim()).filter(Boolean)
+          : typeof raw.tags === 'string'
+          ? (raw.tags as string)
+              .split(',')
+              .map((t) => t.trim())
+              .filter(Boolean)
+          : [];
+
+        const entry: WikiEntry = {
+          id: `wiki-${Date.now()}`,
+          title,
+          category,
+          content,
+          url: typeof raw.url === 'string' && raw.url.trim() ? raw.url.trim() : undefined,
+          tags,
+          createdAt: now,
+        };
+        state.wiki.unshift(entry);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          entry,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_wiki': {
+        const id = String(body.id || '');
+        state.wiki = state.wiki.filter((w) => w.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'create_mission': {
+        const raw = (body.mission || body) as Partial<ClawMission>;
+        const title = String(raw.title || '').trim();
+        const goal = String(raw.goal || '').trim();
+        if (!title || !goal) {
+          return NextResponse.json(
+            { ok: false, error: 'Mission title and goal are required.' },
+            { status: 400 }
+          );
+        }
+        const mission: ClawMission = {
+          id: `mission-${Date.now()}`,
+          title,
+          goal,
+          targetName: String(raw.targetName || '').trim(),
+          targetPhone: String(raw.targetPhone || '').replace(/\D/g, ''),
+          deadlineIst: String(raw.deadlineIst || 'In 48 hours IST').trim(),
+          status: raw.status || 'active',
+          requireApproval:
+            typeof raw.requireApproval === 'boolean'
+              ? raw.requireApproval
+              : state.settings.approvalFirstMode,
+          checkInIntervalHours: Math.max(1, Number(raw.checkInIntervalHours) || 24),
+          log: [{ time: now, note: 'Mission created from workspace.' }],
+          createdAt: now,
+        };
+        state.missions.unshift(mission);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          mission,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'update_mission': {
+        const raw = (body.mission || body) as Partial<ClawMission> & { logNote?: string };
+        const id = String(raw.id || body.id || '');
+        const mission = state.missions.find((m) => m.id === id);
+        if (!mission) {
+          return NextResponse.json({ ok: false, error: 'Mission not found.' }, { status: 404 });
+        }
+        if (typeof raw.title === 'string') mission.title = raw.title.trim();
+        if (typeof raw.goal === 'string') mission.goal = raw.goal.trim();
+        if (typeof raw.targetName === 'string') mission.targetName = raw.targetName.trim();
+        if (typeof raw.targetPhone === 'string')
+          mission.targetPhone = raw.targetPhone.replace(/\D/g, '');
+        if (typeof raw.deadlineIst === 'string') mission.deadlineIst = raw.deadlineIst.trim();
+        if (raw.status) mission.status = raw.status;
+        if (typeof raw.requireApproval === 'boolean')
+          mission.requireApproval = raw.requireApproval;
+        if (typeof raw.checkInIntervalHours === 'number' && raw.checkInIntervalHours > 0) {
+          mission.checkInIntervalHours = raw.checkInIntervalHours;
+        }
+        if (typeof raw.logNote === 'string' && raw.logNote.trim()) {
+          mission.log.push({ time: now, note: raw.logNote.trim() });
+          mission.lastActionAt = now;
+        }
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          mission,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_mission': {
+        const id = String(body.id || '');
+        state.missions = state.missions.filter((m) => m.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'save_automation': {
+        const raw = (body.automation || body) as Partial<ClawAutomation>;
+        const name = String(raw.name || '').trim();
+        if (!name) {
+          return NextResponse.json(
+            { ok: false, error: 'Automation name is required.' },
+            { status: 400 }
+          );
+        }
+
+        const existingIndex = raw.id
+          ? state.automations.findIndex((a) => a.id === raw.id)
+          : -1;
+
+        const automation: ClawAutomation = {
+          id: existingIndex >= 0 ? state.automations[existingIndex].id : `auto-${Date.now()}`,
+          name,
+          description: String(raw.description || '').trim(),
+          scheduleTimeIst: String(raw.scheduleTimeIst || '09:30').trim(),
+          days:
+            Array.isArray(raw.days) && raw.days.length > 0
+              ? raw.days
+              : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+          type: raw.type || 'custom_prompt',
+          targetPhones: Array.isArray(raw.targetPhones)
+            ? raw.targetPhones.map((p) => String(p).replace(/\D/g, '')).filter(Boolean)
+            : [state.settings.ownerPhone].filter(Boolean),
+          prompt: String(raw.prompt || '').trim(),
+          active: typeof raw.active === 'boolean' ? raw.active : true,
+          lastRunDateIst:
+            existingIndex >= 0 ? state.automations[existingIndex].lastRunDateIst : undefined,
+        };
+
+        if (existingIndex >= 0) {
+          state.automations[existingIndex] = automation;
+        } else {
+          state.automations.unshift(automation);
+        }
+
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          automation,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'toggle_automation': {
+        const id = String(body.id || '');
+        const automation = state.automations.find((a) => a.id === id);
+        if (!automation) {
+          return NextResponse.json(
+            { ok: false, error: 'Automation not found.' },
+            { status: 404 }
+          );
+        }
+        automation.active =
+          typeof body.active === 'boolean' ? body.active : !automation.active;
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          automation,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_automation': {
+        const id = String(body.id || '');
+        state.automations = state.automations.filter((a) => a.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'resolve_approval': {
+        const id = String(body.id || '');
+        const decisionRaw = String(
+          body.decision || (body.approved === true ? 'approve' : body.approved === false ? 'reject' : '')
+        ).toLowerCase();
+
+        const draft = state.approvals.find((a) => a.id === id);
+        if (!draft) {
+          return NextResponse.json(
+            { ok: false, error: 'Approval draft not found.' },
+            { status: 404 }
+          );
+        }
+
+        if (typeof body.message === 'string' && body.message.trim()) {
+          draft.message = body.message.trim();
+        }
+        if (typeof body.targetPhone === 'string' && body.targetPhone.trim()) {
+          draft.targetPhone = body.targetPhone.replace(/\D/g, '');
+        }
+
+        if (decisionRaw === 'reject' || decisionRaw === 'rejected' || decisionRaw === 'discard') {
+          draft.status = 'rejected';
+          draft.resolvedAt = now;
+          draft.error = undefined;
+          saveWorkspace(state);
+          return NextResponse.json({
+            ok: true,
+            draft,
+            workspace: state,
+            stats: buildWorkspaceStats(state),
+          });
+        }
+
+        if (decisionRaw === 'approve' || decisionRaw === 'approved' || decisionRaw === 'send') {
+          const sendResult = await dispatchWhatsAppSend(draft.targetPhone, draft.message);
+          draft.resolvedAt = now;
+          if (sendResult.ok) {
+            draft.status = 'approved_sent';
+            draft.error = undefined;
+          } else {
+            draft.status = 'failed';
+            draft.error = sendResult.error;
+          }
+          saveWorkspace(state);
+          return NextResponse.json({
+            ok: sendResult.ok,
+            draft,
+            sendResult,
+            error: sendResult.error,
+            workspace: state,
+            stats: buildWorkspaceStats(state),
+          });
+        }
+
+        return NextResponse.json(
+          { ok: false, error: 'decision must be "approve" or "reject".' },
+          { status: 400 }
+        );
+      }
+
+      default:
+        return NextResponse.json(
+          { ok: false, error: `Unknown workspace action: "${action}"` },
+          { status: 400 }
+        );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Workspace mutation failed';
+    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  }
+}
