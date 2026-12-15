@@ -17,6 +17,7 @@ export interface ClawChat {
   lastMessage: string;
   lastDirection: 'inbound' | 'outbound';
   lastTimestamp: string;
+  inboxOrder?: number;
   messages: {
     id: string;
     direction: 'inbound' | 'outbound';

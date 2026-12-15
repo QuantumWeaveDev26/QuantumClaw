@@ -21,6 +21,7 @@ interface IncomingChatPayload {
   lastMessage?: string;
   lastDirection?: 'inbound' | 'outbound';
   lastTimestamp?: string;
+  inboxOrder?: number;
   fullHistory?: boolean;
   messages?: IncomingChatMessage[];
 }
@@ -173,6 +174,11 @@ export async function POST(req: NextRequest) {
       lastMessage,
       lastDirection,
       lastTimestamp,
+      ...(typeof raw.inboxOrder === 'number'
+        ? { inboxOrder: raw.inboxOrder }
+        : typeof existing?.inboxOrder === 'number'
+          ? { inboxOrder: existing.inboxOrder }
+          : {}),
       messages: mergedMessages.slice(-2000),
     };
 
@@ -181,7 +187,14 @@ export async function POST(req: NextRequest) {
   }
 
   workspace.chats = Array.from(existingById.values())
-    .sort((a, b) => Date.parse(b.lastTimestamp || '0') - Date.parse(a.lastTimestamp || '0'))
+    .sort((a, b) => {
+      const aHas = typeof a.inboxOrder === 'number';
+      const bHas = typeof b.inboxOrder === 'number';
+      if (aHas && bHas) return (a.inboxOrder as number) - (b.inboxOrder as number);
+      if (aHas) return -1;
+      if (bHas) return 1;
+      return Date.parse(b.lastTimestamp || '0') - Date.parse(a.lastTimestamp || '0');
+    })
     .slice(0, 1000);
 
   saveWorkspace(workspace);

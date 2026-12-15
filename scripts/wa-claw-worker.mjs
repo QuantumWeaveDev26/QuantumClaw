@@ -1353,6 +1353,12 @@ async function collectAllSidebarChats(p) {
 
   for (let step = 0; step < 60; step++) {
     const batch = await p.evaluate(() => {
+      const pane = document.querySelector('#pane-side');
+      const paneRect = pane ? pane.getBoundingClientRect() : { top: 0 };
+      const scrollTop = pane ? pane.scrollTop : 0;
+      const scrollHeight = pane ? pane.scrollHeight : 0;
+      const clientHeight = pane ? pane.clientHeight : 0;
+
       const items = Array.from(
         document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
       );
@@ -1361,6 +1367,9 @@ async function collectAllSidebarChats(p) {
         const titleEl = el.querySelector('span[title]');
         const name = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
         if (!name) continue;
+
+        const rect = el.getBoundingClientRect();
+        const absTop = Math.round(scrollTop + (rect.top - paneRect.top));
 
         const isGroup = Boolean(
           el.querySelector('[data-icon="default-group"], [data-icon="default-community"], [data-testid="default-group"]')
@@ -1391,25 +1400,23 @@ async function collectAllSidebarChats(p) {
           isGroup,
           lastMessage,
           lastDirection: isOutbound ? 'outbound' : 'inbound',
-          lastTimestamp: new Date().toISOString(),
+          lastTimestamp: '',
           timeLabel,
+          absTop,
         });
       }
 
-      const pane = document.querySelector('#pane-side');
-      const scrollTop = pane ? pane.scrollTop : 0;
-      const scrollHeight = pane ? pane.scrollHeight : 0;
-      const clientHeight = pane ? pane.clientHeight : 0;
       if (pane) pane.scrollTop = scrollTop + Math.max(480, Math.floor(clientHeight * 0.75));
       return { out, scrollTop, scrollHeight, clientHeight };
     });
 
     for (const c of batch.out) {
-      if (!chatMap.has(c.id)) {
-        const parsedSidebarTs = parseSidebarTimeLabel(c.timeLabel);
+      const parsedSidebarTs = parseSidebarTimeLabel(c.timeLabel);
+      const prev = chatMap.get(c.id);
+      if (!prev || c.absTop < prev.absTop) {
         chatMap.set(c.id, {
           ...c,
-          lastTimestamp: parsedSidebarTs || c.lastTimestamp,
+          lastTimestamp: parsedSidebarTs || prev?.lastTimestamp || '',
         });
       }
     }
@@ -1430,7 +1437,19 @@ async function collectAllSidebarChats(p) {
     if (pane) pane.scrollTop = 0;
   });
 
-  return Array.from(chatMap.values());
+  // Sort strictly by visual top-to-bottom position in WhatsApp's real inbox
+  const sorted = Array.from(chatMap.values()).sort((a, b) => a.absTop - b.absTop);
+  return sorted.map((c, idx) => ({
+    id: c.id,
+    name: c.name,
+    phone: c.phone,
+    isGroup: c.isGroup,
+    lastMessage: c.lastMessage,
+    lastDirection: c.lastDirection,
+    lastTimestamp: c.lastTimestamp || undefined,
+    timeLabel: c.timeLabel,
+    inboxOrder: idx,
+  }));
 }
 
 async function openChatByNameOrPhone(p, name, phone) {
