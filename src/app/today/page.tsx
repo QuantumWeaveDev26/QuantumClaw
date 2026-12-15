@@ -1859,9 +1859,11 @@ export default function QuantumClawApp() {
                             {permissionLabel(selectedChat.permission)}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#6B7280]">
+                        <p className="text-[11px] text-[#6B7280] truncate">
                           {selectedChat.isGroup
-                            ? 'WhatsApp Group'
+                            ? selectedChat.participants?.length
+                              ? selectedChat.participants.slice(0, 6).join(', ')
+                              : 'WhatsApp Group'
                             : selectedChat.phone
                               ? `+${selectedChat.phone}`
                               : 'WhatsApp Chat'}
@@ -1974,9 +1976,16 @@ export default function QuantumClawApp() {
                                 </div>
                               )}
                               {!outbound && m.senderName && (
-                                <p className={`text-[11px] font-semibold mb-1 ${senderNameColor(m.senderName)}`}>
-                                  {m.senderName}
-                                </p>
+                                <div className="flex items-center justify-between gap-3 mb-1">
+                                  <span className={`text-[11px] font-semibold truncate ${senderNameColor(m.senderName)}`}>
+                                    {m.senderName}
+                                  </span>
+                                  {m.senderPhone && (
+                                    <span className="text-[10px] text-[#9CA3AF] shrink-0">
+                                      +{m.senderPhone}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                               {renderMessageMedia(m, outbound)}
                               <p className="whitespace-pre-wrap">{m.body}</p>
@@ -2354,8 +2363,14 @@ export default function QuantumClawApp() {
                         <h2 className="text-sm font-semibold text-[#111827] truncate">
                           {selectedInboxChat.name}
                         </h2>
-                        <p className="text-[11px] text-[#6B7280]">
-                          {selectedInboxChat.phone ? `+${selectedInboxChat.phone}` : 'WhatsApp chat'}
+                        <p className="text-[11px] text-[#6B7280] truncate max-w-[380px]">
+                          {selectedInboxChat.isGroup
+                            ? selectedInboxChat.participants?.length
+                              ? selectedInboxChat.participants.slice(0, 6).join(', ')
+                              : 'WhatsApp Group'
+                            : selectedInboxChat.phone
+                              ? `+${selectedInboxChat.phone}`
+                              : 'WhatsApp chat'}
                         </p>
                       </div>
                     </div>
@@ -2420,9 +2435,16 @@ export default function QuantumClawApp() {
                           }`}
                         >
                           {m.direction !== 'outbound' && m.senderName && (
-                            <p className={`text-[11px] font-semibold mb-1 ${senderNameColor(m.senderName)}`}>
-                              {m.senderName}
-                            </p>
+                            <div className="flex items-center justify-between gap-3 mb-1">
+                              <span className={`text-[11px] font-semibold truncate ${senderNameColor(m.senderName)}`}>
+                                {m.senderName}
+                              </span>
+                              {m.senderPhone && (
+                                <span className="text-[10px] text-[#9CA3AF] shrink-0">
+                                  +{m.senderPhone}
+                                </span>
+                              )}
+                            </div>
                           )}
                           {renderMessageMedia(m, m.direction === 'outbound')}
                           <p className="whitespace-pre-wrap">{m.body}</p>

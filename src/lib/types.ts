@@ -19,12 +19,14 @@ export interface ClawChat {
   lastTimestamp: string;
   inboxOrder?: number;
   avatarUrl?: string;
+  participants?: string[];
   messages: {
     id: string;
     direction: 'inbound' | 'outbound';
     body: string;
     timestamp: string;
     senderName?: string;
+    senderPhone?: string;
     senderAvatarUrl?: string;
     isVoiceNote?: boolean;
     mediaUrl?: string;

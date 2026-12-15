@@ -79,6 +79,7 @@ let syncProgress = {
 const contactsByJid = new Map(); // jid -> { name, notify, verifiedName }
 const chatsByJid = new Map(); // jid -> { id, name, phone, isGroup, avatarUrl, lastTimestamp, conversationTimestamp, messages: Map<msgId, msg> }
 const groupNamesByJid = new Map();
+const groupParticipantsByJid = new Map(); // gid -> string[] of member names
 const processedSelfMsgIds = new Set();
 const mediaDownloadQueue = [];
 let mediaWorkerActive = false;
@@ -267,21 +268,23 @@ function extractMessageInfo(waMsg) {
         : Number(rawTs || 0);
   const timestamp = tsSec > 1_000_000_000 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString();
 
-  // Resolve real sender name & cached DP avatar for group messages
+  // Resolve real sender name, phone & cached DP avatar for group messages
   let resolvedSenderName = waMsg.pushName || undefined;
+  let resolvedSenderPhone = undefined;
   let resolvedSenderAvatar = undefined;
   const participantJid = waMsg.key?.participant;
   if (participantJid && !waMsg.key?.fromMe) {
     const contact = contactsByJid.get(participantJid);
     const best = contact?.name || contact?.verifiedName || contact?.notify || waMsg.pushName;
     const pPhone = jidToPhone(participantJid);
-    resolvedSenderName = best ? String(best).trim() : pPhone ? `+${pPhone}` : undefined;
-    if (pPhone) {
-      const localAv = path.join(AVATARS_DIR, `${pPhone}.jpg`);
+    resolvedSenderPhone = pPhone && pPhone.length >= 10 && pPhone.length <= 13 ? pPhone : undefined;
+    resolvedSenderName = best ? String(best).trim() : resolvedSenderPhone ? `+${resolvedSenderPhone}` : undefined;
+    if (resolvedSenderPhone) {
+      const localAv = path.join(AVATARS_DIR, `${resolvedSenderPhone}.jpg`);
       if (fs.existsSync(localAv)) {
-        resolvedSenderAvatar = `/api/wa-bridge/media/avatars/${pPhone}.jpg`;
+        resolvedSenderAvatar = `/api/wa-bridge/media/avatars/${resolvedSenderPhone}.jpg`;
       } else {
-        const pChat = chatsByJid.get(`${pPhone}@s.whatsapp.net`);
+        const pChat = chatsByJid.get(`${resolvedSenderPhone}@s.whatsapp.net`);
         if (pChat?.avatarUrl) resolvedSenderAvatar = pChat.avatarUrl;
       }
     }
@@ -293,6 +296,7 @@ function extractMessageInfo(waMsg) {
     body,
     timestamp,
     senderName: resolvedSenderName,
+    senderPhone: resolvedSenderPhone,
     senderAvatarUrl: resolvedSenderAvatar,
     isVoiceNote: isVoiceNote || undefined,
     mediaType,
@@ -431,6 +435,7 @@ function ingestWhatsAppMessage(waMsg, { queueMedia = false } = {}) {
     body: info.body,
     timestamp: info.timestamp,
     senderName: info.senderName,
+    senderPhone: info.senderPhone,
     senderAvatarUrl: info.senderAvatarUrl,
     isVoiceNote: info.isVoiceNote,
     mediaType: info.mediaType,
@@ -643,6 +648,19 @@ async function fetchGroupSubjectsInBackground() {
         if (rec) rec.name = meta.subject;
         count++;
       }
+      if (Array.isArray(meta?.participants) && meta.participants.length > 0) {
+        const memberNames = meta.participants
+          .map((p) => {
+            if (isSelfJid(p.id)) return 'You';
+            const c = contactsByJid.get(p.id);
+            const nm = c?.name || c?.verifiedName || c?.notify;
+            if (nm) return String(nm).trim();
+            const ph = jidToPhone(p.id);
+            return ph ? `+${ph}` : '';
+          })
+          .filter(Boolean);
+        groupParticipantsByJid.set(gid, memberNames);
+      }
     }
     if (count > 0) {
       log(`Resolved ${count} WhatsApp group names.`);
@@ -688,6 +706,7 @@ async function flushAllChatsToApp() {
       phone: rec.phone,
       isGroup: rec.isGroup,
       avatarUrl: rec.avatarUrl || undefined,
+      participants: rec.isGroup ? groupParticipantsByJid.get(rec.jid) || undefined : undefined,
       inboxOrder: idx,
       lastMessage: latest?.body || '',
       lastDirection: latest?.direction || 'inbound',

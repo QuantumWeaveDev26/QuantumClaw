@@ -10,6 +10,7 @@ interface IncomingChatMessage {
   body?: string;
   timestamp?: string;
   senderName?: string;
+  senderPhone?: string;
   senderAvatarUrl?: string;
   isVoiceNote?: boolean;
   mediaUrl?: string;
@@ -23,6 +24,7 @@ interface IncomingChatPayload {
   phone?: string;
   isGroup?: boolean;
   avatarUrl?: string;
+  participants?: string[];
   lastMessage?: string;
   lastDirection?: 'inbound' | 'outbound';
   lastTimestamp?: string;
@@ -141,6 +143,7 @@ export async function POST(req: NextRequest) {
           body,
           timestamp: m.timestamp || lastTimestamp,
           ...(m.senderName ? { senderName: m.senderName } : {}),
+          ...(m.senderPhone ? { senderPhone: m.senderPhone } : {}),
           ...(m.senderAvatarUrl ? { senderAvatarUrl: m.senderAvatarUrl } : {}),
           ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
           ...(m.mediaUrl ? { mediaUrl: m.mediaUrl } : {}),
@@ -184,6 +187,11 @@ export async function POST(req: NextRequest) {
       ...(raw.avatarUrl || existing?.avatarUrl
         ? { avatarUrl: raw.avatarUrl || existing?.avatarUrl }
         : {}),
+      ...(Array.isArray(raw.participants) && raw.participants.length > 0
+        ? { participants: raw.participants }
+        : existing?.participants
+          ? { participants: existing.participants }
+          : {}),
       ...(typeof raw.inboxOrder === 'number'
         ? { inboxOrder: raw.inboxOrder }
         : typeof existing?.inboxOrder === 'number'
