@@ -5,6 +5,14 @@ import {
   ClawWorkspace,
   WikiEntry,
 } from './types';
+import {
+  buildGoogleConnectUrl,
+  listCalendarEvents,
+  listGmailMessages,
+  readGoogleSheetRows,
+  searchGoogleDriveFiles,
+  sendGmailMessage,
+} from './google-workspace';
 
 const WORKER_SEND_URL = process.env.WA_WORKER_URL
   ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
@@ -740,13 +748,24 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       };
     }
 
-    const sendRes = await dispatchWhatsAppSend(draft.targetPhone, draft.message);
+    const sendRes =
+      draft.channel === 'email' && draft.targetEmail
+        ? await sendGmailMessage(state, {
+            to: draft.targetEmail,
+            subject: draft.subject || 'Message from QuantumClaw',
+            body: draft.message,
+          })
+        : await dispatchWhatsAppSend(draft.targetPhone, draft.message);
     draft.resolvedAt = now;
     if (sendRes.ok) {
       draft.status = 'approved_sent';
       draft.error = undefined;
+      const targetDesc =
+        draft.channel === 'email' && draft.targetEmail
+          ? `email *${draft.targetEmail}* (Subject: ${draft.subject || 'Message from QuantumClaw'})`
+          : `*${draft.targetName}* (${draft.targetPhone})`;
       return {
-        reply: `Approved and sent to *${draft.targetName}* (${draft.targetPhone}):\n"${draft.message}"`,
+        reply: `Approved and sent to ${targetDesc}:\n"${draft.message}"`,
         provider: 'local',
         approvedDraft: draft,
         mutated: true,
@@ -761,6 +780,203 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         mutated: true,
       };
     }
+  }
+
+  // 1b. WhatsApp-Native Google Workspace Connect Link (`connect google / gmail / sheets / calendar / drive`)
+  if (/^(?:connect|link)\s+(?:my\s+)?(?:google(?:\s+(?:account|workspace|sheets|calendar|drive))?|gmail|sheets?|calendar|drive)\b/i.test(cleanPrompt)) {
+    const connectUrl = buildGoogleConnectUrl(state);
+    const alreadyEmail = state.settings.googleOAuth?.email;
+    return {
+      reply: [
+        alreadyEmail
+          ? `*Google Account Connected:* ${alreadyEmail}`
+          : `*Connect Your Google Account (1-Click):*`,
+        `Tap this link to link *Gmail, Google Sheets, Calendar & Drive* directly to QuantumClaw:`,
+        connectUrl,
+        '',
+        `Once connected, text me right here:`,
+        `• "check my unread emails"`,
+        `• "send email to name@company.com subject Hello saying ..." (always asks your approval first!)`,
+        `• "list my google sheets" / "read sheet <name>"`,
+        `• "what is on my calendar today?"`,
+        `• "find <file> in drive"`,
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  // 1c. Draft & Send Email (STRICT Approval-First Guardrail — NEVER sends without your explicit approval!)
+  const emailSendMatch = cleanPrompt.match(
+    /^(?:send\s+(?:an?\s+)?(?:e?mail|gmail)|e?mail|draft\s+(?:an?\s+)?(?:e?mail|gmail))\s+(?:to\s+)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?:\s+(?:subject|sub|about)\s+(.+?))?\s+(?:saying|body|message|that|:)\s+(.+)$/i
+  );
+  if (emailSendMatch) {
+    const targetEmail = emailSendMatch[1].trim();
+    const subject = (emailSendMatch[2] || 'Quick note').trim().replace(/^["']|["']$/g, '');
+    const emailBody = emailSendMatch[3].trim().replace(/^["']|["']$/g, '');
+
+    if (!state.settings.googleOAuth?.accessToken) {
+      return {
+        reply: `Connect Gmail first with 1 click:\n${buildGoogleConnectUrl(state)}\n\nThen re-send your email command — I will always show you a draft for approval before sending.`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
+    const draft: ApprovalDraft = {
+      id: `email-${Date.now()}`,
+      channel: 'email',
+      targetPhone: '',
+      targetEmail,
+      subject,
+      targetName: targetEmail,
+      message: emailBody,
+      reason: `Email requested via ${source}`,
+      source,
+      status: 'pending',
+      createdAt: now,
+    };
+
+    state.approvals.unshift(draft);
+    return {
+      reply: [
+        `*Email Draft Ready (Approval Required)*`,
+        `• *To:* ${targetEmail}`,
+        `• *Subject:* ${subject}`,
+        `• *Body:*\n${emailBody}`,
+        '',
+        `Reply *send* or *👍* to send this email via Gmail, or *reject* to discard.`,
+      ].join('\n'),
+      provider: 'local',
+      createdApproval: draft,
+      mutated: true,
+    };
+  }
+
+  // 1d. Live Gmail Inbox / Search (`check my emails`, `unread emails`, `search gmail ...`)
+  if (/^(?:check|show|list|read|search|find|get)\s+(?:my\s+)?(?:unread\s+|recent\s+|latest\s+)?(?:e?mails?|gmail|inbox)\b/i.test(cleanPrompt)) {
+    const isUnread = /\bunread\b/i.test(cleanPrompt);
+    const fromMatch = cleanPrompt.match(/\bfrom\s+(.+)$/i);
+    const aboutMatch = cleanPrompt.match(/\b(?:about|for|matching)\s+(.+)$/i);
+    let q = isUnread ? 'is:unread in:inbox' : 'in:inbox';
+    if (fromMatch) q = `from:${fromMatch[1].trim()}`;
+    else if (aboutMatch) q = aboutMatch[1].trim();
+
+    const res = await listGmailMessages(state, q, 6);
+    if (!res.ok) {
+      return {
+        reply: `${res.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const msgs = res.messages || [];
+    if (msgs.length === 0) {
+      return { reply: `No emails found matching "${q}".`, provider: 'local', mutated: false };
+    }
+    const lines = [`*Gmail (${q}):*`];
+    for (const m of msgs) {
+      lines.push(`• *${m.subject}*\n  From: ${m.from}${m.date ? ` • ${m.date}` : ''}\n  ${m.snippet.slice(0, 140)}`);
+    }
+    return { reply: lines.join('\n\n'), provider: 'local', mutated: false };
+  }
+
+  // 1e. Live Google Sheets (`list my sheets`, `read sheet <name>`)
+  if (/^(?:list|show|find|get)\s+(?:my\s+)?(?:google\s+)?sheets?\b/i.test(cleanPrompt)) {
+    const res = await searchGoogleDriveFiles(state, '', 'application/vnd.google-apps.spreadsheet', 8);
+    if (!res.ok) {
+      return {
+        reply: `${res.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const files = res.files || [];
+    if (files.length === 0) {
+      return { reply: 'No Google Sheets found in your Drive.', provider: 'local', mutated: false };
+    }
+    const lines = ['*Your Recent Google Sheets:*'];
+    for (const f of files) {
+      lines.push(`• *${f.name}*\n  ${f.webViewLink}`);
+    }
+    lines.push('', 'Tip: text `read sheet <sheet name>` to inspect its rows.');
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
+  }
+
+  const readSheetMatch = cleanPrompt.match(/^(?:read|open|show|check)\s+(?:google\s+)?sheet\s+(.+)$/i);
+  if (readSheetMatch) {
+    const sheetQuery = readSheetMatch[1].trim().replace(/^["']|["']$/g, '');
+    const searchRes = await searchGoogleDriveFiles(
+      state,
+      sheetQuery,
+      'application/vnd.google-apps.spreadsheet',
+      3
+    );
+    if (!searchRes.ok) {
+      return {
+        reply: `${searchRes.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const sheet = searchRes.files?.[0];
+    if (!sheet) {
+      return { reply: `Could not find a Google Sheet named "${sheetQuery}".`, provider: 'local', mutated: false };
+    }
+    const rowsRes = await readGoogleSheetRows(state, sheet.id, 'A1:H15');
+    if (!rowsRes.ok) {
+      return { reply: `Found *${sheet.name}*, but couldn't read rows: ${rowsRes.error}`, provider: 'local', mutated: false };
+    }
+    const rows = rowsRes.rows || [];
+    const lines = [`*Google Sheet: ${sheet.name}* (${rows.length} rows previewed)`, sheet.webViewLink, ''];
+    for (const row of rows.slice(0, 12)) {
+      lines.push(`• ${row.join(' | ')}`);
+    }
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
+  }
+
+  // 1f. Live Google Calendar (`my calendar`, `meetings today`, `upcoming meetings`)
+  if (/(?:my\s+calendar|calendar\s+today|upcoming\s+meetings?|meetings?\s+today|schedule\s+today)/i.test(cleanPrompt)) {
+    const res = await listCalendarEvents(state, 7);
+    if (!res.ok) {
+      return {
+        reply: `${res.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const events = res.events || [];
+    if (events.length === 0) {
+      return { reply: 'No upcoming Google Calendar events in the next 7 days.', provider: 'local', mutated: false };
+    }
+    const lines = ['*Upcoming Google Calendar Events:*'];
+    for (const ev of events) {
+      lines.push(`• *${ev.summary}* — ${formatIstTimestamp(ev.start)} IST${ev.location ? ` (${ev.location})` : ''}`);
+    }
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
+  }
+
+  // 1g. Live Google Drive Search (`find <query> in drive`, `search drive <query>`)
+  const driveMatch = cleanPrompt.match(/^(?:search|find)\s+(?:google\s+)?drive\s+(?:for\s+)?(.+)$|^find\s+(?:file\s+)?(.+?)\s+in\s+(?:google\s+)?drive$/i);
+  if (driveMatch) {
+    const q = (driveMatch[1] || driveMatch[2] || '').trim();
+    const res = await searchGoogleDriveFiles(state, q, undefined, 8);
+    if (!res.ok) {
+      return {
+        reply: `${res.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const files = res.files || [];
+    if (files.length === 0) {
+      return { reply: `No Google Drive files matched "${q}".`, provider: 'local', mutated: false };
+    }
+    const lines = [`*Google Drive matches for "${q}":*`];
+    for (const f of files) {
+      lines.push(`• *${f.name}*\n  ${f.webViewLink}`);
+    }
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
   }
 
   // 2. Reject pending draft

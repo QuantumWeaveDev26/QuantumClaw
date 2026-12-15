@@ -29,7 +29,10 @@ export interface ClawChat {
 
 export interface ApprovalDraft {
   id: string;
+  channel?: 'whatsapp' | 'email';
   targetPhone: string;
+  targetEmail?: string;
+  subject?: string;
   targetName: string;
   message: string;
   reason: string;
@@ -127,6 +130,15 @@ export interface SkillItem {
   path: string;
 }
 
+export interface GoogleOAuthTokens {
+  email?: string;
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt: number; // epoch ms
+  scope?: string;
+  connectedAt: string;
+}
+
 export interface ClawSettings {
   brandName: string;
   orgId: string;
@@ -149,6 +161,10 @@ export interface ClawSettings {
   openaiApiKey?: string;
   geminiApiKey?: string;
   sarvamApiKey?: string;
+  googleClientId?: string;
+  googleClientSecret?: string;
+  publicBaseUrl?: string;
+  googleOAuth?: GoogleOAuthTokens;
   webhookUrl?: string;
 }
 

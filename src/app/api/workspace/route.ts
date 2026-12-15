@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
+import { sendGmailMessage } from '@/lib/google-workspace';
 import {
   AssistantSkill,
   ChatPermission,
@@ -391,7 +392,14 @@ export async function POST(req: NextRequest) {
             );
           }
 
-          const sendResult = await dispatchWhatsAppSend(draft.targetPhone, draft.message);
+          const sendResult =
+            draft.channel === 'email' && draft.targetEmail
+              ? await sendGmailMessage(state, {
+                  to: draft.targetEmail,
+                  subject: draft.subject || 'Message from QuantumClaw',
+                  body: draft.message,
+                })
+              : await dispatchWhatsAppSend(draft.targetPhone, draft.message);
           draft.resolvedAt = now;
           if (sendResult.ok) {
             draft.status = 'approved_sent';

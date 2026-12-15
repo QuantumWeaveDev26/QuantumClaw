@@ -819,19 +819,48 @@ async function pollAuthorizedMessagesTick() {
     const commandPrefix = (settings.commandPrefix || '/qclaw').trim();
     const sarvamKey = process.env.SARVAM_API_KEY || settings.sarvamApiKey || '';
 
-    // HARD SAFETY LOCK 2: ONLY inspect the currently open chat if it is STRICTLY your own "(You)" self-chat.
+    // HARD SAFETY LOCK 2: ONLY inspect/open your own "(You)" self-chat.
     // Never auto-open or auto-reply to ANY group chat or third-party contact!
-    const openChat = await readOpenChatMessages(p);
-    if (!openChat.headerTitle || openChat.messages.length === 0) return;
-
-    const lowerHeader = openChat.headerTitle.toLowerCase().trim();
-    const headerDigits = normalizePhone(openChat.headerTitle);
-    const isSelfChat =
+    let openChat = await readOpenChatMessages(p);
+    let lowerHeader = (openChat.headerTitle || '').toLowerCase().trim();
+    let headerDigits = normalizePhone(openChat.headerTitle || '');
+    let isSelfChat =
       lowerHeader.endsWith('(you)') ||
       lowerHeader === 'you' ||
       (ownerPhone && headerDigits && phonesMatch(headerDigits, ownerPhone));
 
+    // If #main isn't currently on "(You)", click ONLY the "(You)" row in #pane-side if visible
     if (!isSelfChat) {
+      const selfCoords = await p.evaluate(() => {
+        const items = Array.from(
+          document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+        );
+        for (const el of items.slice(0, 15)) {
+          const titleEl = el.querySelector('span[title]');
+          const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+          if (title.toLowerCase().endsWith('(you)')) {
+            const rect = (titleEl || el).getBoundingClientRect();
+            if (rect.width > 2 && rect.height > 2) {
+              return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            }
+          }
+        }
+        return null;
+      });
+      if (selfCoords) {
+        await p.mouse.click(selfCoords.x, selfCoords.y);
+        await p.waitForTimeout(550);
+        openChat = await readOpenChatMessages(p);
+        lowerHeader = (openChat.headerTitle || '').toLowerCase().trim();
+        headerDigits = normalizePhone(openChat.headerTitle || '');
+        isSelfChat =
+          lowerHeader.endsWith('(you)') ||
+          lowerHeader === 'you' ||
+          (ownerPhone && headerDigits && phonesMatch(headerDigits, ownerPhone));
+      }
+    }
+
+    if (!isSelfChat || !openChat.headerTitle || openChat.messages.length === 0) {
       return;
     }
 

@@ -907,6 +907,10 @@ export default function QuantumClawApp() {
 
   const handleToggleApp = async (app: ConnectedApp) => {
     const nextConnected = !app.connected;
+    if (nextConnected && app.category === 'Google') {
+      window.location.href = '/api/oauth/google/start';
+      return;
+    }
     await mutateWorkspace(
       { action: 'toggle_app', id: app.id, connected: nextConnected, app },
       (prev) => {
@@ -2891,6 +2895,8 @@ export default function QuantumClawApp() {
                           { key: 'sarvamApiKey', label: 'Sarvam API Key' },
                           { key: 'openaiApiKey', label: 'OpenAI API Key' },
                           { key: 'geminiApiKey', label: 'Gemini API Key' },
+                          { key: 'googleClientId', label: 'Google OAuth Client ID' },
+                          { key: 'googleClientSecret', label: 'Google OAuth Client Secret' },
                         ] as const
                       ).map((field) => (
                         <div key={field.key}>
@@ -2904,7 +2910,7 @@ export default function QuantumClawApp() {
                               onChange={(e) =>
                                 setSettingsDraft((p) => ({ ...p, [field.key]: e.target.value }))
                               }
-                              placeholder="sk-…"
+                              placeholder={field.key.startsWith('google') ? 'Google Cloud OAuth…' : 'sk-…'}
                               className="w-full h-9 pl-3 pr-9 rounded-lg border border-[#E5E7EB] text-xs font-mono focus:outline-none focus:border-[#111827]"
                             />
                             <button
@@ -2923,6 +2929,40 @@ export default function QuantumClawApp() {
                           </div>
                         </div>
                       ))}
+
+                      <div>
+                        <label className="block text-xs font-medium text-[#6B7280] mb-1">
+                          Public Base URL (for WhatsApp OAuth links)
+                        </label>
+                        <input
+                          type="text"
+                          value={settingsDraft.publicBaseUrl ?? ''}
+                          onChange={(e) =>
+                            setSettingsDraft((p) => ({ ...p, publicBaseUrl: e.target.value }))
+                          }
+                          placeholder="http://localhost:3010"
+                          className="w-full h-9 px-3 rounded-lg border border-[#E5E7EB] text-xs font-mono focus:outline-none focus:border-[#111827]"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F8F9FA] border border-[#E5E7EB]">
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-[#111827]">
+                            Google Workspace (Gmail · Sheets · Calendar · Drive)
+                          </p>
+                          <p className="text-[11px] text-[#6B7280] truncate mt-0.5">
+                            {settingsDraft.googleOAuth?.email
+                              ? `Connected as ${settingsDraft.googleOAuth.email}`
+                              : 'Not connected yet — or text "connect google" in WhatsApp'}
+                          </p>
+                        </div>
+                        <a
+                          href="/api/oauth/google/start"
+                          className="h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] inline-flex items-center shrink-0"
+                        >
+                          {settingsDraft.googleOAuth?.email ? 'Reconnect Google' : 'Connect Google'}
+                        </a>
+                      </div>
                     </div>
 
                     {/* Personal Instructions */}
