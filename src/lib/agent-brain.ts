@@ -262,6 +262,141 @@ function formatIstTimestamp(iso?: string): string {
   });
 }
 
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when', 'where', 'who', 'why', 'how',
+  'did', 'does', 'have', 'has', 'had', 'was', 'were', 'are', 'you', 'your', 'about', 'tell', 'show',
+  'give', 'find', 'check', 'any', 'all', 'last', 'chat', 'chats', 'message', 'messages', 'whatsapp',
+  'sent', 'received', 'please', 'can', 'could', 'would', 'should', 'into', 'they', 'them', 'their',
+]);
+
+function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: string): {
+  contextBlock: string;
+  matchedChats: Array<{ chat: ClawChat; matchedMessages: ClawChat['messages'] }>;
+} {
+  const allowedChats = state.chats.filter((c) => c.permission !== 'blocked');
+  if (allowedChats.length === 0) {
+    return { contextBlock: 'WHATSAPP_HISTORY: (no chats synced yet)', matchedChats: [] };
+  }
+
+  // 1. Check if prompt carries an explicit UI context tag: [Context: Chat with <Name> ...]
+  const ctxMatch = rawPrompt.match(/\[Context:\s*Chat with\s+([^(\]]+)/i);
+  const activeChatName = ctxMatch ? ctxMatch[1].trim().toLowerCase() : '';
+  const strippedPrompt = rawPrompt.replace(/\[Context:[^\]]*\]/gi, '').trim();
+  const lowerPrompt = strippedPrompt.toLowerCase();
+
+  const keywords = lowerPrompt
+    .replace(/[^a-z0-9+\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+
+  const wantsToday = /\btoday\b|\brecent\b|\blatest\b|\bnew\b/i.test(lowerPrompt);
+  const wantsYesterday = /\byesterday\b/i.test(lowerPrompt);
+  const now = new Date();
+  const todayStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const yesterdayStr = new Date(now.getTime() - 86400000).toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Kolkata',
+  });
+
+  const scored: Array<{
+    chat: ClawChat;
+    score: number;
+    matchedMessages: ClawChat['messages'];
+  }> = [];
+
+  for (const chat of allowedChats) {
+    let score = 0;
+    const chatNameLower = chat.name.toLowerCase();
+    const chatPhoneDigits = normalizeDigits(chat.phone || chat.id);
+
+    if (activeChatName && chatNameLower === activeChatName) {
+      score += 100;
+    }
+
+    // Match contact/group name or phone directly in user's question
+    if (chatNameLower.length >= 3 && lowerPrompt.includes(chatNameLower)) {
+      score += 60;
+    } else {
+      const nameParts = chatNameLower.split(/[^a-z0-9]+/).filter((p) => p.length >= 3);
+      for (const part of nameParts) {
+        if (keywords.includes(part)) score += 25;
+      }
+    }
+
+    if (chatPhoneDigits.length >= 7 && lowerPrompt.replace(/[^\d]/g, '').includes(chatPhoneDigits.slice(-7))) {
+      score += 50;
+    }
+
+    // Search across EVERY message in this chat
+    const hitMessages: ClawChat['messages'] = [];
+    for (const m of chat.messages || []) {
+      const bodyLower = (m.body || '').toLowerCase();
+      let msgHits = 0;
+      for (const kw of keywords) {
+        if (kw.length >= 3 && bodyLower.includes(kw)) {
+          msgHits++;
+        }
+      }
+      if (msgHits > 0) {
+        score += msgHits * 8;
+        hitMessages.push(m);
+      } else if (wantsToday || wantsYesterday) {
+        const d = new Date(m.timestamp);
+        if (!Number.isNaN(d.getTime())) {
+          const msgDay = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+          if ((wantsToday && msgDay === todayStr) || (wantsYesterday && msgDay === yesterdayStr)) {
+            score += 4;
+            hitMessages.push(m);
+          }
+        }
+      }
+    }
+
+    if (score > 0) {
+      scored.push({
+        chat,
+        score,
+        matchedMessages: hitMessages.length > 0 ? hitMessages.slice(-25) : (chat.messages || []).slice(-25),
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 6);
+
+  // If no specific match, still give the LLM the 5 most recently active chats with their recent messages
+  const selected =
+    top.length > 0
+      ? top
+      : allowedChats.slice(0, 5).map((chat) => ({
+          chat,
+          score: 1,
+          matchedMessages: (chat.messages || []).slice(-12),
+        }));
+
+  const sections: string[] = [
+    `WHATSAPP_MESSAGE_HISTORY (Total synced chats: ${allowedChats.length}, showing ${selected.length} most relevant threads with exact original IST dates & times):`,
+  ];
+
+  for (const item of selected) {
+    const msgs =
+      item.score >= 50
+        ? (item.chat.messages || []).slice(-35)
+        : item.matchedMessages.slice(-20);
+    const lines = msgs.map((m) => {
+      const who = m.direction === 'outbound' ? 'You' : item.chat.name;
+      return `  [${formatIstTimestamp(m.timestamp)} IST] ${who}: ${m.body.replace(/\s+/g, ' ').slice(0, 320)}`;
+    });
+    sections.push(
+      `--- CHAT: ${item.chat.name}${item.chat.phone ? ` (+${item.chat.phone})` : ''} (${item.chat.messages.length} total messages synced) ---\n${lines.join('\n') || '  (no messages)'}`
+    );
+  }
+
+  return {
+    contextBlock: sections.join('\n\n'),
+    matchedChats: top.map((t) => ({ chat: t.chat, matchedMessages: t.matchedMessages })),
+  };
+}
+
 function buildWorkspaceContext(state: ClawWorkspace): string {
   const needsYou = state.chats
     .filter((c) => c.permission !== 'blocked' && c.triage === 'needs_you')
@@ -925,15 +1060,21 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       : '';
 
   const workspaceContext = buildWorkspaceContext(state);
+  const { contextBlock: whatsappHistoryBlock, matchedChats } = buildRelevantWhatsAppHistoryContext(
+    state,
+    cleanPrompt
+  );
 
   const systemPrompt = [
-    `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw). Everything happens inside WhatsApp — never tell the user to open a web dashboard.`,
-    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided workspace context, hard rules, personal instructions, and enabled assistant skills.',
+    `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw).`,
+    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided WHATSAPP_MESSAGE_HISTORY, workspace context, hard rules, personal instructions, and enabled assistant skills.',
+    'When answering questions about WhatsApp messages, ALWAYS cite the exact contact/group name, who sent it (You vs them), and the exact original IST date & time from WHATSAPP_MESSAGE_HISTORY.',
     'Never claim you already sent an external WhatsApp message unless an approval draft was explicitly sent.',
     '',
     hardRulesBlock,
     personalInstructionsBlock,
     assistantSkillsBlock,
+    whatsappHistoryBlock,
     workspaceContext,
   ]
     .filter(Boolean)
@@ -944,6 +1085,23 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     return {
       reply: llmResult.text,
       provider: llmResult.provider,
+      mutated: false,
+    };
+  }
+
+  // Deterministic WhatsApp history fallback when no LLM key is configured
+  if (matchedChats.length > 0) {
+    const outLines: string[] = ['*Matching WhatsApp Messages:*'];
+    for (const item of matchedChats.slice(0, 3)) {
+      outLines.push(`\n*${item.chat.name}* (${item.chat.messages.length} synced msgs):`);
+      for (const m of item.matchedMessages.slice(-6)) {
+        const who = m.direction === 'outbound' ? 'You' : item.chat.name;
+        outLines.push(`• [${formatIstTimestamp(m.timestamp)}] *${who}*: ${m.body.slice(0, 220)}`);
+      }
+    }
+    return {
+      reply: outLines.join('\n'),
+      provider: 'local',
       mutated: false,
     };
   }
