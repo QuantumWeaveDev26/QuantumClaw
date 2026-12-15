@@ -247,17 +247,38 @@ function searchChats(state: ClawWorkspace, query: string): ClawChat[] {
     .slice(0, 4);
 }
 
+function formatIstTimestamp(iso?: string): string {
+  if (!iso) return 'unknown time';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 function buildWorkspaceContext(state: ClawWorkspace): string {
   const needsYou = state.chats
     .filter((c) => c.permission !== 'blocked' && c.triage === 'needs_you')
     .slice(0, 10)
-    .map((c) => `- ${c.name} (${c.phone}): ${c.commitmentNote || c.lastMessage}`)
+    .map(
+      (c) =>
+        `- ${c.name} (${c.phone}) [last ${c.lastDirection} at ${formatIstTimestamp(c.lastTimestamp)} IST]: ${c.commitmentNote || c.lastMessage}`
+    )
     .join('\n');
 
   const waiting = state.chats
     .filter((c) => c.permission !== 'blocked' && c.triage === 'waiting')
     .slice(0, 10)
-    .map((c) => `- ${c.name} (${c.phone}): ${c.commitmentNote || c.lastMessage}`)
+    .map(
+      (c) =>
+        `- ${c.name} (${c.phone}) [last ${c.lastDirection} at ${formatIstTimestamp(c.lastTimestamp)} IST]: ${c.commitmentNote || c.lastMessage}`
+    )
     .join('\n');
 
   const missions = state.missions

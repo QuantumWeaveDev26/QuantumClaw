@@ -216,14 +216,33 @@ function formatShortTime(ts?: string): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return ts;
   const now = new Date();
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const sameDay =
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
   if (sameDay) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return timeStr;
   }
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
+  if (isYesterday) {
+    return `Yesterday, ${timeStr}`;
+  }
+  const dateStr = d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return `${dateStr}, ${timeStr}`;
+}
+
+function formatMessageDateTime(ts?: string): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  const dateStr = d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${dateStr}, ${timeStr}`;
 }
 
 function formatDateLabel(ts?: string): string {
@@ -1711,13 +1730,13 @@ export default function QuantumClawApp() {
                                 </div>
                               )}
                               <p className="whitespace-pre-wrap">{m.body}</p>
-                              <div
-                                className={`text-[10px] mt-1 text-right ${
-                                  outbound ? 'text-white/60' : 'text-[#9CA3AF]'
-                                }`}
-                              >
-                                {formatShortTime(m.timestamp)}
-                              </div>
+                                <div
+                                  className={`text-[10px] mt-1 text-right ${
+                                    outbound ? 'text-white/60' : 'text-[#9CA3AF]'
+                                  }`}
+                                >
+                                  {formatMessageDateTime(m.timestamp)}
+                                </div>
                             </div>
                           </div>
                         );

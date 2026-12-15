@@ -107,10 +107,14 @@ export async function POST(req: NextRequest) {
     const phone = String(raw.phone || existing?.phone || '').replace(/[^\d]/g, '');
     const hasFullMessages = Array.isArray(raw.messages) && raw.messages.length > 0;
 
-    // When real extracted messages arrive, drop old synthetic sidebar-preview placeholders (`sync-...`)
-    const baseExisting = hasFullMessages
-      ? (existing?.messages || []).filter((m) => !String(m.id || '').startsWith('sync-'))
-      : [...(existing?.messages || [])];
+    // When full history arrives, treat the freshly extracted messages as authoritative
+    // so corrected original timestamps & left/right directions replace older sync placeholders
+    const baseExisting =
+      raw.fullHistory && hasFullMessages
+        ? []
+        : hasFullMessages
+          ? (existing?.messages || []).filter((m) => !String(m.id || '').startsWith('sync-'))
+          : [...(existing?.messages || [])];
 
     const mergedById = new Map<string, (typeof baseExisting)[number]>();
     for (const m of baseExisting) {

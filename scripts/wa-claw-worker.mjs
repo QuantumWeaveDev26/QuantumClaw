@@ -940,11 +940,79 @@ async function pollAuthorizedMessagesTick() {
   }).catch(() => {});
 }
 
-function parsePrePlainTimestamp(prePlain, fallbackIso) {
-  if (!prePlain) return fallbackIso;
+function parseDateLabelToDate(label) {
+  const clean = String(label || '').trim();
+  if (!clean) return null;
+  const now = new Date();
+  const lower = clean.toLowerCase();
+
+  if (lower === 'today') {
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
+  }
+  if (lower === 'yesterday') {
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0, 0);
+  }
+
+  const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  const dayIdx = weekdays.indexOf(lower);
+  if (dayIdx >= 0) {
+    const diff = (now.getDay() - dayIdx + 7) % 7 || 7;
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff, 12, 0, 0, 0);
+  }
+
+  // DD/MM/YYYY or D/M/YY
+  const slash = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (slash) {
+    let day = Number(slash[1]);
+    let month = Number(slash[2]);
+    let year = Number(slash[3]);
+    if (year < 100) year += 2000;
+    if (month > 12 && day <= 12) {
+      const t = day;
+      day = month;
+      month = t;
+    }
+    const d = new Date(year, month - 1, day, 12, 0, 0, 0);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  // "10 December 2026" or "December 10, 2026"
+  const parsed = new Date(clean);
+  if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() >= 2015) {
+    return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate(), 12, 0, 0, 0);
+  }
+  return null;
+}
+
+function applyTimeStringToDate(baseDate, timeText) {
+  const clean = String(timeText || '').trim();
+  const match = clean.match(/(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i);
+  if (!match || !baseDate) return null;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const meridiem = (match[3] || '').toLowerCase();
+  if (meridiem === 'pm' && hours < 12) hours += 12;
+  if (meridiem === 'am' && hours === 12) hours = 0;
+  const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), hours, minutes, 0, 0);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function parseSidebarTimeLabel(timeLabel) {
+  const clean = String(timeLabel || '').trim();
+  if (!clean) return null;
+  // Time-only like "12:38" or "12:38 pm" -> today at that time
+  if (/^\d{1,2}:\d{2}(?:\s*(?:am|pm))?$/i.test(clean)) {
+    return applyTimeStringToDate(new Date(), clean);
+  }
+  const d = parseDateLabelToDate(clean);
+  return d ? d.toISOString() : null;
+}
+
+function parsePrePlainTimestamp(prePlain) {
+  if (!prePlain) return null;
   // Formats: "[12:40 pm, 15/12/2026] Sender: " or "[14:05, 15/12/2026] Sender: "
   const match = prePlain.match(/\[(\d{1,2}):(\d{2})(?:\s*(am|pm))?,\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})\]/i);
-  if (!match) return fallbackIso;
+  if (!match) return null;
   let hours = Number(match[1]);
   const minutes = Number(match[2]);
   const meridiem = (match[3] || '').toLowerCase();
@@ -961,7 +1029,7 @@ function parsePrePlainTimestamp(prePlain, fallbackIso) {
     month = tmp;
   }
   const d = new Date(year, month - 1, day, hours, minutes, 0, 0);
-  return Number.isNaN(d.getTime()) ? fallbackIso : d.toISOString();
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 async function extractVisibleMessagesFromMain(p) {
@@ -1090,11 +1158,48 @@ async function extractVisibleMessagesFromMain(p) {
       const senderMatch = prePlain.match(/\]\s*([^:]+):\s*$/);
       const senderName = senderMatch ? senderMatch[1].trim() : '';
 
+      // Extract visible time label from inside the bubble (e.g., "11:42 am" or "14:05")
+      let bubbleTimeText = '';
+      const metaEl = row.querySelector('[data-testid="msg-meta"]');
+      const metaCandidates = metaEl
+        ? Array.from(metaEl.querySelectorAll('span')).map((s) => (s.textContent || '').trim())
+        : Array.from(row.querySelectorAll('span')).map((s) => (s.textContent || '').trim());
+      for (let k = metaCandidates.length - 1; k >= 0; k--) {
+        if (/^\d{1,2}:\d{2}(?:\s*(?:am|pm))?$/i.test(metaCandidates[k])) {
+          bubbleTimeText = metaCandidates[k];
+          break;
+        }
+      }
+
+      // Find nearest preceding date divider pill above this bubble (e.g., TODAY, YESTERDAY, 12/12/2026)
+      let dateLabel = '';
+      let prev = row.closest('[role="row"]')?.previousElementSibling || row.previousElementSibling;
+      let hop = 0;
+      while (prev && hop < 80) {
+        if (!prev.querySelector('div[data-id]') && !prev.getAttribute('data-id')) {
+          const txt = (prev.innerText || '').trim();
+          if (
+            txt.length > 0 &&
+            txt.length <= 28 &&
+            /^(today|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\s+[a-z]+\s+\d{4}|[a-z]+\s+\d{1,2},\s*\d{4})$/i.test(
+              txt
+            )
+          ) {
+            dateLabel = txt;
+            break;
+          }
+        }
+        prev = prev.previousElementSibling;
+        hop++;
+      }
+
       messages.push({
         id: dataId,
         direction: isOutbound ? 'outbound' : 'inbound',
         body,
         prePlain,
+        bubbleTimeText,
+        dateLabel,
         senderName,
         isVoiceNote: hasAudio,
       });
@@ -1189,23 +1294,58 @@ async function extractFullOpenChatHistory(p, maxScrollPasses = 35) {
     }
   }
 
-  // Final chronological assembly with parsed ISO timestamps
-  const nowIso = new Date().toISOString();
-  const messages = orderedIds.map((id, idx) => {
+  // Final chronological assembly using original message date & time (never sync time!)
+  const resolved = orderedIds.map((id) => {
     const m = byId.get(id);
-    const fallback = new Date(Date.now() - (orderedIds.length - idx) * 1000).toISOString();
-    return {
-      id: m.id,
-      direction: m.direction,
-      body: m.body,
-      timestamp: parsePrePlainTimestamp(m.prePlain, fallback),
-      senderName: m.senderName || undefined,
-      isVoiceNote: m.isVoiceNote || undefined,
-    };
+    const exactFromPrePlain = parsePrePlainTimestamp(m.prePlain);
+    let ts = exactFromPrePlain;
+    if (!ts && m.dateLabel) {
+      const d = parseDateLabelToDate(m.dateLabel);
+      if (d) {
+        ts = m.bubbleTimeText ? applyTimeStringToDate(d, m.bubbleTimeText) || d.toISOString() : d.toISOString();
+      }
+    }
+    return { m, ts };
   });
 
-  // Sort strictly chronologically if timestamps are valid
-  messages.sort((a, b) => Date.parse(a.timestamp || nowIso) - Date.parse(b.timestamp || nowIso));
+  // Backfill any remaining media/photo bubble without prePlain or dateLabel from its nearest known neighbor's date + its own bubbleTimeText
+  let lastKnownDate = null;
+  for (let i = 0; i < resolved.length; i++) {
+    if (resolved[i].ts) {
+      lastKnownDate = new Date(resolved[i].ts);
+    } else if (lastKnownDate) {
+      const fromBubble = resolved[i].m.bubbleTimeText
+        ? applyTimeStringToDate(lastKnownDate, resolved[i].m.bubbleTimeText)
+        : null;
+      resolved[i].ts = fromBubble || new Date(lastKnownDate.getTime() + 1000).toISOString();
+      lastKnownDate = new Date(resolved[i].ts);
+    }
+  }
+  // Backward pass for leading media bubbles before the first dated message
+  let nextKnownDate = null;
+  for (let i = resolved.length - 1; i >= 0; i--) {
+    if (resolved[i].ts) {
+      nextKnownDate = new Date(resolved[i].ts);
+    } else if (nextKnownDate) {
+      const fromBubble = resolved[i].m.bubbleTimeText
+        ? applyTimeStringToDate(nextKnownDate, resolved[i].m.bubbleTimeText)
+        : null;
+      resolved[i].ts = fromBubble || new Date(nextKnownDate.getTime() - 1000).toISOString();
+      nextKnownDate = new Date(resolved[i].ts);
+    }
+  }
+
+  const messages = resolved.map(({ m, ts }, idx) => ({
+    id: m.id,
+    direction: m.direction,
+    body: m.body,
+    timestamp:
+      ts ||
+      (m.bubbleTimeText ? applyTimeStringToDate(new Date(), m.bubbleTimeText) : null) ||
+      new Date(Date.now() - (resolved.length - idx) * 1000).toISOString(),
+    senderName: m.senderName || undefined,
+    isVoiceNote: m.isVoiceNote || undefined,
+  }));
 
   return { headerTitle, messages };
 }
@@ -1277,7 +1417,11 @@ async function collectAllSidebarChats(p) {
 
     for (const c of batch.out) {
       if (!chatMap.has(c.id)) {
-        chatMap.set(c.id, c);
+        const parsedSidebarTs = parseSidebarTimeLabel(c.timeLabel);
+        chatMap.set(c.id, {
+          ...c,
+          lastTimestamp: parsedSidebarTs || c.lastTimestamp,
+        });
       }
     }
 
