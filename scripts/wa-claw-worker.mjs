@@ -829,13 +829,15 @@ async function pollAuthorizedMessagesTick() {
       lowerHeader === 'you' ||
       (ownerPhone && headerDigits && phonesMatch(headerDigits, ownerPhone));
 
-    // If #main isn't currently on "(You)", click ONLY the "(You)" row in #pane-side if visible
+    // If #main isn't currently on "(You)", scroll sidebar to top and click ONLY the "(You)" row
     if (!isSelfChat) {
       const selfCoords = await p.evaluate(() => {
+        const pane = document.querySelector('#pane-side');
+        if (pane && pane.scrollTop > 0) pane.scrollTop = 0;
         const items = Array.from(
           document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
         );
-        for (const el of items.slice(0, 15)) {
+        for (const el of items.slice(0, 18)) {
           const titleEl = el.querySelector('span[title]');
           const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
           if (title.toLowerCase().endsWith('(you)')) {
@@ -864,13 +866,16 @@ async function pollAuthorizedMessagesTick() {
       return;
     }
 
-    // Seed existing messages on first tick so we never re-reply to historical messages
+    // Seed ONLY historical messages (> 2 min old) on first tick — never swallow a brand-new message!
     if (!initialMessageSeedDone) {
       for (const m of openChat.messages) {
-        rememberMsgKey(`${openChat.headerTitle}::${m.id}`);
+        const ts = parsePrePlainTimestamp(m.prePlain);
+        const ageMs = ts ? Date.now() - Date.parse(ts) : 999_999;
+        if (ageMs > 2 * 60 * 1000) {
+          rememberMsgKey(`${openChat.headerTitle}::${m.id}`);
+        }
       }
       initialMessageSeedDone = true;
-      return;
     }
 
     const latest = openChat.messages[openChat.messages.length - 1];
@@ -1962,10 +1967,10 @@ server.listen(PORT, '127.0.0.1', () => {
     pollAuthorizedMessagesTick();
   }, 4_000);
 
-  // Sync non-blocked, non-group chats to Commitment Radar every 5 minutes
+  // Fast sidebar-only refresh every 5 minutes (NEVER re-crawl all 340+ chats on a timer!)
   setInterval(() => {
-    if (waLoggedIn) {
-      syncChatsNow().catch(() => {});
+    if (waLoggedIn && !deepSyncRunning) {
+      syncChatsNow({ deep: false }).catch(() => {});
     }
   }, 5 * 60 * 1000);
 
