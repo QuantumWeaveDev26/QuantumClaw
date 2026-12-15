@@ -11,6 +11,9 @@ interface IncomingChatMessage {
   timestamp?: string;
   senderName?: string;
   isVoiceNote?: boolean;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'audio' | 'document' | 'sticker';
+  fileName?: string;
 }
 
 interface IncomingChatPayload {
@@ -18,6 +21,7 @@ interface IncomingChatPayload {
   name?: string;
   phone?: string;
   isGroup?: boolean;
+  avatarUrl?: string;
   lastMessage?: string;
   lastDirection?: 'inbound' | 'outbound';
   lastTimestamp?: string;
@@ -138,7 +142,11 @@ export async function POST(req: NextRequest) {
           direction: dir,
           body,
           timestamp: m.timestamp || lastTimestamp,
+          ...(m.senderName ? { senderName: m.senderName } : {}),
           ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
+          ...(m.mediaUrl ? { mediaUrl: m.mediaUrl } : {}),
+          ...(m.mediaType ? { mediaType: m.mediaType } : {}),
+          ...(m.fileName ? { fileName: m.fileName } : {}),
         });
       }
     } else if (lastMessage && baseExisting.length === 0) {
@@ -174,6 +182,9 @@ export async function POST(req: NextRequest) {
       lastMessage,
       lastDirection,
       lastTimestamp,
+      ...(raw.avatarUrl || existing?.avatarUrl
+        ? { avatarUrl: raw.avatarUrl || existing?.avatarUrl }
+        : {}),
       ...(typeof raw.inboxOrder === 'number'
         ? { inboxOrder: raw.inboxOrder }
         : typeof existing?.inboxOrder === 'number'

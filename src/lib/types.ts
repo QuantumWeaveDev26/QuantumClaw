@@ -18,12 +18,17 @@ export interface ClawChat {
   lastDirection: 'inbound' | 'outbound';
   lastTimestamp: string;
   inboxOrder?: number;
+  avatarUrl?: string;
   messages: {
     id: string;
     direction: 'inbound' | 'outbound';
     body: string;
     timestamp: string;
+    senderName?: string;
     isVoiceNote?: boolean;
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video' | 'audio' | 'document' | 'sticker';
+    fileName?: string;
   }[];
 }
 

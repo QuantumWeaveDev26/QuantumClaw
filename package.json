@@ -9,9 +9,12 @@
     "worker": "node scripts/wa-claw-worker.mjs"
   },
   "dependencies": {
+    "@whiskeysockets/baileys": "^7.2.2",
     "lucide-react": "^0.511.0",
     "next": "^16.1.6",
+    "pino": "^10.4.0",
     "playwright-core": "^1.52.0",
+    "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

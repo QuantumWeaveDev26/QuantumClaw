@@ -282,6 +282,84 @@ function renderAppIcon(app: ConnectedApp) {
   return <Plug className="w-4 h-4 text-[#111827]" />;
 }
 
+function renderChatAvatar(chat: ClawChat, sizeClass = 'w-9 h-9') {
+  if (chat.avatarUrl) {
+    return (
+      <img
+        src={chat.avatarUrl}
+        alt={chat.name}
+        className={`${sizeClass} rounded-full object-cover shrink-0 border border-[#E5E7EB] bg-[#F4F4F6]`}
+        onError={(e) => {
+          (e.currentTarget as HTMLImageElement).style.display = 'none';
+        }}
+      />
+    );
+  }
+  return (
+    <div
+      className={`${sizeClass} rounded-full bg-[#111827] text-white text-[11px] font-semibold flex items-center justify-center shrink-0`}
+    >
+      {getInitials(chat.name)}
+    </div>
+  );
+}
+
+function renderMessageMedia(
+  m: ClawChat['messages'][number],
+  outbound: boolean
+) {
+  if (!m.mediaUrl) return null;
+  if (m.mediaType === 'image' || m.mediaType === 'sticker') {
+    return (
+      <a href={m.mediaUrl} target="_blank" rel="noreferrer" className="block mb-1.5">
+        <img
+          src={m.mediaUrl}
+          alt={m.fileName || 'WhatsApp image'}
+          className="max-w-[260px] max-h-[260px] rounded-xl object-cover border border-black/10"
+        />
+      </a>
+    );
+  }
+  if (m.mediaType === 'video') {
+    return (
+      <video
+        src={m.mediaUrl}
+        controls
+        preload="metadata"
+        className="max-w-[280px] max-h-[240px] rounded-xl mb-1.5 bg-black"
+      />
+    );
+  }
+  if (m.mediaType === 'audio') {
+    return (
+      <audio
+        src={m.mediaUrl}
+        controls
+        preload="metadata"
+        className="max-w-[250px] h-9 mb-1.5"
+      />
+    );
+  }
+  if (m.mediaType === 'document') {
+    return (
+      <a
+        href={m.mediaUrl}
+        target="_blank"
+        rel="noreferrer"
+        className={`flex items-center gap-2 px-3 py-2 rounded-xl mb-1.5 text-xs font-medium border ${
+          outbound
+            ? 'bg-white/10 border-white/20 text-white hover:bg-white/15'
+            : 'bg-[#F8F9FA] border-[#E5E7EB] text-[#111827] hover:bg-[#F3F4F6]'
+        }`}
+      >
+        <FileText className="w-4 h-4 shrink-0" />
+        <span className="truncate">{m.fileName || 'Open document'}</span>
+      </a>
+    );
+  }
+  return null;
+}
+
 function QuantumClawMark({ size = 34 }: { size?: number }) {
   return (
     <div
@@ -1793,6 +1871,7 @@ export default function QuantumClawApp() {
                                   Voice note transcript
                                 </div>
                               )}
+                              {renderMessageMedia(m, outbound)}
                               <p className="whitespace-pre-wrap">{m.body}</p>
                                 <div
                                   className={`text-[10px] mt-1 text-right ${
@@ -2115,22 +2194,27 @@ export default function QuantumClawApp() {
                             active ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[13px] font-medium text-[#111827] truncate flex items-center gap-1.5">
-                              {isSelf && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111827] text-white font-medium">
-                                  Pinned
-                                </span>
-                              )}
-                              {chat.name}
-                            </span>
-                            <span className="text-[11px] text-[#9CA3AF] shrink-0">
-                              {formatShortTime(chat.lastTimestamp)}
-                            </span>
+                        <div className="flex items-start gap-2.5">
+                          {renderChatAvatar(chat, 'w-9 h-9 mt-0.5')}
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[13px] font-medium text-[#111827] truncate flex items-center gap-1.5">
+                                {isSelf && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111827] text-white font-medium">
+                                    Pinned
+                                  </span>
+                                )}
+                                {chat.name}
+                              </span>
+                              <span className="text-[11px] text-[#9CA3AF] shrink-0">
+                                {formatShortTime(chat.lastTimestamp)}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#6B7280] truncate mt-0.5">
+                              {chat.lastMessage || 'No messages'}
+                            </p>
                           </div>
-                          <p className="text-xs text-[#6B7280] truncate mt-0.5">
-                            {chat.lastMessage || 'No messages'}
-                          </p>
+                        </div>
                           <div className="flex items-center gap-1.5 mt-2">
                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#111827] font-medium">
                               {triageLabel(chat.triage)}
@@ -2157,11 +2241,16 @@ export default function QuantumClawApp() {
               {selectedInboxChat ? (
                 <>
                   <div className="h-14 px-6 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
-                    <div>
-                      <h2 className="text-sm font-semibold text-[#111827]">
-                        {selectedInboxChat.name}
-                      </h2>
-                      <p className="text-[11px] text-[#6B7280]">+{selectedInboxChat.phone}</p>
+                    <div className="flex items-center gap-3 min-w-0">
+                      {renderChatAvatar(selectedInboxChat, 'w-8 h-8')}
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-semibold text-[#111827] truncate">
+                          {selectedInboxChat.name}
+                        </h2>
+                        <p className="text-[11px] text-[#6B7280]">
+                          {selectedInboxChat.phone ? `+${selectedInboxChat.phone}` : 'WhatsApp chat'}
+                        </p>
+                      </div>
                     </div>
                     <div className="flex items-center gap-2">
                       <select
@@ -2209,6 +2298,7 @@ export default function QuantumClawApp() {
                               : 'bg-white border border-[#E5E7EB] text-[#111827]'
                           }`}
                         >
+                          {renderMessageMedia(m, m.direction === 'outbound')}
                           <p className="whitespace-pre-wrap">{m.body}</p>
                           <div
                             className={`text-[10px] mt-1 text-right ${
