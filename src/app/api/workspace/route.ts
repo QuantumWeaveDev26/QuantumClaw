@@ -666,6 +666,20 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      case 'toggle_matter_done': {
+        const matterId = String(body.matterId || body.id || '');
+        const done = Boolean(body.done);
+        state.matters = (state.matters || []).map((m) =>
+          m.id === matterId ? { ...m, done } : m
+        );
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
       case 'set_chat_done': {
         const chatId = String(body.chatId || body.id || '');
         const chat = state.chats.find((c) => c.id === chatId);

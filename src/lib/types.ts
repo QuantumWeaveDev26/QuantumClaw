@@ -32,6 +32,19 @@ export interface ClawChat {
   }[];
 }
 
+export interface ClawMatter {
+  id: string;
+  title: string;
+  summary: string;
+  chatId: string;
+  chatName: string;
+  avatarUrl?: string;
+  bucket: TriageBucket;
+  dueLabel?: string;
+  done?: boolean;
+  updatedAt: string;
+}
+
 export interface ApprovalDraft {
   id: string;
   channel?: 'whatsapp' | 'email';
@@ -176,6 +189,7 @@ export interface ClawSettings {
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
+  matters?: ClawMatter[];
   approvals: ApprovalDraft[];
   missions: ClawMission[];
   automations: ClawAutomation[];

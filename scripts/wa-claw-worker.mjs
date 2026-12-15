@@ -441,6 +441,63 @@ function scheduleFlushToApp(delayMs = 1500) {
   }, delayMs);
 }
 
+const AVATARS_DIR = path.join(MEDIA_DIR, 'avatars');
+fs.mkdirSync(AVATARS_DIR, { recursive: true });
+
+async function fetchAndCacheAvatarLocally(jid, chatId) {
+  if (!sock || !waLoggedIn) return null;
+  try {
+    const remoteUrl = await sock.profilePictureUrl(jid, 'image');
+    if (!remoteUrl) return null;
+    const res = await fetch(remoteUrl);
+    if (!res.ok) return remoteUrl;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 100) return remoteUrl;
+    const safeId = String(chatId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const fname = `${safeId}.jpg`;
+    fs.writeFileSync(path.join(AVATARS_DIR, fname), buf);
+    return `/api/wa-bridge/media/avatars/${fname}`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAllWorkspaceAvatars() {
+  if (!sock || !waLoggedIn) return { ok: false, updated: 0 };
+  const ws = readWorkspaceLocal();
+  if (!ws || !Array.isArray(ws.chats)) return { ok: false, updated: 0 };
+
+  let updated = 0;
+  const targets = ws.chats
+    .filter((c) => !c.avatarUrl || !c.avatarUrl.startsWith('/api/wa-bridge/media/avatars/'))
+    .slice(0, 120);
+
+  for (const chat of targets) {
+    if (!sock || !waLoggedIn) break;
+    const digits = normalizePhone(chat.phone || chat.id);
+    let jid = '';
+    if (chat.isGroup && chat.id.startsWith('group-')) {
+      jid = `${chat.id.slice(6)}@g.us`;
+    } else if (digits.length >= 10 && digits.length <= 13) {
+      jid = `${digits}@s.whatsapp.net`;
+    } else {
+      continue;
+    }
+
+    const localUrl = await fetchAndCacheAvatarLocally(jid, chat.id);
+    if (localUrl) {
+      chat.avatarUrl = localUrl;
+      updated++;
+    }
+  }
+
+  if (updated > 0) {
+    fs.writeFileSync(WORKSPACE_PATH, JSON.stringify(ws, null, 2), 'utf-8');
+    log(`Cached ${updated} real WhatsApp DP avatars locally in data/media/avatars/.`);
+  }
+  return { ok: true, updated };
+}
+
 async function fetchProfilePicturesInBackground(jids) {
   if (!sock || !waLoggedIn) return;
   let updated = 0;
@@ -448,19 +505,15 @@ async function fetchProfilePicturesInBackground(jids) {
     if (!sock || !waLoggedIn) break;
     if (isIgnorableJid(jid)) continue;
     const rec = chatsByJid.get(jid);
-    if (!rec || rec.avatarUrl) continue;
-    try {
-      const url = await sock.profilePictureUrl(jid, 'image');
-      if (url) {
-        rec.avatarUrl = url;
-        updated++;
-      }
-    } catch {
-      // privacy-restricted or no DP
+    if (!rec || (rec.avatarUrl && rec.avatarUrl.startsWith('/api/wa-bridge/media/avatars/'))) continue;
+    const localUrl = await fetchAndCacheAvatarLocally(jid, rec.id);
+    if (localUrl) {
+      rec.avatarUrl = localUrl;
+      updated++;
     }
   }
   if (updated > 0) {
-    log(`Fetched ${updated} real WhatsApp profile pictures (DPs).`);
+    log(`Fetched & cached ${updated} real WhatsApp profile pictures (DPs).`);
     scheduleFlushToApp(800);
   }
 }
@@ -749,14 +802,15 @@ async function connectBaileys() {
         lastActivityAt = new Date().toISOString();
         log(`Connected to WhatsApp natively as ${sock?.user?.id || 'linked device'}!`);
 
-        // Resolve group subjects & profile pictures in the background
+        // Resolve group subjects & cache real DPs locally for all chats
         fetchGroupSubjectsInBackground().catch(() => {});
         setTimeout(() => {
+          fetchAllWorkspaceAvatars().catch(() => {});
           const topJids = Array.from(chatsByJid.values())
             .sort((a, b) => (b.conversationTimestamp || 0) - (a.conversationTimestamp || 0))
             .map((c) => c.jid);
           fetchProfilePicturesInBackground(topJids).catch(() => {});
-        }, 4000);
+        }, 3000);
       }
 
       if (connection === 'close') {
@@ -991,6 +1045,11 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'POST' && (pathname === '/sync-chats' || pathname === '/sync-chat')) {
       const result = await flushAllChatsToApp();
+      return sendJson(res, result.ok ? 200 : 503, result);
+    }
+
+    if (method === 'POST' && pathname === '/fetch-avatars') {
+      const result = await fetchAllWorkspaceAvatars();
       return sendJson(res, result.ok ? 200 : 503, result);
     }
 

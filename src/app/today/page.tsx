@@ -432,7 +432,9 @@ export default function QuantumClawApp() {
   const [bridgeBusy, setBridgeBusy] = useState(false);
 
   // Today 3-pane state
-  const [todayFilter, setTodayFilter] = useState<'needs_you' | 'all'>('needs_you');
+  const [todayFilter, setTodayFilter] = useState<'all' | 'needs_you' | 'waiting' | 'later' | 'done'>('all');
+  const [todaySearch, setTodaySearch] = useState('');
+  const [extractingMatters, setExtractingMatters] = useState(false);
   const [todayStatus, setTodayStatus] = useState<'open' | 'done'>('open');
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -998,6 +1000,37 @@ export default function QuantumClawApp() {
       days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
       prompt: '',
     });
+  };
+
+  const handleExtractMatters = async () => {
+    if (extractingMatters) return;
+    setExtractingMatters(true);
+    try {
+      const res = await fetch('/api/matters/extract', { method: 'POST' });
+      const data = await res.json();
+      if (data?.ok && data.workspace) {
+        setWorkspace(data.workspace as ClawWorkspace);
+        showToast(`Extracted ${data.count || 0} open matters`, 'success');
+      } else {
+        showToast(data?.error || 'Could not extract matters', 'error');
+      }
+    } catch {
+      showToast('Failed to extract matters', 'error');
+    } finally {
+      setExtractingMatters(false);
+    }
+  };
+
+  const handleToggleMatterDone = async (matterId: string, nextDone: boolean, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await mutateWorkspace(
+      { action: 'toggle_matter_done', matterId, done: nextDone },
+      (prev) => ({
+        ...prev,
+        matters: (prev.matters || []).map((m) => (m.id === matterId ? { ...m, done: nextDone } : m)),
+      }),
+      nextDone ? 'Marked done' : 'Reopened'
+    );
   };
 
   const handlePolishDraft = async (
@@ -1579,206 +1612,233 @@ export default function QuantumClawApp() {
         {/* TAB 1: TODAY (3-PANE MASTER-DETAIL-ASSISTANT) */}
         {!showOnboardingGate && activeTab === 'today' && (
           <div className="flex-1 flex min-h-0 overflow-hidden">
-            {/* LEFT PANE (~300px) */}
-            <section className="w-[300px] shrink-0 border-r border-[#E5E7EB] bg-white flex flex-col min-h-0">
-              <div className="px-4 pt-4 pb-3 border-b border-[#E5E7EB]">
-                <div className="flex items-center justify-between mb-3">
-                  <h1 className="text-[15px] font-semibold text-[#111827] tracking-[-0.01em]">
+            {/* LEFT PANE (~330px): PERISCLAW-STYLE MATTERS FEED */}
+            <section className="w-[330px] shrink-0 border-r border-[#E5E7EB] bg-white flex flex-col min-h-0">
+              <div className="px-4 pt-4 pb-3 border-b border-[#E5E7EB] space-y-3">
+                <div className="flex items-center justify-between">
+                  <h1 className="text-[18px] font-semibold text-[#111827] tracking-[-0.02em]">
                     Today
                   </h1>
-                  <div className="flex items-center bg-[#F4F4F6] p-0.5 rounded-lg text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setTodayStatus('open')}
-                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
-                        todayStatus === 'open'
-                          ? 'bg-white text-[#111827] font-medium shadow-2xs'
-                          : 'text-[#6B7280]'
-                      }`}
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTodayStatus('done')}
-                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
-                        todayStatus === 'done'
-                          ? 'bg-white text-[#111827] font-medium shadow-2xs'
-                          : 'text-[#6B7280]'
-                      }`}
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-
-                {/* Filter Toggle: Needs you vs All */}
-                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setTodayFilter('needs_you')}
-                    className={`flex-1 h-8 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      todayFilter === 'needs_you'
-                        ? 'bg-[#111827] text-white'
-                        : 'bg-[#F4F4F6] text-[#6B7280] hover:text-[#111827]'
-                    }`}
+                    disabled={extractingMatters}
+                    onClick={handleExtractMatters}
+                    title="Refresh AI-extracted matters from your WhatsApp chats"
+                    className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Needs you
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTodayFilter('all')}
-                    className={`flex-1 h-8 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      todayFilter === 'all'
-                        ? 'bg-[#111827] text-white'
-                        : 'bg-[#F4F4F6] text-[#6B7280] hover:text-[#111827]'
-                    }`}
-                  >
-                    All
-                  </button>
-                  <button
-                    type="button"
-                    disabled={bridgeBusy}
-                    onClick={() => callBridge('sync-chats')}
-                    title="Full sync all WhatsApp chats & message history"
-                    className="h-8 w-8 shrink-0 rounded-lg border border-[#E5E7EB] bg-white text-[#6B7280] hover:text-[#111827] flex items-center justify-center cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${
-                        bridgeBusy || bridge.syncProgress?.syncing ? 'animate-spin' : ''
-                      }`}
-                    />
+                    <Sparkles className={`w-3 h-3 ${extractingMatters ? 'animate-spin' : ''}`} />
+                    {extractingMatters ? 'Scanning…' : 'Refresh'}
                   </button>
                 </div>
 
-                {bridge.syncProgress?.syncing && (
-                  <div className="mt-2.5 px-2.5 py-2 rounded-lg bg-[#F4F4F6] border border-[#E5E7EB] text-[11px] text-[#374151]">
-                    <div className="flex items-center justify-between gap-2 font-medium">
-                      <span className="truncate">
-                        Syncing {bridge.syncProgress.done}/{bridge.syncProgress.total} chats
-                      </span>
-                      <span className="shrink-0 text-[#6B7280]">
-                        {bridge.syncProgress.totalMessagesExtracted || 0} msgs
-                      </span>
+                {/* Search matters or chats */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={todaySearch}
+                    onChange={(e) => setTodaySearch(e.target.value)}
+                    placeholder="Search matters or chats"
+                    className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#F4F4F6] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#111827]"
+                  />
+                </div>
+
+                {/* Filter Pills: All | Needs you N | Waiting | Later | Done */}
+                {(() => {
+                  const allMatters = workspace?.matters ?? [];
+                  const needsYouMattersCount = allMatters.filter(
+                    (m) => !m.done && m.bucket === 'needs_you'
+                  ).length;
+                  return (
+                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          {
+                            id: 'needs_you',
+                            label:
+                              needsYouMattersCount > 0
+                                ? `Needs you ${needsYouMattersCount}`
+                                : 'Needs you',
+                          },
+                          { id: 'waiting', label: 'Waiting' },
+                          { id: 'later', label: 'Later' },
+                          { id: 'done', label: 'Done' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setTodayFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                            todayFilter === tab.id
+                              ? 'bg-[#111827] text-white'
+                              : 'bg-[#F4F4F6] text-[#4B5563] hover:text-[#111827]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
-                    {bridge.syncProgress.currentChat && (
-                      <p className="text-[10px] text-[#6B7280] truncate mt-0.5">
-                        Reading: {bridge.syncProgress.currentChat}
-                      </p>
-                    )}
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
-              {/* Grouped Chat Tasks */}
-              <div className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
-                {(
-                  [
-                    { key: 'needs_you', title: 'Needs you', items: groupedToday.needs_you },
-                    { key: 'waiting', title: 'Waiting', items: groupedToday.waiting },
-                    { key: 'later', title: 'Later', items: groupedToday.later },
-                  ] as const
-                )
-                  .filter((g) => (todayFilter === 'needs_you' ? g.key === 'needs_you' : true))
-                  .map((group) => (
-                    <div key={group.key}>
-                      <div className="px-2 mb-1.5 flex items-center justify-between">
-                        <span className="text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
-                          {group.title}
-                        </span>
-                        <span className="text-[11px] text-[#9CA3AF]">{group.items.length}</span>
-                      </div>
-                      {group.items.length === 0 ? (
-                        <p className="px-2 py-2 text-xs text-[#9CA3AF]">Nothing here</p>
-                      ) : (
-                        <div className="space-y-0.5">
-                          {group.items.map((chat) => {
-                            const isSelected = selectedChat?.id === chat.id;
-                            return (
-                              <div
-                                key={chat.id}
-                                onClick={() => {
-                                  setSelectedChatId(chat.id);
-                                  const onlyPreview =
-                                    chat.messages.length === 0 ||
-                                    chat.messages.every((m) => String(m.id || '').startsWith('sync-'));
-                                  if (onlyPreview && bridge.waLoggedIn && !bridgeBusy) {
-                                    callBridge('sync-chat', {
-                                      id: chat.id,
-                                      name: chat.name,
-                                      phone: chat.phone,
-                                      isGroup: chat.isGroup,
-                                    });
-                                  }
-                                }}
-                                className={`group relative px-2.5 py-2.5 rounded-xl cursor-pointer transition-colors ${
-                                  isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    {renderChatAvatar(chat, 'w-7 h-7')}
-                                    <span className="text-[13px] font-medium text-[#111827] truncate">
-                                      {chat.name}
-                                    </span>
-                                  </div>
-                                  <span className="text-[11px] text-[#9CA3AF] shrink-0 group-hover:hidden">
-                                    {formatShortTime(chat.lastTimestamp)}
-                                  </span>
-                                  {/* Hover actions: Mark done & Snooze */}
-                                  <div className="hidden group-hover:flex items-center gap-1 shrink-0">
-                                    <button
-                                      type="button"
-                                      title={chat.taskDone ? 'Reopen' : 'Mark done'}
-                                      onClick={(e) => handleMarkDone(chat, e)}
-                                      className="p-1 rounded-md bg-white border border-[#E5E7EB] text-[#111827] hover:bg-[#111827] hover:text-white transition-colors cursor-pointer"
-                                    >
-                                      <Check className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      title="Snooze to Later"
-                                      onClick={(e) => handleSnoozeChat(chat, e)}
-                                      className="p-1 rounded-md bg-white border border-[#E5E7EB] text-[#6B7280] hover:text-[#111827] transition-colors cursor-pointer"
-                                    >
-                                      <Clock className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                </div>
-                                <p className="text-xs text-[#6B7280] truncate mt-0.5">
-                                  {chat.lastMessage || 'No messages yet'}
-                                </p>
-                                {chat.commitmentNote && (
-                                  <span className="mt-1.5 inline-block text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#6B7280] truncate max-w-full">
-                                    {chat.commitmentNote}
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-
-                {chats.length === 0 && (
-                  <div className="px-3 py-8 text-center">
-                    <MessageSquare className="w-6 h-6 text-[#D1D5DB] mx-auto mb-2" />
-                    <p className="text-xs font-medium text-[#111827]">No chats synced yet</p>
-                    <p className="text-[11px] text-[#6B7280] mt-1">
-                      Link WhatsApp or sync your chats to see your daily queue.
-                    </p>
-                    <button
-                      type="button"
-                      disabled={bridgeBusy}
-                      onClick={() => callBridge('sync-chats')}
-                      className="mt-3 h-8 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer"
+              {/* Pinned Self-Chat + AI-Extracted Matters */}
+              <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
+                {/* Pinned QuantumClaw Self-Chat */}
+                {(() => {
+                  const selfChat = chats.find((c) => c.name.toLowerCase().includes('(you)'));
+                  if (!selfChat) return null;
+                  const isSelected = selectedChat?.id === selfChat.id;
+                  return (
+                    <div
+                      onClick={() => setSelectedChatId(selfChat.id)}
+                      className={`px-4 py-3 cursor-pointer transition-colors flex items-start gap-3 ${
+                        isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#FAFAFB]'
+                      }`}
                     >
-                      <RefreshCw className={`w-3 h-3 ${bridgeBusy ? 'animate-spin' : ''}`} />
-                      Sync chats
-                    </button>
-                  </div>
-                )}
+                      <QuantumClawMark size={38} />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold text-[#111827] truncate flex items-center gap-1.5">
+                            QuantumClaw
+                            <span className="text-[10px] text-[#9CA3AF]">📌</span>
+                          </span>
+                          <span className="text-[11px] text-[#9CA3AF] shrink-0">
+                            {formatShortTime(selfChat.lastTimestamp)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#6B7280] line-clamp-2 mt-0.5">
+                          {selfChat.lastMessage || 'Your private WhatsApp executive assistant'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* AI Matters List */}
+                {(() => {
+                  const q = todaySearch.trim().toLowerCase();
+                  const allMatters = workspace?.matters ?? [];
+                  const visibleMatters = allMatters.filter((m) => {
+                    if (todayFilter === 'done') {
+                      if (!m.done) return false;
+                    } else {
+                      if (m.done) return false;
+                      if (todayFilter !== 'all' && m.bucket !== todayFilter) return false;
+                    }
+                    if (!q) return true;
+                    return (
+                      m.title.toLowerCase().includes(q) ||
+                      m.summary.toLowerCase().includes(q) ||
+                      m.chatName.toLowerCase().includes(q)
+                    );
+                  });
+
+                  if (allMatters.length === 0) {
+                    return (
+                      <div className="px-5 py-10 text-center">
+                        <Sparkles className="w-6 h-6 text-[#9CA3AF] mx-auto mb-2" />
+                        <p className="text-xs font-medium text-[#111827]">No matters scanned yet</p>
+                        <p className="text-[11px] text-[#6B7280] mt-1">
+                          Click Refresh to let QuantumClaw scan your WhatsApp chats and extract only what needs you.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={extractingMatters}
+                          onClick={handleExtractMatters}
+                          className="mt-3 h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          Scan Matters Now
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  if (visibleMatters.length === 0) {
+                    return (
+                      <div className="px-5 py-10 text-center text-xs text-[#9CA3AF]">
+                        All clear in this view.
+                      </div>
+                    );
+                  }
+
+                  return visibleMatters.map((matter) => {
+                    const linkedChat = chats.find((c) => c.id === matter.chatId);
+                    const isSelected = selectedChat?.id === matter.chatId;
+                    const avatarChat: ClawChat = linkedChat || {
+                      id: matter.chatId,
+                      name: matter.chatName,
+                      phone: '',
+                      isGroup: false,
+                      permission: 'read_write',
+                      triage: matter.bucket,
+                      lastMessage: matter.summary,
+                      lastDirection: 'inbound',
+                      lastTimestamp: matter.updatedAt,
+                      avatarUrl: matter.avatarUrl,
+                      messages: [],
+                    };
+                    return (
+                      <div
+                        key={matter.id}
+                        onClick={() => setSelectedChatId(matter.chatId)}
+                        className={`group px-4 py-3 cursor-pointer transition-colors flex items-start gap-3 ${
+                          isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#FAFAFB]'
+                        }`}
+                      >
+                        {renderChatAvatar(avatarChat, 'w-10 h-10 mt-0.5')}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-[13px] font-semibold text-[#111827] truncate">
+                              {matter.title}
+                            </p>
+                            <div className="flex items-center gap-1.5 shrink-0 pt-1">
+                              <button
+                                type="button"
+                                title={matter.done ? 'Reopen' : 'Mark done'}
+                                onClick={(e) => handleToggleMatterDone(matter.id, !matter.done, e)}
+                                className="hidden group-hover:flex p-1 rounded-md bg-white border border-[#E5E7EB] text-[#111827] hover:bg-[#111827] hover:text-white cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                              {!matter.done && (
+                                <span
+                                  className={`w-2 h-2 rounded-full group-hover:hidden ${
+                                    matter.bucket === 'needs_you'
+                                      ? 'bg-[#C2410C]'
+                                      : matter.bucket === 'waiting'
+                                        ? 'bg-amber-500'
+                                        : 'bg-[#9CA3AF]'
+                                  }`}
+                                />
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-xs text-[#6B7280] truncate mt-0.5">{matter.summary}</p>
+                          <div className="flex items-center justify-between gap-2 mt-1.5">
+                            <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#F3F4F6] text-[#4B5563] truncate max-w-[155px]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0" />
+                              <span className="truncate">{matter.chatName}</span>
+                            </span>
+                            <span className="text-[10px] shrink-0 flex items-center gap-1">
+                              {matter.dueLabel && (
+                                <span className="font-medium text-amber-700">
+                                  {matter.dueLabel} ·
+                                </span>
+                              )}
+                              <span className="text-[#9CA3AF]">
+                                {formatShortTime(matter.updatedAt)}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </section>
 
