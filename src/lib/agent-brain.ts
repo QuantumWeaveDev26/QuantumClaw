@@ -457,6 +457,412 @@ function buildWorkspaceContext(state: ClawWorkspace): string {
   ].join('\n\n');
 }
 
+const AGENT_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'get_google_connect_link',
+      description:
+        'Return the 1-click Google OAuth link so the user can connect Gmail, Google Sheets, Google Calendar, and Google Drive directly from WhatsApp.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_gmail',
+      description:
+        'Search or read the user’s Gmail inbox (e.g., unread emails, recent emails, emails from a person or about a topic).',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Gmail search query such as "is:unread in:inbox", "in:inbox", "from:vishak", or "invoice".',
+          },
+          maxResults: { type: 'number', description: 'Number of emails to fetch (default 6, max 10).' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_email_for_approval',
+      description:
+        'Draft an email to send via Gmail. ALWAYS drafts for explicit owner approval first — NEVER sends automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Recipient email address.' },
+          subject: { type: 'string', description: 'Concise, clear email subject line.' },
+          body: { type: 'string', description: 'Well-written email body ready to send.' },
+        },
+        required: ['to', 'subject', 'body'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_google_sheets',
+      description: 'List the user’s Google Sheets spreadsheets (optionally filtered by name).',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional name filter for spreadsheets.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_google_sheet',
+      description: 'Read rows from a specific Google Sheet by its name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sheetName: { type: 'string', description: 'Name or partial name of the Google Sheet.' },
+          range: { type: 'string', description: 'Optional A1 range, default "A1:H20".' },
+        },
+        required: ['sheetName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_calendar_events',
+      description: 'List upcoming meetings and events from the user’s Google Calendar.',
+      parameters: {
+        type: 'object',
+        properties: {
+          daysAhead: { type: 'number', description: 'How many days ahead to check (default 7).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_google_drive',
+      description: 'Search files and documents in the user’s Google Drive and return clickable links.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'File name or keyword to search in Google Drive.' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_whatsapp_for_approval',
+      description:
+        'Draft a WhatsApp message to a contact or phone number. ALWAYS creates an approval draft first — NEVER sends automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact name (as in WhatsApp) or phone number.' },
+          message: { type: 'string', description: 'The WhatsApp message text to draft.' },
+        },
+        required: ['targetNameOrPhone', 'message'],
+      },
+    },
+  },
+];
+
+async function executeAgentTool(
+  state: ClawWorkspace,
+  source: 'self_chat' | 'mission' | 'automation' | 'web_agent',
+  toolName: string,
+  args: Record<string, unknown>
+): Promise<{ output: string; mutated: boolean; createdApproval?: ApprovalDraft }> {
+  const now = new Date().toISOString();
+
+  switch (toolName) {
+    case 'get_google_connect_link': {
+      const url = buildGoogleConnectUrl(state);
+      const email = state.settings.googleOAuth?.email;
+      return {
+        output: JSON.stringify({
+          connected: Boolean(email),
+          email: email || null,
+          connectUrl: url,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'search_gmail': {
+      const query = String(args.query || 'in:inbox');
+      const maxResults = Math.min(10, Math.max(1, Number(args.maxResults) || 6));
+      const res = await listGmailMessages(state, query, maxResults);
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'draft_email_for_approval': {
+      const to = String(args.to || '').trim();
+      const subject = String(args.subject || 'Quick note').trim();
+      const body = String(args.body || '').trim();
+      if (!to || !body) {
+        return { output: JSON.stringify({ ok: false, error: 'Recipient email and body are required.' }), mutated: false };
+      }
+      if (!state.settings.googleOAuth?.accessToken) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Gmail is not connected yet.',
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      const draft: ApprovalDraft = {
+        id: `email-${Date.now()}`,
+        channel: 'email',
+        targetPhone: '',
+        targetEmail: to,
+        subject,
+        targetName: to,
+        message: body,
+        reason: `Natural-language email request via ${source}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          to,
+          subject,
+          body,
+          instruction: 'Show this draft clearly to the user and ask them to reply "send" or "👍" to send it via Gmail.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    case 'list_google_sheets': {
+      const query = String(args.query || '');
+      const res = await searchGoogleDriveFiles(state, query, 'application/vnd.google-apps.spreadsheet', 8);
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'read_google_sheet': {
+      const sheetName = String(args.sheetName || '').trim();
+      const range = String(args.range || 'A1:H20');
+      const searchRes = await searchGoogleDriveFiles(
+        state,
+        sheetName,
+        'application/vnd.google-apps.spreadsheet',
+        3
+      );
+      if (!searchRes.ok) {
+        return {
+          output: JSON.stringify({ ok: false, error: searchRes.error, connectUrl: buildGoogleConnectUrl(state) }),
+          mutated: false,
+        };
+      }
+      const sheet = searchRes.files?.[0];
+      if (!sheet) {
+        return { output: JSON.stringify({ ok: false, error: `No sheet found matching "${sheetName}".` }), mutated: false };
+      }
+      const rowsRes = await readGoogleSheetRows(state, sheet.id, range);
+      return {
+        output: JSON.stringify({
+          ok: rowsRes.ok,
+          sheetName: sheet.name,
+          url: sheet.webViewLink,
+          rows: rowsRes.rows?.slice(0, 20) || [],
+          error: rowsRes.error,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'list_calendar_events': {
+      const daysAhead = Math.min(30, Math.max(1, Number(args.daysAhead) || 7));
+      const res = await listCalendarEvents(state, daysAhead);
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'search_google_drive': {
+      const query = String(args.query || '');
+      const res = await searchGoogleDriveFiles(state, query, undefined, 8);
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'draft_whatsapp_for_approval': {
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const message = String(args.message || '').trim();
+      const matchedChat = findMatchingChat(state, rawTarget);
+      if (matchedChat && (matchedChat.permission === 'blocked' || matchedChat.permission === 'read_only')) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Chat "${matchedChat.name}" is set to ${matchedChat.permission} in Permissions.`,
+          }),
+          mutated: false,
+        };
+      }
+      const digits = normalizeDigits(rawTarget);
+      const targetPhone = matchedChat?.phone || (digits.length >= 7 ? digits : '');
+      const targetName = matchedChat?.name || rawTarget;
+      const draft: ApprovalDraft = {
+        id: `appr-${Date.now()}`,
+        channel: 'whatsapp',
+        targetPhone,
+        targetName,
+        message,
+        reason: `Natural-language WhatsApp request via ${source}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          targetName,
+          targetPhone,
+          message,
+          instruction: 'Show this WhatsApp draft clearly and ask the user to reply "send" or "👍" to send it.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    default:
+      return { output: JSON.stringify({ ok: false, error: `Unknown tool: ${toolName}` }), mutated: false };
+  }
+}
+
+async function callOpenAIWithTools(
+  state: ClawWorkspace,
+  source: 'self_chat' | 'mission' | 'automation' | 'web_agent',
+  apiKey: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<{ text: string; mutated: boolean; createdApproval?: ApprovalDraft } | null> {
+  const messages: Array<Record<string, unknown>> = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ];
+
+  let anyMutated = false;
+  let lastCreatedApproval: ApprovalDraft | undefined;
+
+  // Allow up to 3 tool-calling rounds so the AI can look up data + draft naturally in one turn
+  for (let round = 0; round < 3; round++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          temperature: 0.25,
+          messages,
+          tools: AGENT_TOOLS,
+          tool_choice: 'auto',
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+
+      const data = (await res.json()) as {
+        choices?: {
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id: string;
+              function: { name: string; arguments: string };
+            }>;
+          };
+        }[];
+      };
+      const msg = data.choices?.[0]?.message;
+      if (!msg) return null;
+
+      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        messages.push({
+          role: 'assistant',
+          content: msg.content || null,
+          tool_calls: msg.tool_calls,
+        });
+
+        for (const call of msg.tool_calls) {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            parsedArgs = JSON.parse(call.function.arguments || '{}');
+          } catch {
+            parsedArgs = {};
+          }
+          const result = await executeAgentTool(state, source, call.function.name, parsedArgs);
+          if (result.mutated) anyMutated = true;
+          if (result.createdApproval) lastCreatedApproval = result.createdApproval;
+
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: result.output,
+          });
+        }
+        continue;
+      }
+
+      const text = (msg.content || '').trim();
+      if (text) {
+        return { text, mutated: anyMutated, createdApproval: lastCreatedApproval };
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 async function callOpenAI(
   apiKey: string,
   systemPrompt: string,
@@ -1283,9 +1689,10 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
   const systemPrompt = [
     `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw).`,
-    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided WHATSAPP_MESSAGE_HISTORY, workspace context, hard rules, personal instructions, and enabled assistant skills.',
+    'Understand natural, casual everyday language — the user never needs to remember special commands.',
+    'Use your tools automatically whenever the user asks about Gmail, Google Sheets, Google Calendar, Google Drive, connecting Google, or sending an email/WhatsApp message.',
+    'SAFETY RULE: Never claim you already sent an email or WhatsApp message — always use draft_email_for_approval or draft_whatsapp_for_approval first and ask the user to reply "send" or "👍".',
     'When answering questions about WhatsApp messages, ALWAYS cite the exact contact/group name, who sent it (You vs them), and the exact original IST date & time from WHATSAPP_MESSAGE_HISTORY.',
-    'Never claim you already sent an external WhatsApp message unless an approval draft was explicitly sent.',
     '',
     hardRulesBlock,
     personalInstructionsBlock,
@@ -1295,6 +1702,20 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   ]
     .filter(Boolean)
     .join('\n\n');
+
+  // Prefer OpenAI Tool-Calling first so ANY natural language automatically executes Gmail/Sheets/Calendar/Drive/Drafts!
+  const openaiKey = process.env.OPENAI_API_KEY || state.settings.openaiApiKey;
+  if (openaiKey && (state.settings.aiProvider === 'auto' || state.settings.aiProvider === 'openai')) {
+    const toolResult = await callOpenAIWithTools(state, source, openaiKey, systemPrompt, cleanPrompt);
+    if (toolResult) {
+      return {
+        reply: toolResult.text,
+        provider: 'openai',
+        createdApproval: toolResult.createdApproval,
+        mutated: toolResult.mutated,
+      };
+    }
+  }
 
   const llmResult = await callConfiguredLlm(state, systemPrompt, cleanPrompt);
   if (llmResult) {
