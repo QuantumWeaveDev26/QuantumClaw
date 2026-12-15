@@ -1,331 +1,319 @@
-'use client';
-
-import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
+  ArrowRight,
+  Bell,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
+  Clock,
+  Cpu,
+  KeyRound,
+  Layers,
+  Lock,
   MessageSquare,
-  RefreshCw,
-  RotateCcw,
-  Save,
   ShieldCheck,
   Sparkles,
   Zap,
 } from 'lucide-react';
-import type { ClawWorkspace } from '@/lib/types';
 
-interface BridgeStatus {
-  ok: boolean;
-  running: boolean;
-  waLoggedIn: boolean;
-  waState?: string;
-}
-
-export default function QuantumClawPairingPage() {
-  const [bridge, setBridge] = useState<BridgeStatus>({ ok: false, running: false, waLoggedIn: false });
-  const [workspace, setWorkspace] = useState<ClawWorkspace | null>(null);
-  const [qrTick, setQrTick] = useState(0);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
-
-  // Minimal settings inputs (collapsed by default)
-  const [ownerPhone, setOwnerPhone] = useState('');
-  const [sarvamKey, setSarvamKey] = useState('');
-  const [openaiKey, setOpenaiKey] = useState('');
-  const [geminiKey, setGeminiKey] = useState('');
-  const [approvalFirst, setApprovalFirst] = useState(true);
-  const [excludeGroups, setExcludeGroups] = useState(true);
-
-  const loadAll = useCallback(async () => {
-    try {
-      const [bRes, wRes] = await Promise.all([
-        fetch('/api/wa-bridge', { cache: 'no-store' }),
-        fetch('/api/workspace', { cache: 'no-store' }),
-      ]);
-      const bJson = (await bRes.json()) as BridgeStatus;
-      setBridge(bJson);
-      const wJson = (await wRes.json()) as { ok?: boolean; workspace?: ClawWorkspace };
-      if (wJson.ok && wJson.workspace) {
-        setWorkspace(wJson.workspace);
-        setOwnerPhone((prev) => prev || wJson.workspace!.settings.ownerPhone || '');
-        setApprovalFirst(wJson.workspace.settings.approvalFirstMode);
-        setExcludeGroups(wJson.workspace.settings.excludeGroups);
-      }
-    } catch {
-      // ignore transient poll error
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadAll();
-    const t = setInterval(() => {
-      void loadAll();
-      setQrTick((n) => n + 1);
-    }, 4500);
-    return () => clearInterval(t);
-  }, [loadAll]);
-
-  async function resetSession() {
-    if (!confirm('Reset WhatsApp Web session and generate a fresh QR code?')) return;
-    setBusy(true);
-    setNotice('Resetting WhatsApp session — fresh QR loading...');
-    try {
-      await fetch('/api/wa-bridge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint: 'reset-session', payload: {} }),
-      });
-      setTimeout(() => {
-        setQrTick((n) => n + 1);
-        void loadAll();
-      }, 3500);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveMinimalSettings(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      const patch: Record<string, unknown> = {
-        ownerPhone: ownerPhone.replace(/\D/g, ''),
-        approvalFirstMode: approvalFirst,
-        excludeGroups,
-      };
-      if (sarvamKey.trim()) patch.sarvamApiKey = sarvamKey.trim();
-      if (openaiKey.trim()) patch.openaiApiKey = openaiKey.trim();
-      if (geminiKey.trim()) patch.geminiApiKey = geminiKey.trim();
-
-      const res = await fetch('/api/workspace', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'update_settings', payload: patch }),
-      });
-      const json = await res.json();
-      if (json.ok) {
-        setNotice('Saved! You can close this page and use QuantumClaw directly on WhatsApp.');
-        setSarvamKey('');
-        setOpenaiKey('');
-        setGeminiKey('');
-        await loadAll();
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
+export default function QuantumClawLandingPage() {
   return (
-    <div className="min-h-screen bg-[#0b1117] text-slate-100 flex flex-col items-center justify-center px-4 py-10">
-      <div className="w-full max-w-xl space-y-6">
-        {/* Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-emerald-300">
-            <Sparkles className="h-3.5 w-3.5" /> 100% WhatsApp-Native · 1,010+ AI Skills Auto-Loaded
+    <div className="min-h-screen bg-[#07090D] text-white selection:bg-emerald-500/30">
+      {/* Top Navbar (Perisclaw Dark Minimalist Style) */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#07090D]/80 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
+          <Link href="/" className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 text-[#07090D] font-black shadow-[0_0_20px_rgba(16,185,129,0.45)]">
+              <Sparkles className="h-4 w-4" />
+            </span>
+            <span className="text-base font-bold tracking-tight text-white">quantumclaw</span>
+          </Link>
+
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
+            <a href="#features" className="hover:text-white transition-colors">Features</a>
+            <a href="#how-it-works" className="hover:text-white transition-colors">How it works</a>
+            <a href="#security" className="hover:text-white transition-colors">Security</a>
+            <a href="#pricing" className="hover:text-white transition-colors">Pricing</a>
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <Link
+              href="/login"
+              className="hidden sm:inline-block text-sm font-medium text-slate-300 hover:text-white transition-colors"
+            >
+              Sign in
+            </Link>
+            <Link
+              href="/login"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#07090D] hover:bg-slate-200 transition-colors"
+            >
+              Start for free <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
-          <h1 className="text-3xl font-bold tracking-tight text-white">QuantumClaw</h1>
-          <p className="text-sm text-slate-400">
-            No dashboard required. Link your WhatsApp once below, close this tab, and run everything directly from your{' '}
-            <strong className="text-slate-200">WhatsApp Self-Chat</strong>.
+        </div>
+      </header>
+
+      {/* Hero Section */}
+      <section className="relative overflow-hidden px-6 pt-20 pb-24 text-center">
+        {/* Ambient glow */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto h-[420px] max-w-3xl rounded-full bg-gradient-to-tr from-emerald-500/20 via-teal-400/10 to-indigo-500/20 blur-3xl" />
+
+        <div className="relative mx-auto max-w-4xl space-y-6">
+          <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-4 py-1.5 text-xs font-medium text-slate-200">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            Built by QuantumWeave AI · Isolated Container Architecture
+          </div>
+
+          <h1 className="text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08] text-white">
+            Meet QuantumClaw.
+            <br />
+            <span className="italic font-normal text-slate-300">Your Executive Assistant</span>
+            <br />
+            On <span className="text-emerald-400">WhatsApp</span>
+          </h1>
+
+          <p className="mx-auto max-w-2xl text-base sm:text-lg text-slate-400 leading-relaxed">
+            Not another clunky chatbot. QuantumClaw <em className="text-slate-200">lives</em> inside your WhatsApp —
+            with full context of your conversations, commitments, voice notes (English, Hindi &amp; Kannada), and
+            approval-first safety guardrails.
           </p>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              href="/login"
+              className="inline-flex items-center gap-2 rounded-full bg-white px-6 py-3.5 text-sm font-bold text-[#07090D] hover:bg-slate-200 transition-all shadow-lg"
+            >
+              Start for free <ArrowRight className="h-4 w-4" />
+            </Link>
+            <a
+              href="#how-it-works"
+              className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-6 py-3.5 text-sm font-semibold text-white hover:bg-white/10 transition-colors"
+            >
+              See how it works
+            </a>
+          </div>
+          <p className="text-xs text-slate-500">Start your 7-day free trial · No card required · Works with your existing WhatsApp</p>
         </div>
 
-        {/* Main Pairing / Connected Card */}
-        <div className="rounded-2xl border border-slate-800 bg-[#111923] p-6 shadow-2xl space-y-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  bridge.waLoggedIn ? 'bg-emerald-400 shadow-[0_0_10px_#34d399]' : 'bg-amber-400 animate-pulse'
-                }`}
-              />
-              <span className="text-sm font-semibold text-white">
-                {bridge.waLoggedIn
-                  ? 'WhatsApp Linked & Running 24/7'
-                  : bridge.running
-                    ? 'Scan QR Code to Pair WhatsApp'
-                    : 'Starting WhatsApp Engine...'}
-              </span>
-            </div>
-
-            {!bridge.waLoggedIn && (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setQrTick((n) => n + 1)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" /> Refresh
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => void resetSession()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" /> Reset QR
-                </button>
+        {/* Visual Product Preview Card */}
+        <div className="relative mx-auto mt-16 max-w-5xl rounded-2xl border border-white/10 bg-[#0F141B] p-4 sm:p-6 shadow-2xl text-left">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+                <span>Today · Commitment Radar</span>
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">Live</span>
               </div>
-            )}
-          </div>
-
-          {notice && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
-              {notice}
-            </div>
-          )}
-
-          {bridge.waLoggedIn ? (
-            <div className="space-y-4">
-              <div className="flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
-                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400 mt-0.5" />
-                <div className="space-y-1 text-xs text-emerald-100">
-                  <p className="font-bold text-sm text-white">You&apos;re connected! Close this tab anytime.</p>
-                  <p className="text-emerald-200/90">
-                    Open <strong>WhatsApp → Message Yourself</strong> (Self-Chat) and send text or voice notes
-                    (English / Hindi / Kannada). All <strong>1,010+ skills</strong> activate automatically in the
-                    background based on what you ask.
-                  </p>
+              <div className="space-y-2 text-xs">
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5">
+                  <div className="font-semibold text-amber-200">Needs You (3)</div>
+                  <p className="text-slate-400 mt-0.5">Rakesh asked for revised pricing quote · 14m ago</p>
+                </div>
+                <div className="rounded-lg border border-sky-500/20 bg-sky-500/10 p-2.5">
+                  <div className="font-semibold text-sky-200">Waiting (5)</div>
+                  <p className="text-slate-400 mt-0.5">Vendor agreement sign-off · Auto follow-up Fri 5 PM</p>
+                </div>
+                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
+                  <div className="font-semibold text-slate-300">Morning Briefing</div>
+                  <p className="text-slate-400 mt-0.5">Sent to your Self-Chat daily at 9:30 AM IST</p>
                 </div>
               </div>
+            </div>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 text-xs">
-                <p className="font-bold text-slate-200 flex items-center gap-1.5">
-                  <MessageSquare className="h-3.5 w-3.5 text-emerald-400" /> Try texting these to your WhatsApp Self-Chat:
-                </p>
-                <ul className="space-y-1.5 text-slate-300">
-                  <li>
-                    • <code className="text-emerald-300">morning briefing</code> — Today&apos;s Needs You chats, missions &amp; drafts
-                  </li>
-                  <li>
-                    • <code className="text-emerald-300">who is waiting on me?</code> — Instant Commitment Radar
-                  </li>
-                  <li>
-                    • <code className="text-emerald-300">draft message to [Name] saying ...</code> — Drafts first; reply <strong>👍</strong> to send
-                  </li>
-                  <li>
-                    • <code className="text-emerald-300">mission: follow up with [Name] by Friday</code> — Multi-day tracking
-                  </li>
-                  <li>
-                    • <code className="text-emerald-300">save to wiki: ...</code> · <code className="text-emerald-300">block [Name]</code> · <code className="text-emerald-300">help</code>
-                  </li>
-                </ul>
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                <MessageSquare className="h-4 w-4" /> WhatsApp &ldquo;Message Yourself&rdquo;
+              </div>
+              <div className="space-y-2 text-xs">
+                <div className="ml-auto max-w-[85%] rounded-xl bg-emerald-600/30 border border-emerald-500/30 px-3 py-2 text-emerald-50">
+                  Draft a polite reply to Rakesh confirming our 4 PM slot today
+                </div>
+                <div className="max-w-[92%] rounded-xl bg-white/10 border border-white/10 px-3 py-2 text-slate-200 space-y-1.5">
+                  <p className="font-semibold text-emerald-300">Approval Draft Ready</p>
+                  <p>&ldquo;Hi Rakesh, confirming our quick 10-min call today at 4:00 PM IST. Looking forward!&rdquo;</p>
+                  <p className="text-[11px] text-slate-400">Reply 👍 or &ldquo;send&rdquo; to deliver.</p>
+                </div>
+                <div className="ml-auto w-fit rounded-xl bg-emerald-600/30 border border-emerald-500/30 px-3 py-1.5 text-sm">
+                  👍
+                </div>
               </div>
             </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="overflow-hidden rounded-xl border border-slate-800 bg-white flex items-center justify-center min-h-[300px]">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={`/api/wa-bridge/qr?t=${qrTick}`}
-                  alt="QuantumClaw WhatsApp QR Code"
-                  className="w-full max-h-[380px] object-contain"
-                />
+
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+                <span>Autonomous Missions &amp; MCP</span>
+                <Cpu className="h-4 w-4 text-indigo-400" />
               </div>
-              <p className="text-center text-xs text-slate-400">
-                On your phone: <strong>WhatsApp → Linked Devices → Link a Device → Scan QR</strong>
+              <div className="space-y-2 text-xs text-slate-300">
+                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
+                  <div className="font-semibold text-white">Mission: Close Proposal</div>
+                  <p className="text-slate-400 mt-0.5">Checks in every 24h until signed · Alerts on pushback</p>
+                </div>
+                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
+                  <div className="font-semibold text-white">MCP Connected</div>
+                  <p className="text-slate-400 mt-0.5">Claude, ChatGPT &amp; Cursor can query your WhatsApp safely</p>
+                </div>
+                <div className="rounded-lg border border-white/10 bg-white/5 p-2.5">
+                  <div className="font-semibold text-white">Voice Notes (EN / HI / KN)</div>
+                  <p className="text-slate-400 mt-0.5">Speak naturally — transcribed via Sarvam Saaras v3</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Core Features Grid */}
+      <section id="features" className="border-t border-white/10 px-6 py-20">
+        <div className="mx-auto max-w-6xl space-y-12">
+          <div className="max-w-2xl space-y-3">
+            <h2 className="text-3xl font-bold tracking-tight">Everything an executive assistant does — right inside WhatsApp</h2>
+            <p className="text-slate-400 text-sm sm:text-base">
+              No separate bot number. Link your own WhatsApp as a Linked Device and let QuantumClaw keep your chats,
+              follow-ups, and commitments organized 24/7.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {[
+              {
+                icon: Layers,
+                title: 'Today 3-Pane Commitment Radar',
+                desc: 'Automatically sorts allowed chats into Needs You, Waiting, and Later — paired with the live thread and an inline draft assistant.',
+              },
+              {
+                icon: ShieldCheck,
+                title: 'Approval-First Safety Guardrail',
+                desc: 'Nothing leaves your WhatsApp without your approval. Drafts land in your self-chat first — reply 👍 or "send" to deliver.',
+              },
+              {
+                icon: Zap,
+                title: 'Autonomous Multi-Day Missions',
+                desc: 'Assign goals like "Get the signed quote from Vendor X by Friday" and let QuantumClaw follow up and alert you on pushback.',
+              },
+              {
+                icon: Bell,
+                title: 'Morning & Evening Briefings',
+                desc: 'Daily IST digests delivered straight to your WhatsApp summarizing unanswered bottlenecks, due reminders, and pending drafts.',
+              },
+              {
+                icon: KeyRound,
+                title: 'Encrypted Browser Vault & Hard Rules',
+                desc: 'Store website logins by alias without pasting passwords in chat, and set plain-English Hard Rules checked before every action.',
+              },
+              {
+                icon: Cpu,
+                title: 'Apps & Symmetric MCP Server',
+                desc: 'Connect Gmail, Google Calendar, Drive, Sheets, Contacts, Notion & HubSpot — and expose QuantumClaw to Claude/ChatGPT via scoped MCP.',
+              },
+            ].map((f) => {
+              const Icon = f.icon;
+              return (
+                <div key={f.title} className="rounded-2xl border border-white/10 bg-[#0F141B] p-6 space-y-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 border border-white/10 text-emerald-400">
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <h3 className="text-base font-bold text-white">{f.title}</h3>
+                  <p className="text-sm text-slate-400 leading-relaxed">{f.desc}</p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 3-Step How It Works */}
+      <section id="how-it-works" className="border-t border-white/10 bg-[#0B0F15] px-6 py-20">
+        <div className="mx-auto max-w-5xl space-y-12">
+          <div className="text-center space-y-2">
+            <h2 className="text-3xl font-bold tracking-tight">Live in under 60 seconds</h2>
+            <p className="text-slate-400 text-sm sm:text-base">Zero API approvals. Works directly with your existing WhatsApp.</p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {[
+              {
+                step: '01',
+                title: 'Sign in & Add Your Number',
+                desc: 'Create your isolated QuantumClaw container and enter your WhatsApp number.',
+              },
+              {
+                step: '02',
+                title: 'Scan One QR Code',
+                desc: 'Link via WhatsApp → Linked Devices. Your personal/family chats stay 100% protected by Blocked Chats.',
+              },
+              {
+                step: '03',
+                title: 'Say "hello" in Message Yourself',
+                desc: 'Complete the 30-second welcome interview inside WhatsApp — and manage your entire day by text or voice note.',
+              },
+            ].map((s) => (
+              <div key={s.step} className="rounded-2xl border border-white/10 bg-[#111720] p-6 space-y-2">
+                <span className="text-xs font-bold tracking-widest text-emerald-400">STEP {s.step}</span>
+                <h3 className="text-lg font-bold text-white">{s.title}</h3>
+                <p className="text-sm text-slate-400 leading-relaxed">{s.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Security & Privacy */}
+      <section id="security" className="border-t border-white/10 px-6 py-20">
+        <div className="mx-auto max-w-5xl rounded-3xl border border-white/10 bg-gradient-to-br from-[#0F141B] to-[#0B1218] p-8 sm:p-12">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
+                <Lock className="h-3.5 w-3.5" /> Private by Architecture
+              </div>
+              <h2 className="text-3xl font-bold tracking-tight">Isolated container per user. Your chats stay yours.</h2>
+              <p className="text-sm text-slate-400 leading-relaxed">
+                Every QuantumClaw instance runs in its own isolated container with zero cross-tenant sharing, strict
+                per-chat permissions, and a global emergency &ldquo;Pause all sending&rdquo; switch.
               </p>
             </div>
-          )}
-
-          {/* Guardrail Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-4 text-[11px] text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-              Approval-First Guardrail: <strong className="text-slate-200">{approvalFirst ? 'ON' : 'OFF'}</strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Zap className="h-3.5 w-3.5 text-violet-400" />
-              Synced Chats: <strong className="text-slate-200">{workspace?.chats.length ?? 0}</strong> · Wiki:{' '}
-              <strong className="text-slate-200">{workspace?.wiki.length ?? 0}</strong>
-            </span>
+            <ul className="space-y-3 text-sm text-slate-200">
+              {[
+                'Per-chat Read & Write, Read-Only, or Blocked privacy firewall',
+                'WhatsApp Groups ignored by default',
+                'Zero AI model training on your private conversations',
+                'Approval-First guardrail — reply 👍 before any outbound send',
+                'Scoped MCP grants (Read-only default) with 1-click Revoke',
+              ].map((item) => (
+                <li key={item} className="flex items-start gap-2.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
+      </section>
 
-        {/* Tiny Collapsible Advanced Setup (API Key / Owner Phone) */}
-        <div className="rounded-2xl border border-slate-800/80 bg-[#111923]/70">
-          <button
-            onClick={() => setShowAdvanced((v) => !v)}
-            className="flex w-full items-center justify-between px-5 py-3.5 text-xs font-semibold text-slate-300 hover:text-white"
-          >
-            <span>Optional Setup (AI API Key, Owner Phone &amp; Privacy)</span>
-            {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-          </button>
-
-          {showAdvanced && (
-            <form onSubmit={(e) => void saveMinimalSettings(e)} className="border-t border-slate-800 p-5 space-y-3 text-xs">
-              <div>
-                <label className="block text-slate-400 mb-1">Your WhatsApp Number (with country code)</label>
-                <input
-                  value={ownerPhone}
-                  onChange={(e) => setOwnerPhone(e.target.value)}
-                  placeholder="919380815125"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block text-slate-400 mb-1">Sarvam API Key</label>
-                  <input
-                    type="password"
-                    value={sarvamKey}
-                    onChange={(e) => setSarvamKey(e.target.value)}
-                    placeholder="Optional (EN/HI/KN)"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">OpenAI API Key</label>
-                  <input
-                    type="password"
-                    value={openaiKey}
-                    onChange={(e) => setOpenaiKey(e.target.value)}
-                    placeholder="sk-..."
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Gemini API Key</label>
-                  <input
-                    type="password"
-                    value={geminiKey}
-                    onChange={(e) => setGeminiKey(e.target.value)}
-                    placeholder="AIza..."
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-white"
-                  />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-4 pt-1">
-                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={approvalFirst}
-                    onChange={(e) => setApprovalFirst(e.target.checked)}
-                    className="accent-emerald-500"
-                  />
-                  Approval-First Guardrail (Draft before sending)
-                </label>
-                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={excludeGroups}
-                    onChange={(e) => setExcludeGroups(e.target.checked)}
-                    className="accent-emerald-500"
-                  />
-                  Ignore WhatsApp Groups
-                </label>
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-              >
-                <Save className="h-3.5 w-3.5" /> Save Settings
-              </button>
-            </form>
-          )}
+      {/* Pricing / CTA */}
+      <section id="pricing" className="border-t border-white/10 px-6 py-20 text-center">
+        <div className="mx-auto max-w-3xl space-y-6">
+          <h2 className="text-3xl sm:text-4xl font-bold tracking-tight">Ready to put an AI chief-of-staff inside your WhatsApp?</h2>
+          <p className="text-slate-400 text-sm sm:text-base">
+            Start with a 7-day free trial internally or deploy a dedicated private container for your team.
+          </p>
+          <div className="pt-2">
+            <Link
+              href="/login"
+              className="inline-flex items-center gap-2 rounded-full bg-white px-7 py-3.5 text-sm font-bold text-[#07090D] hover:bg-slate-200 transition-colors"
+            >
+              Start for free <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
+          <div className="flex items-center justify-center gap-4 text-xs text-slate-500 pt-2">
+            <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" /> 60-sec setup</span>
+            <span>·</span>
+            <span>No separate WhatsApp number needed</span>
+            <span>·</span>
+            <span>QuantumWeave AI</span>
+          </div>
         </div>
-      </div>
+      </section>
+
+      <footer className="border-t border-white/10 px-6 py-8 text-center text-xs text-slate-500">
+        © {new Date().getFullYear()} QuantumClaw by QuantumWeave AI / BrandMint AI · All rights reserved.
+      </footer>
     </div>
   );
 }

@@ -1,23 +1,148 @@
 import fs from 'fs';
 import path from 'path';
-import { ClawWorkspace } from './types';
+import { AssistantSkill, ClawWorkspace, ConnectedApp } from './types';
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const STATE_PATH = path.join(DATA_DIR, 'quantumclaw-state.json');
+
+export function createDefaultConnectedApps(): ConnectedApp[] {
+  return [
+    {
+      id: 'app-gmail',
+      name: 'Gmail',
+      category: 'Google',
+      description: 'Read priority threads, summarize newsletters, and draft replies.',
+      connected: false,
+    },
+    {
+      id: 'app-gcal',
+      name: 'Google Calendar',
+      category: 'Google',
+      description: 'Check daily schedule, free slots, and meeting prep briefs.',
+      connected: false,
+    },
+    {
+      id: 'app-gdrive',
+      name: 'Google Drive',
+      category: 'Google',
+      description: 'Search proposals, decks, and reference documents.',
+      connected: false,
+    },
+    {
+      id: 'app-gsheets',
+      name: 'Google Sheets',
+      category: 'Google',
+      description: 'Read trackers, lead sheets, and financial summaries.',
+      connected: false,
+    },
+    {
+      id: 'app-gcontacts',
+      name: 'Google Contacts',
+      category: 'Google',
+      description: 'Look up client contact details and company roles.',
+      connected: false,
+    },
+    {
+      id: 'app-notion',
+      name: 'Notion',
+      category: 'Productivity',
+      description: 'Sync SOPs, meeting notes, and project wikis.',
+      connected: false,
+    },
+    {
+      id: 'app-hubspot',
+      name: 'HubSpot',
+      category: 'CRM & Payments',
+      description: 'Inspect pipeline deals, lead stages, and follow-up tasks.',
+      connected: false,
+    },
+    {
+      id: 'app-stripe',
+      name: 'Stripe',
+      category: 'CRM & Payments',
+      description: 'Check invoice status, failed payments, and revenue snapshots.',
+      connected: false,
+    },
+    {
+      id: 'app-calendly',
+      name: 'Calendly',
+      category: 'Productivity',
+      description: 'Share booking links and track upcoming booked calls.',
+      connected: false,
+    },
+  ];
+}
+
+export function createDefaultAssistantSkills(now: string): AssistantSkill[] {
+  return [
+    {
+      id: 'skill-morning-briefing',
+      name: 'Morning Executive Briefing',
+      type: 'builtin',
+      description: 'Compiles a crisp daily digest of Needs You chats, open commitments, pending drafts, and active missions.',
+      instructions:
+        'Group updates into Needs Your Reply, Waiting On Others, Pending Approvals, and Active Missions. Keep each bullet under 18 words and highlight urgent deadlines in IST.',
+      enabled: true,
+      updatedAt: now,
+    },
+    {
+      id: 'skill-commitment-triage',
+      name: 'Commitment & Follow-Up Triage',
+      type: 'builtin',
+      description: 'Detects promises, unanswered questions, and overdue follow-ups across allowed WhatsApp chats.',
+      instructions:
+        'Flag any message where the owner promised a deliverable or a client is waiting for a response. Suggest a concrete next action and recommended follow-up window.',
+      enabled: true,
+      updatedAt: now,
+    },
+    {
+      id: 'skill-polite-reply',
+      name: 'Polite Client Reply Drafter',
+      type: 'builtin',
+      description: 'Drafts warm, concise, executive-grade WhatsApp replies while respecting hard rules and approval guardrails.',
+      instructions:
+        'Write natural, concise WhatsApp messages without robotic filler. Never promise discounts, pricing, or binding timelines unless explicitly authorized by the owner.',
+      enabled: true,
+      updatedAt: now,
+    },
+    {
+      id: 'skill-voice-actions',
+      name: 'Voice Note to Action Items',
+      type: 'builtin',
+      description: 'Turns incoming or self-chat voice notes into structured action items, tasks, and wiki entries.',
+      instructions:
+        'Extract key decisions, owners, deadlines, and follow-up messages from transcribed voice notes. Present a scannable checklist with suggested drafts if outreach is needed.',
+      enabled: true,
+      updatedAt: now,
+    },
+  ];
+}
 
 export function createInitialWorkspace(): ClawWorkspace {
   const now = new Date().toISOString();
   return {
     settings: {
       brandName: process.env.NEXT_PUBLIC_BRAND_NAME || 'QuantumClaw',
+      orgId: 'org_qclaw_2026',
+      memberSince: now,
       ownerName: 'Naveen Reddy',
       ownerPhone: '919380815125',
+      timezone: 'Asia/Kolkata',
+      personalInstructions:
+        'Keep replies crisp, executive, and WhatsApp-friendly. Default to IST timings and always verify before making commitments.',
       authorizedPhones: [
         { phone: '919380815125', name: 'Naveen Reddy', role: 'Owner' },
       ],
       commandPrefix: '/qclaw',
       approvalFirstMode: true,
+      globalSendPolicy: 'ask_first',
+      autoManageLabels: true,
+      saveContactsPolicy: 'never',
       excludeGroups: true,
+      hardRules: [
+        'Never commit to discounts or pricing without owner approval',
+        'Never share confidential financial or personal data in external chats',
+      ],
       morningBriefingEnabled: true,
       morningBriefingTimeIst: '09:30',
       aiProvider: 'auto',
@@ -79,6 +204,10 @@ export function createInitialWorkspace(): ClawWorkspace {
         createdAt: now,
       },
     ],
+    vaultLogins: [],
+    connectedApps: createDefaultConnectedApps(),
+    mcpClients: [],
+    assistantSkills: createDefaultAssistantSkills(now),
     enabledSkillIds: [],
     savedSkills: {},
     agentHistory: [],
@@ -92,15 +221,30 @@ export function getWorkspace(): ClawWorkspace {
     if (fs.existsSync(STATE_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(STATE_PATH, 'utf-8')) as Partial<ClawWorkspace>;
       const base = createInitialWorkspace();
+      const mergedSettings = {
+        ...base.settings,
+        ...(parsed.settings || {}),
+        hardRules: Array.isArray(parsed.settings?.hardRules)
+          ? parsed.settings.hardRules
+          : base.settings.hardRules,
+      };
       return {
         ...base,
         ...parsed,
-        settings: { ...base.settings, ...(parsed.settings || {}) },
+        settings: mergedSettings,
         chats: Array.isArray(parsed.chats) ? parsed.chats : base.chats,
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,
         missions: Array.isArray(parsed.missions) ? parsed.missions : base.missions,
         automations: Array.isArray(parsed.automations) ? parsed.automations : base.automations,
         wiki: Array.isArray(parsed.wiki) ? parsed.wiki : base.wiki,
+        vaultLogins: Array.isArray(parsed.vaultLogins) ? parsed.vaultLogins : base.vaultLogins,
+        connectedApps: Array.isArray(parsed.connectedApps)
+          ? parsed.connectedApps
+          : base.connectedApps,
+        mcpClients: Array.isArray(parsed.mcpClients) ? parsed.mcpClients : base.mcpClients,
+        assistantSkills: Array.isArray(parsed.assistantSkills)
+          ? parsed.assistantSkills
+          : base.assistantSkills,
         enabledSkillIds: Array.isArray(parsed.enabledSkillIds) ? parsed.enabledSkillIds : [],
         savedSkills: parsed.savedSkills && typeof parsed.savedSkills === 'object' ? parsed.savedSkills : {},
         agentHistory: Array.isArray(parsed.agentHistory) ? parsed.agentHistory.slice(-50) : [],
@@ -118,4 +262,10 @@ export function saveWorkspace(state: ClawWorkspace): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   state.updatedAt = new Date().toISOString();
   fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), 'utf-8');
+}
+
+export function resetWorkspace(): ClawWorkspace {
+  const fresh = createInitialWorkspace();
+  saveWorkspace(fresh);
+  return fresh;
 }

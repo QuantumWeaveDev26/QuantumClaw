@@ -1,5 +1,7 @@
 export type ChatPermission = 'read_write' | 'read_only' | 'blocked';
 export type TriageBucket = 'needs_you' | 'waiting' | 'later';
+export type GlobalSendPolicy = 'ask_first' | 'never';
+export type McpScope = 'read_only' | 'read_write';
 
 export interface ClawChat {
   id: string;
@@ -7,7 +9,10 @@ export interface ClawChat {
   phone: string;
   isGroup: boolean;
   permission: ChatPermission;
+  sendsWithoutAsking?: boolean;
   triage: TriageBucket;
+  snoozedUntil?: string;
+  taskDone?: boolean;
   commitmentNote?: string;
   lastMessage: string;
   lastDirection: 'inbound' | 'outbound';
@@ -73,6 +78,44 @@ export interface WikiEntry {
   createdAt: string;
 }
 
+export interface VaultLogin {
+  id: string;
+  alias: string;
+  origin: string;
+  username: string;
+  passwordMasked: string;
+  createdAt: string;
+}
+
+export interface ConnectedApp {
+  id: string;
+  name: string;
+  category: 'Google' | 'Productivity' | 'CRM & Payments' | 'Custom MCP';
+  description: string;
+  connected: boolean;
+  endpointUrl?: string;
+  connectedAt?: string;
+}
+
+export interface McpClientGrant {
+  id: string;
+  clientName: string;
+  scope: McpScope;
+  token: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface AssistantSkill {
+  id: string;
+  name: string;
+  type: 'custom' | 'builtin';
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
 export interface SkillItem {
   id: string;
   name: string;
@@ -85,12 +128,20 @@ export interface SkillItem {
 
 export interface ClawSettings {
   brandName: string;
+  orgId: string;
+  memberSince: string;
   ownerName: string;
   ownerPhone: string;
+  timezone: string;
+  personalInstructions: string;
   authorizedPhones: { phone: string; name: string; role: 'Owner' | 'Team' }[];
   commandPrefix: string; // e.g., /qclaw
-  approvalFirstMode: boolean; // Default true — Perisclaw safety guardrail
+  approvalFirstMode: boolean;
+  globalSendPolicy: GlobalSendPolicy;
+  autoManageLabels: boolean;
+  saveContactsPolicy: 'allow' | 'never';
   excludeGroups: boolean;
+  hardRules: string[];
   morningBriefingEnabled: boolean;
   morningBriefingTimeIst: string;
   aiProvider: 'auto' | 'openai' | 'gemini' | 'sarvam';
@@ -107,6 +158,10 @@ export interface ClawWorkspace {
   missions: ClawMission[];
   automations: ClawAutomation[];
   wiki: WikiEntry[];
+  vaultLogins: VaultLogin[];
+  connectedApps: ConnectedApp[];
+  mcpClients: McpClientGrant[];
+  assistantSkills: AssistantSkill[];
   enabledSkillIds: string[];
   savedSkills: Record<string, { content: string; fetchedAt: string }>;
   agentHistory: { role: 'user' | 'assistant'; text: string; time: string }[];

@@ -5,7 +5,6 @@ import {
   ClawWorkspace,
   WikiEntry,
 } from './types';
-import { getActiveSkillsPrompt, getSkillById, listSkills } from './skills';
 
 const WORKER_SEND_URL = process.env.WA_WORKER_URL
   ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
@@ -196,9 +195,10 @@ export function buildMorningBriefing(state: ClawWorkspace): string {
     }
   }
 
+  const enabledAssistantSkillsCount = state.assistantSkills.filter((s) => s.enabled).length;
   lines.push(
     '',
-    `_Parked: ${later.length} chats • Wiki entries: ${state.wiki.length} • Active Skills: ${state.enabledSkillIds.length}_`
+    `_Parked: ${later.length} chats • Wiki entries: ${state.wiki.length} • Active Skills: ${enabledAssistantSkillsCount}_`
   );
 
   return lines.join('\n');
@@ -278,6 +278,12 @@ function buildWorkspaceContext(state: ClawWorkspace): string {
 
   return [
     `OWNER: ${state.settings.ownerName} (${state.settings.ownerPhone})`,
+    `TIMEZONE: ${state.settings.timezone || 'Asia/Kolkata'}`,
+    `GLOBAL_SEND_POLICY: ${
+      state.settings.globalSendPolicy === 'never'
+        ? 'NEVER (all outbound sends are paused)'
+        : 'ASK_FIRST (require owner approval before sending)'
+    }`,
     `APPROVAL_FIRST_MODE: ${state.settings.approvalFirstMode ? 'ON (never send without owner approval)' : 'OFF'}`,
     `NEEDS_YOU_CHATS:\n${needsYou || '(none)'}`,
     `WAITING_CHATS:\n${waiting || '(none)'}`,
@@ -434,9 +440,7 @@ async function callConfiguredLlm(
 function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): string {
   const wikiHits = searchWiki(state, prompt);
   const chatHits = searchChats(state, prompt);
-  const enabledSkills = state.enabledSkillIds
-    .map((id) => getSkillById(id))
-    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+  const enabledSkills = state.assistantSkills.filter((s) => s.enabled);
 
   const lines: string[] = [];
 
@@ -459,7 +463,7 @@ function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): 
   if (enabledSkills.length > 0) {
     const promptLower = prompt.toLowerCase();
     const matchedSkills = enabledSkills.filter((s) => {
-      const words = `${s.name} ${s.category} ${s.description}`.toLowerCase();
+      const words = `${s.name} ${s.description} ${s.instructions}`.toLowerCase();
       return promptLower
         .split(/\s+/)
         .filter((w) => w.length >= 4)
@@ -467,7 +471,7 @@ function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): 
     });
     const skillsToShow = matchedSkills.length > 0 ? matchedSkills : enabledSkills.slice(0, 3);
     lines.push(
-      `*Active Skills Context (${enabledSkills.length} enabled):* ${skillsToShow
+      `*Active Assistant Skills (${enabledSkills.length} enabled):* ${skillsToShow
         .map((s) => `\`${s.name}\``)
         .join(', ')}`
     );
@@ -528,10 +532,44 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   const lower = cleanPrompt.toLowerCase();
   const now = new Date().toISOString();
 
+  // 0. Perisclaw-style 1-step-at-a-time Welcome Interview in WhatsApp Self-Chat
+  if (
+    /^(hello|start\s+setup|setup)$/i.test(cleanPrompt) ||
+    (source === 'self_chat' && /^(hi|hey|hello!|hi!)$/i.test(cleanPrompt))
+  ) {
+    const connectedCount = state.connectedApps.filter((a) => a.connected).length;
+    return {
+      reply: [
+        `*Welcome to ${state.settings.brandName}* — your WhatsApp-native Executive Assistant.`,
+        '',
+        'Let’s set up your workspace together, *one quick step at a time* (takes ~60 seconds):',
+        '1. *Name* — what I should call you',
+        '2. *Timezone* — for morning briefings & follow-ups',
+        '3. *Priority & Ignore rules* — VIP chats vs personal chats to ignore',
+        '4. *Optional Apps* — Gmail, Google Calendar, Drive, Notion, HubSpot, Stripe, or Calendly',
+        '',
+        `*Step 1 of 4 — Your Name:*`,
+        `Right now I have you saved as *${state.settings.ownerName}* (Timezone: _${state.settings.timezone || 'Asia/Kolkata'}_, Connected Apps: _${connectedCount}_).`,
+        'Reply with your preferred name (or say *keep* to move to Step 2: Timezone).',
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
   // 1. Approve pending draft
   if (
     /^(approve|send|yes\s*send|👍|✅|ok\s*send)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)
   ) {
+    if (state.settings.globalSendPolicy === 'never') {
+      return {
+        reply:
+          'Sending is paused in Permissions. Switch Global Send Policy to "Ask before sending" to deliver outbound messages.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
     const idMatch = cleanPrompt.match(/^(?:approve|send)\s+([a-z0-9_-]+)$/i);
     const targetId = idMatch?.[1];
     const draft = targetId
@@ -600,8 +638,9 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     return {
       reply: [
         `*${state.settings.brandName} — WhatsApp Commands*`,
-        `_(1,010+ AI skills are auto-loaded in the background — just ask naturally!)_`,
+        `_(Your personal executive assistant — just ask naturally!)_`,
         '',
+        '• *start setup* / *hello* — Run the 4-step welcome interview',
         '• *morning briefing* — Daily digest of chats, missions & approvals',
         '• *radar* / *who is waiting* — Needs You / Waiting / Later triage',
         '• *draft message to [Name] saying [text]* — Drafts with approval guardrail',
@@ -761,6 +800,15 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     /^(?:draft\s+(?:a\s+)?(?:message|reply)\s+to|message|reply\s+to|send\s+(?:a\s+message\s+)?to|whatsapp|text|tell)\s+(.+?)\s+(?:saying|that|:)\s+(.+)$/i
   );
   if (sendMatch) {
+    if (state.settings.globalSendPolicy === 'never') {
+      return {
+        reply:
+          'Sending is paused in Permissions. Switch Global Send Policy to "Ask before sending" to resume outbound messages.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+
     const rawTarget = sendMatch[1].trim();
     const messageBody = sendMatch[2].trim().replace(/^["']|["']$/g, '');
     const matchedChat = findMatchingChat(state, rawTarget);
@@ -835,28 +883,40 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // 8. Generative AI Reasoning (Auto-Matched Skills from 1,010 catalog + Workspace Context) + Local Fallback
-  const manualSkillsPrompt = getActiveSkillsPrompt(state);
-  const autoMatched = listSkills({ q: cleanPrompt, limit: 3 });
-  const autoSkillsBlock =
-    autoMatched.items.length > 0
-      ? `AUTO-MATCHED SKILLS FROM CATALOG (1,010 skills):\n${autoMatched.items
-          .map((s) => `- [${s.category}] ${s.name}: ${s.description}`)
+  // 8. Generative AI Reasoning (Hard Rules + Personal Instructions + Enabled Assistant Skills + Workspace Context) + Local Fallback
+  const hardRulesBlock =
+    Array.isArray(state.settings.hardRules) && state.settings.hardRules.length > 0
+      ? `HARD RULES (STRICTLY ENFORCE — NEVER VIOLATE):\n${state.settings.hardRules
+          .map((rule) => `- ${rule}`)
           .join('\n')}`
       : '';
+
+  const personalInstructionsBlock = state.settings.personalInstructions?.trim()
+    ? `PERSONAL INSTRUCTIONS:\n${state.settings.personalInstructions.trim()}`
+    : '';
+
+  const enabledAssistantSkills = state.assistantSkills.filter((s) => s.enabled);
+  const assistantSkillsBlock =
+    enabledAssistantSkills.length > 0
+      ? `ENABLED ASSISTANT SKILLS:\n${enabledAssistantSkills
+          .map((s) => `- ${s.name}: ${s.description}\n  Instructions: ${s.instructions}`)
+          .join('\n')}`
+      : '';
+
   const workspaceContext = buildWorkspaceContext(state);
 
   const systemPrompt = [
     `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw). Everything happens inside WhatsApp — never tell the user to open a web dashboard.`,
-    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided workspace context and auto-matched skills.',
+    'Be crisp, structured, WhatsApp-readable, and strictly grounded in the provided workspace context, hard rules, personal instructions, and enabled assistant skills.',
     'Never claim you already sent an external WhatsApp message unless an approval draft was explicitly sent.',
     '',
+    hardRulesBlock,
+    personalInstructionsBlock,
+    assistantSkillsBlock,
     workspaceContext,
-    manualSkillsPrompt ? `\n${manualSkillsPrompt}` : '',
-    autoSkillsBlock ? `\n${autoSkillsBlock}` : '',
   ]
     .filter(Boolean)
-    .join('\n');
+    .join('\n\n');
 
   const llmResult = await callConfiguredLlm(state, systemPrompt, cleanPrompt);
   if (llmResult) {

@@ -1,33 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  --sidebar-bg: #0b1117;
-  --sidebar-surface: #131c26;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --workspace-bg: #f8fafc;
-  --workspace-card: #ffffff;
-  --workspace-border: #e2e8f0;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f8f9fa;
+  --bg-pill: #f4f4f6;
+  --border-crisp: #e5e7eb;
+  --text-primary: #111827;
+  --text-muted: #6b7280;
   --accent-emerald: #10b981;
-  --accent-violet: #7c3aed;
+  --accent-danger: #dc2626;
 }
 
 html,
 body {
   height: 100%;
-  background-color: var(--workspace-bg);
-  color: #0f172a;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+.font-serif-heading {
+  font-family: Georgia, 'Times New Roman', Times, serif;
+}
+
 ::selection {
-  background-color: rgba(16, 185, 129, 0.18);
+  background-color: rgba(16, 185, 129, 0.16);
   color: #064e3b;
 }
 
-/* Custom subtle scrollbars — light workspace */
+/* Minimalist subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -38,28 +42,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.45);
+  background: #e5e7eb;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.7);
-}
-
-/* Custom subtle scrollbars — dark obsidian sidebar */
-.sidebar-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-
-.sidebar-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.sidebar-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 9999px;
-}
-
-.sidebar-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: #d1d5db;
 }

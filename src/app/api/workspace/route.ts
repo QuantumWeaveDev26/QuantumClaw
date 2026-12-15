@@ -1,13 +1,19 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { getWorkspace, saveWorkspace } from '@/lib/store';
+import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
 import {
+  AssistantSkill,
   ChatPermission,
   ClawAutomation,
   ClawMission,
   ClawSettings,
   ClawWorkspace,
+  ConnectedApp,
+  McpClientGrant,
+  McpScope,
   TriageBucket,
+  VaultLogin,
   WikiEntry,
 } from '@/lib/types';
 
@@ -26,8 +32,11 @@ function buildWorkspaceStats(state: ClawWorkspace) {
     ).length,
     activeAutomations: state.automations.filter((a) => a.active).length,
     wikiCount: state.wiki.length,
-    enabledSkillsCount: state.enabledSkillIds.length,
+    enabledSkillsCount: state.assistantSkills.filter((s) => s.enabled).length,
     savedSkillsCount: Object.keys(state.savedSkills || {}).length,
+    connectedAppsCount: state.connectedApps.filter((a) => a.connected).length,
+    vaultLoginsCount: state.vaultLogins.length,
+    mcpClientsCount: state.mcpClients.length,
   };
 }
 
@@ -370,6 +379,18 @@ export async function POST(req: NextRequest) {
         }
 
         if (decisionRaw === 'approve' || decisionRaw === 'approved' || decisionRaw === 'send') {
+          if (state.settings.globalSendPolicy === 'never') {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: 'Sending is paused in Permissions',
+                workspace: state,
+                stats: buildWorkspaceStats(state),
+              },
+              { status: 403 }
+            );
+          }
+
           const sendResult = await dispatchWhatsAppSend(draft.targetPhone, draft.message);
           draft.resolvedAt = now;
           if (sendResult.ok) {
@@ -394,6 +415,297 @@ export async function POST(req: NextRequest) {
           { ok: false, error: 'decision must be "approve" or "reject".' },
           { status: 400 }
         );
+      }
+
+      case 'add_vault_login': {
+        const raw = (body.login || body) as {
+          alias?: string;
+          origin?: string;
+          username?: string;
+          password?: string;
+        };
+        const alias = String(raw.alias || '').trim();
+        const origin = String(raw.origin || '').trim();
+        const username = String(raw.username || '').trim();
+        const password = String(raw.password || '');
+        if (!alias || !origin || !username) {
+          return NextResponse.json(
+            { ok: false, error: 'Alias, origin, and username are required.' },
+            { status: 400 }
+          );
+        }
+        const passwordMasked = password
+          ? '•'.repeat(Math.min(Math.max(password.length, 6), 12))
+          : '••••••••';
+        const login: VaultLogin = {
+          id: `vault-${Date.now()}`,
+          alias,
+          origin,
+          username,
+          passwordMasked,
+          createdAt: now,
+        };
+        state.vaultLogins.unshift(login);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          login,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_vault_login': {
+        const id = String(body.id || '');
+        state.vaultLogins = state.vaultLogins.filter((v) => v.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'toggle_app': {
+        const id = String(body.id || '');
+        const app = state.connectedApps.find((a) => a.id === id);
+        if (!app) {
+          return NextResponse.json({ ok: false, error: 'App not found.' }, { status: 404 });
+        }
+        app.connected = typeof body.connected === 'boolean' ? body.connected : !app.connected;
+        app.connectedAt = app.connected ? now : undefined;
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          app,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'add_custom_app': {
+        const raw = (body.app || body) as {
+          name?: string;
+          endpointUrl?: string;
+          description?: string;
+        };
+        const name = String(raw.name || '').trim();
+        const endpointUrl = String(raw.endpointUrl || '').trim();
+        const description = String(raw.description || '').trim();
+        if (!name || !endpointUrl) {
+          return NextResponse.json(
+            { ok: false, error: 'App name and endpointUrl are required.' },
+            { status: 400 }
+          );
+        }
+        const app: ConnectedApp = {
+          id: `app-custom-${Date.now()}`,
+          name,
+          category: 'Custom MCP',
+          description: description || `Custom MCP endpoint (${endpointUrl})`,
+          connected: true,
+          endpointUrl,
+          connectedAt: now,
+        };
+        state.connectedApps.push(app);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          app,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_app': {
+        const id = String(body.id || '');
+        state.connectedApps = state.connectedApps.filter((a) => a.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'create_mcp_client': {
+        const clientName = String(body.clientName || '').trim();
+        const rawScope = String(body.scope || 'read_only');
+        const scope: McpScope = rawScope === 'read_write' ? 'read_write' : 'read_only';
+        if (!clientName) {
+          return NextResponse.json(
+            { ok: false, error: 'clientName is required.' },
+            { status: 400 }
+          );
+        }
+        const token = `qclaw_mcp_${crypto.randomBytes(24).toString('hex')}`;
+        const client: McpClientGrant = {
+          id: `mcp-${Date.now()}`,
+          clientName,
+          scope,
+          token,
+          createdAt: now,
+        };
+        state.mcpClients.unshift(client);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          client,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'revoke_mcp_client': {
+        const id = String(body.id || '');
+        state.mcpClients = state.mcpClients.filter((c) => c.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'save_assistant_skill': {
+        const raw = (body.skill || body) as Partial<AssistantSkill>;
+        const name = String(raw.name || '').trim();
+        const description = String(raw.description || '').trim();
+        const instructions = String(raw.instructions || '').trim();
+        if (!name || !instructions) {
+          return NextResponse.json(
+            { ok: false, error: 'Skill name and instructions are required.' },
+            { status: 400 }
+          );
+        }
+
+        const existingIndex = raw.id
+          ? state.assistantSkills.findIndex((s) => s.id === raw.id)
+          : -1;
+
+        const skill: AssistantSkill = {
+          id: existingIndex >= 0 ? state.assistantSkills[existingIndex].id : `skill-${Date.now()}`,
+          name,
+          type: existingIndex >= 0 ? state.assistantSkills[existingIndex].type : 'custom',
+          description,
+          instructions,
+          enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+          updatedAt: now,
+        };
+
+        if (existingIndex >= 0) {
+          state.assistantSkills[existingIndex] = skill;
+        } else {
+          state.assistantSkills.unshift(skill);
+        }
+
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          skill,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'toggle_assistant_skill': {
+        const id = String(body.id || '');
+        const skill = state.assistantSkills.find((s) => s.id === id);
+        if (!skill) {
+          return NextResponse.json(
+            { ok: false, error: 'Assistant skill not found.' },
+            { status: 404 }
+          );
+        }
+        skill.enabled = typeof body.enabled === 'boolean' ? body.enabled : !skill.enabled;
+        skill.updatedAt = now;
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          skill,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_assistant_skill': {
+        const id = String(body.id || '');
+        state.assistantSkills = state.assistantSkills.filter((s) => s.id !== id);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'update_hard_rules': {
+        if (!Array.isArray(body.hardRules)) {
+          return NextResponse.json(
+            { ok: false, error: 'hardRules must be an array of strings.' },
+            { status: 400 }
+          );
+        }
+        state.settings.hardRules = body.hardRules
+          .map((r) => String(r).trim())
+          .filter(Boolean);
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          hardRules: state.settings.hardRules,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'set_chat_done': {
+        const chatId = String(body.chatId || body.id || '');
+        const chat = state.chats.find((c) => c.id === chatId);
+        if (!chat) {
+          return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
+        }
+        chat.taskDone = typeof body.done === 'boolean' ? body.done : !chat.taskDone;
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          chat,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'snooze_chat': {
+        const chatId = String(body.chatId || body.id || '');
+        const chat = state.chats.find((c) => c.id === chatId);
+        if (!chat) {
+          return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
+        }
+        chat.snoozedUntil =
+          typeof body.snoozedUntil === 'string' && body.snoozedUntil.trim()
+            ? body.snoozedUntil.trim()
+            : undefined;
+        saveWorkspace(state);
+        return NextResponse.json({
+          ok: true,
+          chat,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'reset_account': {
+        if (body.confirm !== 'DELETE') {
+          return NextResponse.json(
+            { ok: false, error: 'Account reset requires confirm: "DELETE".' },
+            { status: 400 }
+          );
+        }
+        const fresh = resetWorkspace();
+        return NextResponse.json({
+          ok: true,
+          workspace: fresh,
+          stats: buildWorkspaceStats(fresh),
+        });
       }
 
       default:
