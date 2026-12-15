@@ -67,12 +67,21 @@ import type {
 type PrimaryTab = 'today' | 'inbox' | 'work' | 'apps' | 'mcp' | 'settings';
 type SettingsSubTab = 'personalization' | 'vault' | 'permissions' | 'skills' | 'account';
 
+interface SyncProgress {
+  syncing: boolean;
+  done: number;
+  total: number;
+  currentChat?: string;
+  totalMessagesExtracted?: number;
+}
+
 interface BridgeStatus {
   ok?: boolean;
   running: boolean;
   waLoggedIn: boolean;
   waState?: string;
   phone?: string;
+  syncProgress?: SyncProgress;
 }
 
 const COUNTRY_CODES = [
@@ -455,6 +464,7 @@ export default function QuantumClawApp() {
         waLoggedIn: Boolean(data.waLoggedIn),
         waState: data.waState,
         phone: data.phone,
+        syncProgress: data.syncProgress,
       });
     } catch {
       setBridge({ running: false, waLoggedIn: false, waState: 'offline' });
@@ -535,7 +545,7 @@ export default function QuantumClawApp() {
         });
         const data = await res.json().catch(() => ({}));
         await fetchBridge();
-        if (action === 'sync-chats') {
+        if (action === 'sync-chats' || action === 'sync-chat') {
           await fetchWorkspace();
         }
         return { ok: res.ok && data?.ok !== false, data };
@@ -1452,7 +1462,38 @@ export default function QuantumClawApp() {
                   >
                     All
                   </button>
+                  <button
+                    type="button"
+                    disabled={bridgeBusy}
+                    onClick={() => callBridge('sync-chats')}
+                    title="Full sync all WhatsApp chats & message history"
+                    className="h-8 w-8 shrink-0 rounded-lg border border-[#E5E7EB] bg-white text-[#6B7280] hover:text-[#111827] flex items-center justify-center cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        bridgeBusy || bridge.syncProgress?.syncing ? 'animate-spin' : ''
+                      }`}
+                    />
+                  </button>
                 </div>
+
+                {bridge.syncProgress?.syncing && (
+                  <div className="mt-2.5 px-2.5 py-2 rounded-lg bg-[#F4F4F6] border border-[#E5E7EB] text-[11px] text-[#374151]">
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span className="truncate">
+                        Syncing {bridge.syncProgress.done}/{bridge.syncProgress.total} chats
+                      </span>
+                      <span className="shrink-0 text-[#6B7280]">
+                        {bridge.syncProgress.totalMessagesExtracted || 0} msgs
+                      </span>
+                    </div>
+                    {bridge.syncProgress.currentChat && (
+                      <p className="text-[10px] text-[#6B7280] truncate mt-0.5">
+                        Reading: {bridge.syncProgress.currentChat}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Grouped Chat Tasks */}
@@ -1482,7 +1523,20 @@ export default function QuantumClawApp() {
                             return (
                               <div
                                 key={chat.id}
-                                onClick={() => setSelectedChatId(chat.id)}
+                                onClick={() => {
+                                  setSelectedChatId(chat.id);
+                                  const onlyPreview =
+                                    chat.messages.length === 0 ||
+                                    chat.messages.every((m) => String(m.id || '').startsWith('sync-'));
+                                  if (onlyPreview && bridge.waLoggedIn && !bridgeBusy) {
+                                    callBridge('sync-chat', {
+                                      id: chat.id,
+                                      name: chat.name,
+                                      phone: chat.phone,
+                                      isGroup: chat.isGroup,
+                                    });
+                                  }
+                                }}
                                 className={`group relative px-2.5 py-2.5 rounded-xl cursor-pointer transition-colors ${
                                   isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
                                 }`}
@@ -1608,11 +1662,19 @@ export default function QuantumClawApp() {
                       <button
                         type="button"
                         disabled={bridgeBusy}
-                        onClick={() => callBridge('sync-chats')}
-                        title="Sync WhatsApp chats"
-                        className="h-8 w-8 rounded-lg border border-[#E5E7EB] bg-white text-[#6B7280] hover:text-[#111827] flex items-center justify-center cursor-pointer"
+                        onClick={() =>
+                          callBridge('sync-chat', {
+                            id: selectedChat.id,
+                            name: selectedChat.name,
+                            phone: selectedChat.phone,
+                            isGroup: selectedChat.isGroup,
+                          })
+                        }
+                        title="Sync complete message history for this chat"
+                        className="h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#6B7280] hover:text-[#111827] flex items-center gap-1.5 cursor-pointer"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${bridgeBusy ? 'animate-spin' : ''}`} />
+                        <span>Sync full history</span>
                       </button>
                     </div>
                   </div>

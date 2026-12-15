@@ -9,6 +9,7 @@ interface IncomingChatMessage {
   direction?: 'inbound' | 'outbound';
   body?: string;
   timestamp?: string;
+  senderName?: string;
   isVoiceNote?: boolean;
 }
 
@@ -20,6 +21,7 @@ interface IncomingChatPayload {
   lastMessage?: string;
   lastDirection?: 'inbound' | 'outbound';
   lastTimestamp?: string;
+  fullHistory?: boolean;
   messages?: IncomingChatMessage[];
 }
 
@@ -103,48 +105,58 @@ export async function POST(req: NextRequest) {
 
     const name = String(raw.name || existing?.name || id).trim();
     const phone = String(raw.phone || existing?.phone || '').replace(/[^\d]/g, '');
-    const lastDirection: 'inbound' | 'outbound' =
-      raw.lastDirection === 'outbound' ? 'outbound' : 'inbound';
-    const lastMessage = String(raw.lastMessage ?? existing?.lastMessage ?? '').trim();
-    const lastTimestamp = raw.lastTimestamp || new Date().toISOString();
+    const hasFullMessages = Array.isArray(raw.messages) && raw.messages.length > 0;
 
-    const { triage, commitmentNote } = classifyTriage(lastDirection, lastMessage);
+    // When real extracted messages arrive, drop old synthetic sidebar-preview placeholders (`sync-...`)
+    const baseExisting = hasFullMessages
+      ? (existing?.messages || []).filter((m) => !String(m.id || '').startsWith('sync-'))
+      : [...(existing?.messages || [])];
 
-    // Merge messages while deduplicating by id or timestamp+body
-    const mergedMessages = [...(existing?.messages || [])];
-    const seenMsgKeys = new Set(
-      mergedMessages.map((m) => `${m.id}::${m.direction}::${m.body}`)
-    );
+    const mergedById = new Map<string, (typeof baseExisting)[number]>();
+    for (const m of baseExisting) {
+      mergedById.set(m.id, m);
+    }
 
-    if (Array.isArray(raw.messages) && raw.messages.length > 0) {
+    let lastDirection: 'inbound' | 'outbound' =
+      raw.lastDirection === 'outbound' ? 'outbound' : existing?.lastDirection || 'inbound';
+    let lastMessage = String(raw.lastMessage ?? existing?.lastMessage ?? '').trim();
+    let lastTimestamp = raw.lastTimestamp || existing?.lastTimestamp || new Date().toISOString();
+
+    if (hasFullMessages && raw.messages) {
       for (const m of raw.messages) {
         const body = String(m.body || '').trim();
         if (!body) continue;
         const dir: 'inbound' | 'outbound' = m.direction === 'outbound' ? 'outbound' : 'inbound';
-        const msgId = m.id || `${m.timestamp || lastTimestamp}-${dir}-${body.slice(0, 16)}`;
-        const key = `${msgId}::${dir}::${body}`;
-        if (!seenMsgKeys.has(key)) {
-          seenMsgKeys.add(key);
-          mergedMessages.push({
-            id: msgId,
-            direction: dir,
-            body,
-            timestamp: m.timestamp || lastTimestamp,
-            ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
-          });
-        }
-      }
-    } else if (lastMessage) {
-      const lastExisting = mergedMessages[mergedMessages.length - 1];
-      if (!lastExisting || lastExisting.body !== lastMessage || lastExisting.direction !== lastDirection) {
-        mergedMessages.push({
-          id: `sync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          direction: lastDirection,
-          body: lastMessage,
-          timestamp: lastTimestamp,
+        const msgId = m.id || `${m.timestamp || lastTimestamp}-${dir}-${body.slice(0, 24)}`;
+        mergedById.set(msgId, {
+          id: msgId,
+          direction: dir,
+          body,
+          timestamp: m.timestamp || lastTimestamp,
+          ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
         });
       }
+    } else if (lastMessage && baseExisting.length === 0) {
+      const syntheticId = `sync-${id}-${lastDirection}-${lastMessage.slice(0, 24)}`;
+      mergedById.set(syntheticId, {
+        id: syntheticId,
+        direction: lastDirection,
+        body: lastMessage,
+        timestamp: lastTimestamp,
+      });
     }
+
+    const mergedMessages = Array.from(mergedById.values());
+    if (mergedMessages.length > 0 && hasFullMessages) {
+      const latestMsg = mergedMessages[mergedMessages.length - 1];
+      lastMessage = latestMsg.body || lastMessage;
+      lastDirection = latestMsg.direction;
+      if (latestMsg.timestamp) {
+        lastTimestamp = latestMsg.timestamp;
+      }
+    }
+
+    const { triage, commitmentNote } = classifyTriage(lastDirection, lastMessage);
 
     const updatedChat: ClawChat = {
       id,
@@ -157,7 +169,7 @@ export async function POST(req: NextRequest) {
       lastMessage,
       lastDirection,
       lastTimestamp,
-      messages: mergedMessages.slice(-30),
+      messages: mergedMessages.slice(-2000),
     };
 
     existingById.set(id, updatedChat);
@@ -166,7 +178,7 @@ export async function POST(req: NextRequest) {
 
   workspace.chats = Array.from(existingById.values())
     .sort((a, b) => Date.parse(b.lastTimestamp || '0') - Date.parse(a.lastTimestamp || '0'))
-    .slice(0, 200);
+    .slice(0, 1000);
 
   saveWorkspace(workspace);
 

@@ -9,6 +9,7 @@ const ALLOWED_POST_ACTIONS = new Set([
   'reset-session',
   'send-direct',
   'sync-chats',
+  'sync-chat',
   'run-briefing-now',
 ]);
 
@@ -68,7 +69,12 @@ export async function POST(req: NextRequest) {
   delete forwardPayload.endpoint;
 
   const controller = new AbortController();
-  const timeoutMs = rawAction === 'reset-session' || rawAction === 'send-direct' ? 45000 : 25000;
+  const timeoutMs =
+    rawAction === 'sync-chat' || rawAction === 'sync-chats'
+      ? 60000
+      : rawAction === 'reset-session' || rawAction === 'send-direct'
+        ? 45000
+        : 25000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {

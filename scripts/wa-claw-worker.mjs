@@ -44,6 +44,17 @@ const stats = {
   watchdogRecoveries: 0,
 };
 
+let deepSyncRunning = false;
+let syncProgress = {
+  syncing: false,
+  done: 0,
+  total: 0,
+  currentChat: '',
+  totalMessagesExtracted: 0,
+  startedAt: null,
+  finishedAt: null,
+};
+
 // Track processed inbound message keys so we never reply twice
 const processedMsgKeys = new Set();
 const MAX_PROCESSED_KEYS = 2000;
@@ -900,25 +911,237 @@ async function pollAuthorizedMessagesTick() {
   }).catch(() => {});
 }
 
-async function syncChatsNow() {
-  return withPageLock('sync-chats', async () => {
-    const p = await ensureBrowser();
-    if (!p || !waLoggedIn) {
-      return { ok: false, syncedCount: 0, error: 'WhatsApp Web not logged in' };
+function parsePrePlainTimestamp(prePlain, fallbackIso) {
+  if (!prePlain) return fallbackIso;
+  // Formats: "[12:40 pm, 15/12/2026] Sender: " or "[14:05, 15/12/2026] Sender: "
+  const match = prePlain.match(/\[(\d{1,2}):(\d{2})(?:\s*(am|pm))?,\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})\]/i);
+  if (!match) return fallbackIso;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const meridiem = (match[3] || '').toLowerCase();
+  let day = Number(match[4]);
+  let month = Number(match[5]);
+  let year = Number(match[6]);
+  if (year < 100) year += 2000;
+  if (meridiem === 'pm' && hours < 12) hours += 12;
+  if (meridiem === 'am' && hours === 12) hours = 0;
+  // Handle MM/DD/YYYY if second field > 12
+  if (month > 12 && day <= 12) {
+    const tmp = day;
+    day = month;
+    month = tmp;
+  }
+  const d = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  return Number.isNaN(d.getTime()) ? fallbackIso : d.toISOString();
+}
+
+async function extractVisibleMessagesFromMain(p) {
+  return p.evaluate(() => {
+    const headerTitle = (
+      document.querySelector('#main header span[title]')?.getAttribute('title') ||
+      document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')?.textContent ||
+      document.querySelector('#main header span[dir="auto"]')?.textContent ||
+      ''
+    ).trim();
+
+    const rows = Array.from(document.querySelectorAll('#main div[data-id]'));
+    const messages = [];
+
+    for (const row of rows) {
+      const dataId = row.getAttribute('data-id') || '';
+      if (!dataId) continue;
+      const isOutbound = dataId.startsWith('true_');
+
+      // Extract full multi-line text across all selectable-text spans
+      const textEls = Array.from(row.querySelectorAll('span.selectable-text, [data-testid="msg-text"]'));
+      const uniqueParts = [];
+      for (const el of textEls) {
+        const t = (el.innerText || el.textContent || '').trim();
+        if (t && !uniqueParts.includes(t)) uniqueParts.push(t);
+      }
+      let body = uniqueParts.join('\n').trim();
+
+      const hasAudio = Boolean(
+        row.querySelector('audio, [data-icon="audio-play"], [data-testid="audio-play"], [aria-label*="Voice message" i]')
+      );
+      const hasImage = Boolean(
+        row.querySelector('img[src^="blob:"], [data-testid="media-state-download"], [aria-label*="Open picture" i]')
+      );
+      const hasVideo = Boolean(
+        row.querySelector('[data-icon="video-pip"], [data-icon="media-play"], [aria-label*="Play video" i]')
+      );
+      const hasDocument = Boolean(
+        row.querySelector('[data-icon="document-generic"], [data-icon="audio-download"], [data-testid="document-thumb"]')
+      );
+      const hasSticker = Boolean(row.querySelector('[data-testid="sticker"], img[alt*="Sticker" i]'));
+
+      if (!body) {
+        if (hasAudio) body = '[Voice message]';
+        else if (hasVideo) body = '[Video]';
+        else if (hasImage) body = '[Photo]';
+        else if (hasDocument) {
+          const docTitle = (row.querySelector('span[title]')?.getAttribute('title') || '').trim();
+          body = docTitle ? `[Document: ${docTitle}]` : '[Document]';
+        } else if (hasSticker) body = '[Sticker]';
+        else {
+          const rawText = (row.innerText || '').trim();
+          const cleaned = rawText
+            .replace(/\b\d{1,2}:\d{2}\s*(?:am|pm)?\s*$/i, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (cleaned) body = cleaned;
+        }
+      } else {
+        if (hasVideo && !body.startsWith('[Video]')) body = `[Video] ${body}`;
+        else if (hasImage && !body.startsWith('[Photo]')) body = `[Photo] ${body}`;
+      }
+
+      if (!body) continue;
+
+      const prePlainEl = row.querySelector('[data-pre-plain-text]');
+      const prePlain = prePlainEl?.getAttribute('data-pre-plain-text') || '';
+      const senderMatch = prePlain.match(/\]\s*([^:]+):\s*$/);
+      const senderName = senderMatch ? senderMatch[1].trim() : '';
+
+      messages.push({
+        id: dataId,
+        direction: isOutbound ? 'outbound' : 'inbound',
+        body,
+        prePlain,
+        senderName,
+        isVoiceNote: hasAudio,
+      });
     }
 
-    const ws = readWorkspaceLocal();
-    const excludeGroups = ws?.settings?.excludeGroups !== false;
-    const blockedSet = new Set(
-      (ws?.chats || []).filter((c) => c.permission === 'blocked').map((c) => c.id)
-    );
+    return { headerTitle, messages };
+  });
+}
 
-    const rawChats = await p.evaluate(() => {
+async function extractFullOpenChatHistory(p, maxScrollPasses = 35) {
+  await p.waitForSelector('#main', { timeout: 6000 }).catch(() => {});
+  await p.waitForTimeout(450);
+
+  const orderedIds = [];
+  const byId = new Map();
+  let headerTitle = '';
+
+  const mergeBatch = (batch, prepend = false) => {
+    if (batch.headerTitle && !headerTitle) headerTitle = batch.headerTitle;
+    if (prepend) {
+      const freshIds = [];
+      for (const m of batch.messages) {
+        if (!byId.has(m.id)) {
+          byId.set(m.id, m);
+          freshIds.push(m.id);
+        } else {
+          // Prefer richer body if newly rendered
+          const prev = byId.get(m.id);
+          if (m.body.length > prev.body.length) byId.set(m.id, m);
+        }
+      }
+      if (freshIds.length > 0) {
+        orderedIds.unshift(...freshIds);
+      }
+    } else {
+      for (const m of batch.messages) {
+        if (!byId.has(m.id)) {
+          byId.set(m.id, m);
+          orderedIds.push(m.id);
+        }
+      }
+    }
+  };
+
+  // 1. Capture bottom-most visible messages first
+  const initialBatch = await extractVisibleMessagesFromMain(p);
+  mergeBatch(initialBatch, false);
+
+  // 2. Scroll to top repeatedly until earliest message ID stabilizes for 3 consecutive passes
+  let lastEarliestId = orderedIds[0] || '';
+  let unchangedStreak = 0;
+
+  for (let pass = 0; pass < maxScrollPasses; pass++) {
+    // Click "Click here to get older messages from your phone" if WhatsApp Web shows it
+    const loadOlderBtn = p
+      .locator('#main button:has-text("older messages"), #main [role="button"]:has-text("older messages")')
+      .first();
+    if (await loadOlderBtn.isVisible().catch(() => false)) {
+      await loadOlderBtn.click({ timeout: 2000 }).catch(() => {});
+      await p.waitForTimeout(900);
+    }
+
+    const scrolled = await p.evaluate(() => {
+      const firstBubble = document.querySelector('#main div[data-id]');
+      let el = firstBubble ? firstBubble.parentElement : document.querySelector('#main');
+      while (el && el !== document.body) {
+        const style = window.getComputedStyle(el);
+        const overflowY = style.overflowY;
+        if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 20) {
+          const prevTop = el.scrollTop;
+          el.scrollTop = 0;
+          return { found: true, prevTop, scrollHeight: el.scrollHeight };
+        }
+        el = el.parentElement;
+      }
+      return { found: false, prevTop: 0, scrollHeight: 0 };
+    });
+
+    if (!scrolled.found) break;
+
+    await p.waitForTimeout(650);
+    const batch = await extractVisibleMessagesFromMain(p);
+    mergeBatch(batch, true);
+
+    const newEarliestId = orderedIds[0] || '';
+    if (newEarliestId === lastEarliestId) {
+      unchangedStreak++;
+      if (unchangedStreak >= 3) break;
+    } else {
+      lastEarliestId = newEarliestId;
+      unchangedStreak = 0;
+    }
+  }
+
+  // Final chronological assembly with parsed ISO timestamps
+  const nowIso = new Date().toISOString();
+  const messages = orderedIds.map((id, idx) => {
+    const m = byId.get(id);
+    const fallback = new Date(Date.now() - (orderedIds.length - idx) * 1000).toISOString();
+    return {
+      id: m.id,
+      direction: m.direction,
+      body: m.body,
+      timestamp: parsePrePlainTimestamp(m.prePlain, fallback),
+      senderName: m.senderName || undefined,
+      isVoiceNote: m.isVoiceNote || undefined,
+    };
+  });
+
+  // Sort strictly chronologically if timestamps are valid
+  messages.sort((a, b) => Date.parse(a.timestamp || nowIso) - Date.parse(b.timestamp || nowIso));
+
+  return { headerTitle, messages };
+}
+
+async function collectAllSidebarChats(p) {
+  // Reset sidebar scroll to top first
+  await p.evaluate(() => {
+    const pane = document.querySelector('#pane-side');
+    if (pane) pane.scrollTop = 0;
+  });
+  await p.waitForTimeout(300);
+
+  const chatMap = new Map();
+  let lastScrollTop = -1;
+  let stuckCount = 0;
+
+  for (let step = 0; step < 60; step++) {
+    const batch = await p.evaluate(() => {
       const items = Array.from(
         document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
       );
       const out = [];
-      for (const el of items.slice(0, 30)) {
+      for (const el of items) {
         const titleEl = el.querySelector('span[title]');
         const name = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
         if (!name) continue;
@@ -932,10 +1155,12 @@ async function syncChatsNow() {
           )
         );
 
-        const spans = Array.from(el.querySelectorAll('span[dir="ltr"], span[dir="auto"]'))
+        // Extract preview text while explicitly ignoring the title span itself
+        const previewCandidates = Array.from(el.querySelectorAll('span[dir="ltr"], span[dir="auto"]'))
+          .filter((s) => s !== titleEl && !titleEl?.contains(s) && !s.contains(titleEl))
           .map((s) => (s.textContent || '').trim())
-          .filter(Boolean);
-        const lastMessage = spans.length > 1 ? spans[spans.length - 1] : spans[0] || '';
+          .filter((t) => t && t !== name);
+        const lastMessage = previewCandidates[previewCandidates.length - 1] || '';
 
         const timeEl = el.querySelector('[data-testid="cell-frame-primary-detail"], div._ak8i');
         const timeLabel = (timeEl?.textContent || '').trim();
@@ -954,9 +1179,235 @@ async function syncChatsNow() {
           timeLabel,
         });
       }
-      return out;
+
+      const pane = document.querySelector('#pane-side');
+      const scrollTop = pane ? pane.scrollTop : 0;
+      const scrollHeight = pane ? pane.scrollHeight : 0;
+      const clientHeight = pane ? pane.clientHeight : 0;
+      if (pane) pane.scrollTop = scrollTop + Math.max(480, Math.floor(clientHeight * 0.75));
+      return { out, scrollTop, scrollHeight, clientHeight };
     });
 
+    for (const c of batch.out) {
+      if (!chatMap.has(c.id)) {
+        chatMap.set(c.id, c);
+      }
+    }
+
+    if (batch.scrollTop === lastScrollTop || batch.scrollTop + batch.clientHeight >= batch.scrollHeight - 10) {
+      stuckCount++;
+      if (stuckCount >= 2) break;
+    } else {
+      stuckCount = 0;
+    }
+    lastScrollTop = batch.scrollTop;
+    await p.waitForTimeout(260);
+  }
+
+  // Return sidebar to top cleanly
+  await p.evaluate(() => {
+    const pane = document.querySelector('#pane-side');
+    if (pane) pane.scrollTop = 0;
+  });
+
+  return Array.from(chatMap.values());
+}
+
+async function openChatByNameOrPhone(p, name, phone) {
+  const targetName = String(name || '').trim();
+  const targetPhone = normalizePhone(phone || '');
+  const query = targetName || targetPhone;
+  if (!query) return false;
+
+  // 1. Try clicking directly if already visible in #pane-side
+  const clickedDirect = await p.evaluate((tName) => {
+    const items = Array.from(
+      document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+    );
+    for (const el of items) {
+      const titleEl = el.querySelector('span[title]');
+      const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+      if (title === tName) {
+        el.scrollIntoView({ block: 'center' });
+        el.click();
+        return true;
+      }
+    }
+    return false;
+  }, targetName);
+
+  if (clickedDirect) {
+    await p.waitForTimeout(550);
+    return true;
+  }
+
+  // 2. Use WhatsApp Web sidebar search box
+  const searchBox = p
+    .locator(
+      '#side div[contenteditable="true"][data-tab="3"], #side div[role="textbox"][contenteditable="true"], [data-testid="chat-list-search"]'
+    )
+    .first();
+
+  if (!(await searchBox.isVisible().catch(() => false))) return false;
+
+  await searchBox.click({ timeout: 4000 }).catch(() => {});
+  await p.keyboard.press('Control+A').catch(() => {});
+  await p.keyboard.press('Backspace').catch(() => {});
+  await p.keyboard.insertText(query);
+  await p.waitForTimeout(900);
+
+  const clickedSearch = await p.evaluate(
+    ({ tName, tPhone }) => {
+      const items = Array.from(
+        document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+      );
+      for (const el of items) {
+        const titleEl = el.querySelector('span[title]');
+        const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+        const digits = title.replace(/[^\d]/g, '');
+        if (
+          title === tName ||
+          title.toLowerCase() === tName.toLowerCase() ||
+          (tPhone && digits && digits.endsWith(tPhone.slice(-10)))
+        ) {
+          el.click();
+          return true;
+        }
+      }
+      if (items[0]) {
+        items[0].click();
+        return true;
+      }
+      return false;
+    },
+    { tName: targetName, tPhone: targetPhone }
+  );
+
+  await p.waitForTimeout(600);
+
+  // Clear search box so sidebar returns to normal
+  const clearBtn = p
+    .locator('#side button[aria-label*="Cancel search" i], #side span[data-icon="x-alt"], #side button[aria-label*="Back" i]')
+    .first();
+  if (await clearBtn.isVisible().catch(() => false)) {
+    await clearBtn.click({ timeout: 2000 }).catch(() => {});
+  } else {
+    await searchBox.click({ timeout: 2000 }).catch(() => {});
+    await p.keyboard.press('Escape').catch(() => {});
+  }
+
+  return clickedSearch;
+}
+
+async function syncSingleChatNow({ id, name, phone, isGroup = false, maxScrollPasses = 40 }) {
+  return withPageLock(`sync-chat:${name || phone || id}`, async () => {
+    const p = await ensureBrowser();
+    if (!p || !waLoggedIn) {
+      return { ok: false, error: 'WhatsApp Web not logged in' };
+    }
+
+    const opened = await openChatByNameOrPhone(p, name, phone);
+    if (!opened) {
+      return { ok: false, error: `Could not open chat "${name || phone}" in WhatsApp Web` };
+    }
+
+    const { headerTitle, messages } = await extractFullOpenChatHistory(p, maxScrollPasses);
+    const finalName = name || headerTitle || phone || id;
+    const digits = normalizePhone(phone || finalName);
+    const finalId = id || (digits.length >= 10 ? digits : `chat-${finalName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`);
+    const latest = messages[messages.length - 1];
+
+    const syncRes = await fetchJson(`${APP_BASE_URL}/api/wa-bridge/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chats: [
+          {
+            id: finalId,
+            name: finalName,
+            phone: digits.length >= 10 ? digits : '',
+            isGroup: Boolean(isGroup),
+            lastMessage: latest?.body || '',
+            lastDirection: latest?.direction || 'inbound',
+            lastTimestamp: latest?.timestamp || new Date().toISOString(),
+            fullHistory: true,
+            messages,
+          },
+        ],
+      }),
+    });
+
+    lastSyncAt = new Date().toISOString();
+    log(`Deep-synced chat "${finalName}" (${messages.length} messages, ok=${syncRes.ok}).`);
+    return {
+      ok: syncRes.ok,
+      chatId: finalId,
+      name: finalName,
+      messageCount: messages.length,
+    };
+  });
+}
+
+async function runFullHistoryCrawl(chatList) {
+  if (deepSyncRunning) return;
+  deepSyncRunning = true;
+  syncProgress = {
+    syncing: true,
+    done: 0,
+    total: chatList.length,
+    currentChat: '',
+    totalMessagesExtracted: 0,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+  };
+
+  log(`Starting full-history deep crawl across ${chatList.length} WhatsApp chats...`);
+  try {
+    for (let i = 0; i < chatList.length; i++) {
+      if (!waLoggedIn || resetting) break;
+      const chat = chatList[i];
+      syncProgress.currentChat = chat.name;
+      try {
+        const res = await syncSingleChatNow({
+          id: chat.id,
+          name: chat.name,
+          phone: chat.phone,
+          isGroup: chat.isGroup,
+          maxScrollPasses: 30,
+        });
+        if (res?.ok) {
+          syncProgress.totalMessagesExtracted += res.messageCount || 0;
+        }
+      } catch (err) {
+        log(`Deep crawl skipped "${chat.name}": ${err?.message || err}`);
+      }
+      syncProgress.done = i + 1;
+    }
+  } finally {
+    deepSyncRunning = false;
+    syncProgress.syncing = false;
+    syncProgress.currentChat = '';
+    syncProgress.finishedAt = new Date().toISOString();
+    log(
+      `Completed full-history crawl: ${syncProgress.done}/${syncProgress.total} chats, ${syncProgress.totalMessagesExtracted} total messages extracted.`
+    );
+  }
+}
+
+async function syncChatsNow({ deep = true } = {}) {
+  const discovery = await withPageLock('sync-chats-discover', async () => {
+    const p = await ensureBrowser();
+    if (!p || !waLoggedIn) {
+      return { ok: false, syncedCount: 0, error: 'WhatsApp Web not logged in', filtered: [] };
+    }
+
+    const ws = readWorkspaceLocal();
+    const excludeGroups = ws?.settings?.excludeGroups !== false;
+    const blockedSet = new Set(
+      (ws?.chats || []).filter((c) => c.permission === 'blocked').map((c) => c.id)
+    );
+
+    const rawChats = await collectAllSidebarChats(p);
     const filtered = rawChats.filter((chat) => {
       if (excludeGroups && chat.isGroup) return false;
       if (blockedSet.has(chat.id)) return false;
@@ -971,9 +1422,24 @@ async function syncChatsNow() {
 
     lastSyncAt = new Date().toISOString();
     stats.chatsSynced += filtered.length;
-    log(`Synced ${filtered.length} WhatsApp chats to /api/wa-bridge/sync (ok=${syncRes.ok}).`);
-    return { ok: syncRes.ok, syncedCount: filtered.length, result: syncRes.data };
+    log(`Discovered & synced ${filtered.length} WhatsApp chats (ok=${syncRes.ok}).`);
+    return { ok: syncRes.ok, syncedCount: filtered.length, result: syncRes.data, filtered };
   });
+
+  if (deep && discovery.ok && discovery.filtered.length > 0 && !deepSyncRunning) {
+    // Launch non-blocking background full-history crawl across every discovered chat
+    runFullHistoryCrawl(discovery.filtered).catch((err) => {
+      log(`Full-history crawl error: ${err?.message || err}`);
+    });
+  }
+
+  return {
+    ok: discovery.ok,
+    syncedCount: discovery.syncedCount,
+    deepSyncStarted: Boolean(deep && discovery.ok && discovery.filtered.length > 0),
+    syncProgress,
+    result: discovery.result,
+  };
 }
 
 function buildFallbackBriefing(ws, automation) {
@@ -1239,6 +1705,7 @@ const server = http.createServer(async (req, res) => {
         qrCapturedAt,
         lastError,
         stats,
+        syncProgress,
       });
     }
 
@@ -1276,8 +1743,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (method === 'POST' && pathname === '/sync-chats') {
-      const result = await syncChatsNow();
+      const body = await readRequestBody(req);
+      const result = await syncChatsNow({ deep: body.deep !== false });
       return sendJson(res, result.ok ? 200 : 503, result);
+    }
+
+    if (method === 'POST' && pathname === '/sync-chat') {
+      const body = await readRequestBody(req);
+      const result = await syncSingleChatNow({
+        id: body.id || body.chatId,
+        name: body.name,
+        phone: body.phone,
+        isGroup: Boolean(body.isGroup),
+        maxScrollPasses: Number(body.maxScrollPasses) || 40,
+      });
+      return sendJson(res, result.ok ? 200 : 500, result);
     }
 
     if (method === 'POST' && pathname === '/run-briefing-now') {
