@@ -672,6 +672,28 @@ export default function QuantumClawApp() {
     return filteredInboxChats[0] ?? null;
   }, [chats, inboxChatId, filteredInboxChats]);
 
+  const todayThreadRef = useRef<HTMLDivElement | null>(null);
+  const inboxThreadRef = useRef<HTMLDivElement | null>(null);
+
+  // Always jump to the newest message at the bottom when opening or switching chats (just like WhatsApp)
+  useEffect(() => {
+    if (activeTab !== 'today') return;
+    const el = todayThreadRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [activeTab, selectedChat?.id, selectedChat?.messages.length]);
+
+  useEffect(() => {
+    if (activeTab !== 'inbox') return;
+    const el = inboxThreadRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [activeTab, selectedInboxChat?.id, selectedInboxChat?.messages.length]);
+
   // Work groupings
   const workGroups = useMemo(() => {
     const needsYouMissions = missions.filter(
@@ -1699,7 +1721,10 @@ export default function QuantumClawApp() {
                   </div>
 
                   {/* Messages */}
-                  <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3 bg-[#FAFAFB]">
+                  <div
+                    ref={todayThreadRef}
+                    className="flex-1 overflow-y-auto px-6 py-5 space-y-3 bg-[#FAFAFB]"
+                  >
                     {selectedChat.messages.length === 0 ? (
                       <div className="h-full flex items-center justify-center text-xs text-[#9CA3AF]">
                         No message history loaded for this conversation.
@@ -2107,7 +2132,10 @@ export default function QuantumClawApp() {
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto px-6 py-5 space-y-3 bg-[#FAFAFB]">
+                  <div
+                    ref={inboxThreadRef}
+                    className="flex-1 overflow-y-auto px-6 py-5 space-y-3 bg-[#FAFAFB]"
+                  >
                     {selectedInboxChat.messages.map((m) => (
                       <div
                         key={m.id}
@@ -2126,7 +2154,7 @@ export default function QuantumClawApp() {
                               m.direction === 'outbound' ? 'text-white/60' : 'text-[#9CA3AF]'
                             }`}
                           >
-                            {formatShortTime(m.timestamp)}
+                            {formatMessageDateTime(m.timestamp)}
                           </div>
                         </div>
                       </div>
