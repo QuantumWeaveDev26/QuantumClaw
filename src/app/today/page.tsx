@@ -1940,8 +1940,22 @@ export default function QuantumClawApp() {
                         return (
                           <div
                             key={m.id}
-                            className={`flex ${outbound ? 'justify-end' : 'justify-start'}`}
+                            className={`flex items-end gap-2 ${outbound ? 'justify-end' : 'justify-start'}`}
                           >
+                            {!outbound && (selectedChat.isGroup || m.senderName) && (
+                              m.senderAvatarUrl ? (
+                                <img
+                                  src={m.senderAvatarUrl}
+                                  alt={m.senderName || 'Sender'}
+                                  referrerPolicy="no-referrer"
+                                  className="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E5E7EB] mb-0.5"
+                                />
+                              ) : (
+                                <div className="w-7 h-7 rounded-full bg-[#E5E7EB] text-[#374151] text-[10px] font-semibold flex items-center justify-center shrink-0 mb-0.5">
+                                  {getInitials(m.senderName || selectedChat.name)}
+                                </div>
+                              )
+                            )}
                             <div
                               className={`max-w-[72%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
                                 outbound
@@ -2382,8 +2396,22 @@ export default function QuantumClawApp() {
                     {selectedInboxChat.messages.map((m) => (
                       <div
                         key={m.id}
-                        className={`flex ${m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}
+                        className={`flex items-end gap-2 ${m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}
                       >
+                        {m.direction !== 'outbound' && (selectedInboxChat.isGroup || m.senderName) && (
+                          m.senderAvatarUrl ? (
+                            <img
+                              src={m.senderAvatarUrl}
+                              alt={m.senderName || 'Sender'}
+                              referrerPolicy="no-referrer"
+                              className="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E5E7EB] mb-0.5"
+                            />
+                          ) : (
+                            <div className="w-7 h-7 rounded-full bg-[#E5E7EB] text-[#374151] text-[10px] font-semibold flex items-center justify-center shrink-0 mb-0.5">
+                              {getInitials(m.senderName || selectedInboxChat.name)}
+                            </div>
+                          )
+                        )}
                         <div
                           className={`max-w-[70%] rounded-2xl px-3.5 py-2.5 text-[13px] ${
                             m.direction === 'outbound'

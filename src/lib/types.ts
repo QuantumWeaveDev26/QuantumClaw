@@ -25,6 +25,7 @@ export interface ClawChat {
     body: string;
     timestamp: string;
     senderName?: string;
+    senderAvatarUrl?: string;
     isVoiceNote?: boolean;
     mediaUrl?: string;
     mediaType?: 'image' | 'video' | 'audio' | 'document' | 'sticker';

@@ -267,13 +267,24 @@ function extractMessageInfo(waMsg) {
         : Number(rawTs || 0);
   const timestamp = tsSec > 1_000_000_000 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString();
 
-  // Resolve real sender name for group messages from participant JID or pushName
+  // Resolve real sender name & cached DP avatar for group messages
   let resolvedSenderName = waMsg.pushName || undefined;
+  let resolvedSenderAvatar = undefined;
   const participantJid = waMsg.key?.participant;
   if (participantJid && !waMsg.key?.fromMe) {
     const contact = contactsByJid.get(participantJid);
     const best = contact?.name || contact?.verifiedName || contact?.notify || waMsg.pushName;
-    resolvedSenderName = best ? String(best).trim() : `+${jidToPhone(participantJid)}`;
+    const pPhone = jidToPhone(participantJid);
+    resolvedSenderName = best ? String(best).trim() : pPhone ? `+${pPhone}` : undefined;
+    if (pPhone) {
+      const localAv = path.join(AVATARS_DIR, `${pPhone}.jpg`);
+      if (fs.existsSync(localAv)) {
+        resolvedSenderAvatar = `/api/wa-bridge/media/avatars/${pPhone}.jpg`;
+      } else {
+        const pChat = chatsByJid.get(`${pPhone}@s.whatsapp.net`);
+        if (pChat?.avatarUrl) resolvedSenderAvatar = pChat.avatarUrl;
+      }
+    }
   }
 
   return {
@@ -282,6 +293,7 @@ function extractMessageInfo(waMsg) {
     body,
     timestamp,
     senderName: resolvedSenderName,
+    senderAvatarUrl: resolvedSenderAvatar,
     isVoiceNote: isVoiceNote || undefined,
     mediaType,
     fileName,
@@ -419,6 +431,7 @@ function ingestWhatsAppMessage(waMsg, { queueMedia = false } = {}) {
     body: info.body,
     timestamp: info.timestamp,
     senderName: info.senderName,
+    senderAvatarUrl: info.senderAvatarUrl,
     isVoiceNote: info.isVoiceNote,
     mediaType: info.mediaType,
     fileName: info.fileName,

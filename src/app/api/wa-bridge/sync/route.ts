@@ -10,6 +10,7 @@ interface IncomingChatMessage {
   body?: string;
   timestamp?: string;
   senderName?: string;
+  senderAvatarUrl?: string;
   isVoiceNote?: boolean;
   mediaUrl?: string;
   mediaType?: 'image' | 'video' | 'audio' | 'document' | 'sticker';
@@ -140,6 +141,7 @@ export async function POST(req: NextRequest) {
           body,
           timestamp: m.timestamp || lastTimestamp,
           ...(m.senderName ? { senderName: m.senderName } : {}),
+          ...(m.senderAvatarUrl ? { senderAvatarUrl: m.senderAvatarUrl } : {}),
           ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
           ...(m.mediaUrl ? { mediaUrl: m.mediaUrl } : {}),
           ...(m.mediaType ? { mediaType: m.mediaType } : {}),
