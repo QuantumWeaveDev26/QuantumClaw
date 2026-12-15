@@ -282,12 +282,28 @@ function renderAppIcon(app: ConnectedApp) {
   return <Plug className="w-4 h-4 text-[#111827]" />;
 }
 
+function senderNameColor(name: string): string {
+  const palette = [
+    'text-emerald-700',
+    'text-sky-700',
+    'text-violet-700',
+    'text-amber-700',
+    'text-rose-700',
+    'text-teal-700',
+    'text-indigo-700',
+  ];
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  return palette[Math.abs(hash) % palette.length];
+}
+
 function renderChatAvatar(chat: ClawChat, sizeClass = 'w-9 h-9') {
   if (chat.avatarUrl) {
     return (
       <img
         src={chat.avatarUrl}
         alt={chat.name}
+        referrerPolicy="no-referrer"
         className={`${sizeClass} rounded-full object-cover shrink-0 border border-[#E5E7EB] bg-[#F4F4F6]`}
         onError={(e) => {
           (e.currentTarget as HTMLImageElement).style.display = 'none';
@@ -1700,9 +1716,12 @@ export default function QuantumClawApp() {
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[13px] font-medium text-[#111827] truncate">
-                                    {chat.name}
-                                  </span>
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {renderChatAvatar(chat, 'w-7 h-7')}
+                                    <span className="text-[13px] font-medium text-[#111827] truncate">
+                                      {chat.name}
+                                    </span>
+                                  </div>
                                   <span className="text-[11px] text-[#9CA3AF] shrink-0 group-hover:hidden">
                                     {formatShortTime(chat.lastTimestamp)}
                                   </span>
@@ -1769,16 +1788,25 @@ export default function QuantumClawApp() {
                 <>
                   {/* Thread Header */}
                   <div className="h-14 px-5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-sm font-semibold text-[#111827] truncate">
-                          {selectedChat.name}
-                        </h2>
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#F4F4F6] text-[#6B7280]">
-                          {permissionLabel(selectedChat.permission)}
-                        </span>
+                    <div className="flex items-center gap-3 min-w-0">
+                      {renderChatAvatar(selectedChat, 'w-8 h-8')}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-sm font-semibold text-[#111827] truncate">
+                            {selectedChat.name}
+                          </h2>
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#F4F4F6] text-[#6B7280]">
+                            {permissionLabel(selectedChat.permission)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#6B7280]">
+                          {selectedChat.isGroup
+                            ? 'WhatsApp Group'
+                            : selectedChat.phone
+                              ? `+${selectedChat.phone}`
+                              : 'WhatsApp Chat'}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-[#6B7280]">+{selectedChat.phone}</p>
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -1870,6 +1898,11 @@ export default function QuantumClawApp() {
                                   <Mic className="w-3 h-3" />
                                   Voice note transcript
                                 </div>
+                              )}
+                              {!outbound && m.senderName && (
+                                <p className={`text-[11px] font-semibold mb-1 ${senderNameColor(m.senderName)}`}>
+                                  {m.senderName}
+                                </p>
                               )}
                               {renderMessageMedia(m, outbound)}
                               <p className="whitespace-pre-wrap">{m.body}</p>
@@ -2298,6 +2331,11 @@ export default function QuantumClawApp() {
                               : 'bg-white border border-[#E5E7EB] text-[#111827]'
                           }`}
                         >
+                          {m.direction !== 'outbound' && m.senderName && (
+                            <p className={`text-[11px] font-semibold mb-1 ${senderNameColor(m.senderName)}`}>
+                              {m.senderName}
+                            </p>
+                          )}
                           {renderMessageMedia(m, m.direction === 'outbound')}
                           <p className="whitespace-pre-wrap">{m.body}</p>
                           <div

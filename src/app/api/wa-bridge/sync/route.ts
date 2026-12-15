@@ -81,10 +81,11 @@ export async function POST(req: NextRequest) {
 
   const incoming = Array.isArray(payload.chats) ? payload.chats : [];
   const workspace = getWorkspace();
-  const excludeGroups = workspace.settings.excludeGroups;
 
   const existingById = new Map<string, ClawChat>();
   for (const chat of workspace.chats) {
+    // Drop stale 14-15 digit WhatsApp @lid duplicate chats automatically
+    if (/^\d{14,}$/.test(chat.id)) continue;
     existingById.set(chat.id, chat);
   }
 
@@ -94,12 +95,8 @@ export async function POST(req: NextRequest) {
 
   for (const raw of incoming) {
     const isGroup = Boolean(raw.isGroup);
-    if (excludeGroups && isGroup) {
-      skippedGroups++;
-      continue;
-    }
-
     const id = normalizeChatId(raw);
+    if (/^\d{14,}$/.test(id)) continue;
     const existing = existingById.get(id);
 
     // Respect per-chat Privacy Firewall: never ingest messages for blocked chats

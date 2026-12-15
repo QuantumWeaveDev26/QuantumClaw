@@ -108,11 +108,18 @@ function jidToPhone(jid) {
 
 function isIgnorableJid(jid) {
   if (!jid) return true;
-  return (
+  if (
     jid === 'status@broadcast' ||
     jid.endsWith('@broadcast') ||
     jid.endsWith('@newsletter')
-  );
+  ) {
+    return true;
+  }
+  // Ignore WhatsApp internal @lid duplicate JIDs unless it's our own self-chat LID
+  if (jid.endsWith('@lid') && !isSelfJid(jid)) {
+    return true;
+  }
+  return false;
 }
 
 function isSelfJid(jid) {
@@ -260,12 +267,21 @@ function extractMessageInfo(waMsg) {
         : Number(rawTs || 0);
   const timestamp = tsSec > 1_000_000_000 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString();
 
+  // Resolve real sender name for group messages from participant JID or pushName
+  let resolvedSenderName = waMsg.pushName || undefined;
+  const participantJid = waMsg.key?.participant;
+  if (participantJid && !waMsg.key?.fromMe) {
+    const contact = contactsByJid.get(participantJid);
+    const best = contact?.name || contact?.verifiedName || contact?.notify || waMsg.pushName;
+    resolvedSenderName = best ? String(best).trim() : `+${jidToPhone(participantJid)}`;
+  }
+
   return {
     id: waMsg.key?.id || `${tsSec}-${Math.random().toString(36).slice(2, 8)}`,
     direction: waMsg.key?.fromMe ? 'outbound' : 'inbound',
     body,
     timestamp,
-    senderName: waMsg.pushName || undefined,
+    senderName: resolvedSenderName,
     isVoiceNote: isVoiceNote || undefined,
     mediaType,
     fileName,
@@ -428,8 +444,9 @@ function scheduleFlushToApp(delayMs = 1500) {
 async function fetchProfilePicturesInBackground(jids) {
   if (!sock || !waLoggedIn) return;
   let updated = 0;
-  for (const jid of jids.slice(0, 80)) {
+  for (const jid of jids.slice(0, 150)) {
     if (!sock || !waLoggedIn) break;
+    if (isIgnorableJid(jid)) continue;
     const rec = chatsByJid.get(jid);
     if (!rec || rec.avatarUrl) continue;
     try {
@@ -472,7 +489,6 @@ async function fetchGroupSubjectsInBackground() {
 
 async function flushAllChatsToApp() {
   const ws = readWorkspaceLocal();
-  const excludeGroups = ws?.settings?.excludeGroups === true;
   const blockedSet = new Set(
     (ws?.chats || []).filter((c) => c.permission === 'blocked').map((c) => c.id)
   );
@@ -480,7 +496,7 @@ async function flushAllChatsToApp() {
   // Sort strictly by pinned first, then newest conversationTimestamp descending (exact WhatsApp inbox order!)
   const sorted = Array.from(chatsByJid.values())
     .filter((rec) => {
-      if (excludeGroups && rec.isGroup) return false;
+      if (isIgnorableJid(rec.jid)) return false;
       if (blockedSet.has(rec.id)) return false;
       return true;
     })
