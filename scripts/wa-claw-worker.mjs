@@ -724,9 +724,38 @@ async function readOpenChatMessages(p) {
       document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')?.textContent ||
       '';
     const rows = Array.from(document.querySelectorAll('#main div[data-id]')).slice(-10);
+    const mainRect = document.querySelector('#main')?.getBoundingClientRect();
     const messages = rows.map((row) => {
       const dataId = row.getAttribute('data-id') || '';
-      const isOutbound = dataId.startsWith('true_');
+      const hasOutClass =
+        row.classList.contains('message-out') ||
+        Boolean(row.querySelector('.message-out')) ||
+        Boolean(row.closest('.message-out'));
+      const hasInClass =
+        row.classList.contains('message-in') ||
+        Boolean(row.querySelector('.message-in')) ||
+        Boolean(row.closest('.message-in'));
+      const hasOutIcon = Boolean(
+        row.querySelector(
+          '[data-icon="msg-dblcheck"], [data-icon="msg-check"], [data-icon="msg-time"], [data-icon="status-dblcheck"], [data-icon="status-check"], [data-icon="tail-out"], [aria-label*="Read" i], [aria-label*="Delivered" i], [aria-label*="Sent" i]'
+        )
+      );
+      let isRightAligned = false;
+      if (!hasOutClass && !hasInClass && mainRect && mainRect.width > 100) {
+        const bubble =
+          row.querySelector('.copyable-text')?.closest('div') ||
+          row.querySelector('span.selectable-text')?.closest('div') ||
+          row.firstElementChild;
+        if (bubble) {
+          const r = bubble.getBoundingClientRect();
+          if (r.width > 10 && r.width < mainRect.width * 0.85) {
+            const leftGap = r.left - mainRect.left;
+            const rightGap = mainRect.right - r.right;
+            isRightAligned = leftGap > rightGap + 24;
+          }
+        }
+      }
+      const isOutbound = dataId.startsWith('true_') || hasOutClass || (!hasInClass && (hasOutIcon || isRightAligned));
       const textEl = row.querySelector('span.selectable-text, [data-testid="msg-text"]');
       const body = (textEl?.textContent || '').trim();
       const hasAudio = Boolean(
@@ -945,12 +974,51 @@ async function extractVisibleMessagesFromMain(p) {
     ).trim();
 
     const rows = Array.from(document.querySelectorAll('#main div[data-id]'));
+    const mainRect = document.querySelector('#main')?.getBoundingClientRect();
     const messages = [];
 
     for (const row of rows) {
       const dataId = row.getAttribute('data-id') || '';
       if (!dataId) continue;
-      const isOutbound = dataId.startsWith('true_');
+
+      const hasOutClass =
+        row.classList.contains('message-out') ||
+        Boolean(row.querySelector('.message-out')) ||
+        Boolean(row.closest('.message-out'));
+      const hasInClass =
+        row.classList.contains('message-in') ||
+        Boolean(row.querySelector('.message-in')) ||
+        Boolean(row.closest('.message-in'));
+      const hasOutIcon = Boolean(
+        row.querySelector(
+          '[data-icon="msg-dblcheck"], [data-icon="msg-check"], [data-icon="msg-time"], [data-icon="status-dblcheck"], [data-icon="status-check"], [data-icon="tail-out"], [aria-label*="Read" i], [aria-label*="Delivered" i], [aria-label*="Sent" i]'
+        )
+      );
+
+      // Geometry fallback: compare left vs right gap of the inner bubble relative to #main
+      let isRightAligned = false;
+      let isCenteredSystemBanner = false;
+      if (mainRect && mainRect.width > 100) {
+        const bubble =
+          row.querySelector('.message-out, .message-in') ||
+          row.querySelector('[data-pre-plain-text]')?.closest('div') ||
+          row.querySelector('span.selectable-text')?.closest('div') ||
+          row.firstElementChild;
+        if (bubble) {
+          const r = bubble.getBoundingClientRect();
+          if (r.width > 10 && r.width < mainRect.width * 0.88) {
+            const leftGap = r.left - mainRect.left;
+            const rightGap = mainRect.right - r.right;
+            if (leftGap > rightGap + 24) isRightAligned = true;
+            else if (!hasOutClass && !hasInClass && Math.abs(leftGap - rightGap) < 28 && leftGap > 40) {
+              isCenteredSystemBanner = true;
+            }
+          }
+        }
+      }
+
+      const isOutbound =
+        dataId.startsWith('true_') || hasOutClass || (!hasInClass && (hasOutIcon || isRightAligned));
 
       // Extract full multi-line text across all selectable-text spans
       const textEls = Array.from(row.querySelectorAll('span.selectable-text, [data-testid="msg-text"]'));
@@ -960,6 +1028,17 @@ async function extractVisibleMessagesFromMain(p) {
         if (t && !uniqueParts.includes(t)) uniqueParts.push(t);
       }
       let body = uniqueParts.join('\n').trim();
+
+      // Skip WhatsApp system banners (encryption / Meta AI / business secure service notices)
+      const lowerBody = body.toLowerCase();
+      if (
+        isCenteredSystemBanner ||
+        lowerBody.startsWith('messages and calls are end-to-end encrypted') ||
+        lowerBody.startsWith('this business is now using a secure service from meta') ||
+        lowerBody.startsWith('ai from meta receives messages to improve ai quality')
+      ) {
+        continue;
+      }
 
       const hasAudio = Boolean(
         row.querySelector('audio, [data-icon="audio-play"], [data-testid="audio-play"], [aria-label*="Voice message" i]')
@@ -997,6 +1076,14 @@ async function extractVisibleMessagesFromMain(p) {
       }
 
       if (!body) continue;
+      const finalLower = body.toLowerCase();
+      if (
+        finalLower.startsWith('messages and calls are end-to-end encrypted') ||
+        finalLower.startsWith('this business is now using a secure service from meta') ||
+        finalLower.startsWith('ai from meta receives messages to improve ai quality')
+      ) {
+        continue;
+      }
 
       const prePlainEl = row.querySelector('[data-pre-plain-text]');
       const prePlain = prePlainEl?.getAttribute('data-pre-plain-text') || '';
