@@ -559,9 +559,38 @@ async function sendDirectMessage(phone, message) {
   });
 }
 
-async function sendReplyInCurrentChat(p, replyText) {
+async function sendReplyInCurrentChat(p, replyText, { requireSelfChat = true } = {}) {
   const text = String(replyText || '').trim();
   if (!text) return false;
+
+  // HARD SAFETY LOCK: Verify the currently open chat in #main is strictly the owner's (You) self-chat
+  if (requireSelfChat) {
+    const headerCheck = await p.evaluate(() => {
+      const title = (
+        document.querySelector('#main header span[title]')?.getAttribute('title') ||
+        document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')?.textContent ||
+        ''
+      ).trim();
+      const subtitle = (document.querySelector('#main header')?.innerText || '').toLowerCase();
+      return { title, subtitle };
+    });
+    const lowerTitle = headerCheck.title.toLowerCase();
+    const looksLikeSelfChat =
+      lowerTitle.endsWith('(you)') ||
+      lowerTitle === 'you' ||
+      headerCheck.subtitle.includes('message yourself');
+    const looksLikeGroup =
+      headerCheck.subtitle.includes('click here for group info') ||
+      headerCheck.subtitle.includes('participants') ||
+      (headerCheck.subtitle.split(',').length >= 3 && !looksLikeSelfChat);
+
+    if (!looksLikeSelfChat || looksLikeGroup) {
+      log(
+        `SAFETY BLOCK: Refused to auto-send reply into non-self chat "${headerCheck.title}". Only "(You)" self-chat is allowed for auto-replies.`
+      );
+      return false;
+    }
+  }
 
   const composeSelector =
     'footer div[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-tab="10"]';
@@ -776,75 +805,35 @@ async function readOpenChatMessages(p) {
 }
 
 async function pollAuthorizedMessagesTick() {
-  if (!waLoggedIn || resetting || launching) return;
+  // HARD SAFETY LOCK 1: Never run auto-reply polling while syncing chats or resetting
+  if (!waLoggedIn || resetting || launching || deepSyncRunning) return;
 
   await withPageLock('poll-messages', async () => {
+    if (deepSyncRunning) return;
     const p = page;
     if (!p || p.isClosed()) return;
 
     const ws = readWorkspaceLocal();
     const settings = ws?.settings || {};
     const ownerPhone = normalizePhone(settings.ownerPhone || '');
-    const ownerName = (settings.ownerName || '').toLowerCase();
     const commandPrefix = (settings.commandPrefix || '/qclaw').trim();
     const sarvamKey = process.env.SARVAM_API_KEY || settings.sarvamApiKey || '';
 
-    const authorizedList = Array.isArray(settings.authorizedPhones) ? settings.authorizedPhones : [];
-    const authorizedNames = new Set(
-      [ownerName, 'you', ...authorizedList.map((a) => String(a.name || '').toLowerCase())].filter(Boolean)
-    );
-    const authorizedPhones = new Set(
-      [ownerPhone, ...authorizedList.map((a) => normalizePhone(a.phone))].filter(Boolean)
-    );
-
-    // 1. Inspect sidebar for unread chats from authorized owner/team or self-chat
-    const candidates = await p.evaluate(() => {
-      const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]'));
-      return items.slice(0, 18).map((el, idx) => {
-        const titleEl = el.querySelector('span[title]');
-        const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
-        const unreadEl = el.querySelector('[aria-label*="unread" i], [data-testid="icon-unread-count"]');
-        const isUnread = Boolean(unreadEl);
-        const previewEl = el.querySelector('span[dir="ltr"], span[dir="auto"]');
-        const preview = (previewEl?.textContent || '').trim();
-        return { idx, title, isUnread, preview };
-      });
-    });
-
-    const targetChat = candidates.find((c) => {
-      const lowerTitle = c.title.toLowerCase();
-      const digitsTitle = normalizePhone(c.title);
-      const isSelf = lowerTitle.includes('(you)') || lowerTitle === 'you' || (ownerPhone && phonesMatch(digitsTitle, ownerPhone));
-      const isAuthName = Array.from(authorizedNames).some((n) => n && lowerTitle.includes(n));
-      const isAuthPhone = Array.from(authorizedPhones).some((ph) => ph && phonesMatch(digitsTitle, ph));
-      const hasCommandPrefix = commandPrefix && c.preview.toLowerCase().startsWith(commandPrefix.toLowerCase());
-      return c.isUnread && (isSelf || isAuthName || isAuthPhone || hasCommandPrefix);
-    });
-
-    if (targetChat) {
-      const rowLocator = p
-        .locator('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
-        .nth(targetChat.idx);
-      await rowLocator.click({ timeout: 5000 }).catch(() => {});
-      await p.waitForTimeout(500);
-    }
-
-    // 2. Check currently open chat (covers self-chat left open on screen as well)
+    // HARD SAFETY LOCK 2: ONLY inspect the currently open chat if it is STRICTLY your own "(You)" self-chat.
+    // Never auto-open or auto-reply to ANY group chat or third-party contact!
     const openChat = await readOpenChatMessages(p);
     if (!openChat.headerTitle || openChat.messages.length === 0) return;
 
-    const lowerHeader = openChat.headerTitle.toLowerCase();
+    const lowerHeader = openChat.headerTitle.toLowerCase().trim();
     const headerDigits = normalizePhone(openChat.headerTitle);
     const isSelfChat =
-      lowerHeader.includes('(you)') ||
+      lowerHeader.endsWith('(you)') ||
       lowerHeader === 'you' ||
-      (ownerPhone && phonesMatch(headerDigits, ownerPhone)) ||
-      (ownerName && lowerHeader === ownerName);
+      (ownerPhone && headerDigits && phonesMatch(headerDigits, ownerPhone));
 
-    const isAuthorizedChat =
-      isSelfChat ||
-      Array.from(authorizedNames).some((n) => n && lowerHeader.includes(n)) ||
-      Array.from(authorizedPhones).some((ph) => ph && phonesMatch(headerDigits, ph));
+    if (!isSelfChat) {
+      return;
+    }
 
     // Seed existing messages on first tick so we never re-reply to historical messages
     if (!initialMessageSeedDone) {
@@ -861,10 +850,14 @@ async function pollAuthorizedMessagesTick() {
     const msgKey = `${openChat.headerTitle}::${latest.id}`;
     if (processedMsgKeys.has(msgKey)) return;
 
-    // In non-self chats, only respond to inbound messages; in self-chat, owner's own message is outbound
-    if (!isSelfChat && latest.direction === 'outbound') {
-      rememberMsgKey(msgKey);
-      return;
+    // HARD SAFETY LOCK 3: Never reply to historical messages older than 2 minutes
+    const parsedTs = parsePrePlainTimestamp(latest.prePlain);
+    if (parsedTs) {
+      const ageMs = Date.now() - Date.parse(parsedTs);
+      if (ageMs > 2 * 60 * 1000) {
+        rememberMsgKey(msgKey);
+        return;
+      }
     }
 
     // Avoid replying to our own QuantumClaw bot replies in self-chat
@@ -876,8 +869,8 @@ async function pollAuthorizedMessagesTick() {
     let messageText = latest.body;
     let isVoiceNote = false;
 
-    // Handle Voice Notes (English / Hindi / Kannada via Sarvam saaras:v3)
-    if (!messageText && latest.hasAudio && isAuthorizedChat && sarvamKey) {
+    // Handle Voice Notes in self-chat (English / Hindi / Kannada via Sarvam saaras:v3)
+    if (!messageText && latest.hasAudio && sarvamKey) {
       const audio = await extractLatestVoiceAudioFromOpenChat(p);
       if (audio?.base64) {
         const transcript = await transcribeVoiceNoteWithSarvam(audio.base64, audio.mimeType, sarvamKey);
@@ -893,17 +886,13 @@ async function pollAuthorizedMessagesTick() {
     const startsWithPrefix =
       commandPrefix && messageText.toLowerCase().startsWith(commandPrefix.toLowerCase());
 
-    if (!isAuthorizedChat && !startsWithPrefix) {
-      return;
-    }
-
     rememberMsgKey(msgKey);
 
     // Quick Approval via 👍 / send / approve in Self-Chat
-    if (isSelfChat && isApprovalConfirmation(messageText)) {
+    if (isApprovalConfirmation(messageText)) {
       const approvalMsg = await handlePendingApprovalReply(ws);
       if (approvalMsg) {
-        await sendReplyInCurrentChat(p, `⚡ QuantumClaw: ${approvalMsg}`);
+        await sendReplyInCurrentChat(p, `⚡ QuantumClaw: ${approvalMsg}`, { requireSelfChat: true });
         return;
       }
     }
@@ -913,7 +902,7 @@ async function pollAuthorizedMessagesTick() {
       : messageText.trim();
     if (!cleanPrompt) return;
 
-    log(`Routing WhatsApp message from "${openChat.headerTitle}" to /api/agent...`);
+    log(`Routing self-chat WhatsApp message from "${openChat.headerTitle}" to /api/agent...`);
     const agentRes = await fetchJson(`${APP_BASE_URL}/api/agent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -921,7 +910,7 @@ async function pollAuthorizedMessagesTick() {
         message: cleanPrompt,
         senderName: openChat.headerTitle,
         senderPhone: headerDigits || ownerPhone,
-        source: isSelfChat ? 'self_chat' : 'whatsapp',
+        source: 'self_chat',
         isVoiceNote,
       }),
     });
@@ -933,8 +922,8 @@ async function pollAuthorizedMessagesTick() {
       (agentRes.ok ? '' : `Agent temporarily unavailable (${agentRes.status}).`);
 
     if (reply) {
-      const formatted = isSelfChat ? `⚡ QuantumClaw: ${reply}` : reply;
-      await sendReplyInCurrentChat(p, formatted);
+      const formatted = `⚡ QuantumClaw: ${reply}`;
+      await sendReplyInCurrentChat(p, formatted, { requireSelfChat: true });
       stats.messagesHandled++;
     }
   }).catch(() => {});
