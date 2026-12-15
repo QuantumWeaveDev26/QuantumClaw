@@ -324,16 +324,20 @@ async function inspectWhatsAppState(p) {
     );
 
     const isSyncing =
-      lower.includes('loading your chats') ||
-      lower.includes('organizing messages') ||
-      lower.includes('downloading recent messages') ||
-      lower.includes('logging in') ||
-      lower.includes('connecting') && !hasPaneSide && !hasQrCanvas;
+      !hasPaneSide &&
+      !hasChatSearch &&
+      !hasQrCanvas &&
+      (lower.includes('loading your chats') ||
+        lower.includes('organizing messages') ||
+        lower.includes('downloading recent messages') ||
+        lower.includes('logging in') ||
+        lower.includes('connecting'));
 
     const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
     let useHereFound = false;
     let reloadFound = false;
     let qrReloadFound = false;
+    let dismissModalText = '';
 
     for (const btn of buttons) {
       const txt = (btn.innerText || btn.getAttribute('aria-label') || '').trim().toLowerCase();
@@ -341,6 +345,16 @@ async function inspectWhatsAppState(p) {
       if (txt === 'use here') useHereFound = true;
       if (txt === 'reload' || txt === 'retry' || txt === 'retry now') reloadFound = true;
       if (txt.includes('reload qr') || txt.includes('click to reload')) qrReloadFound = true;
+      if (
+        (hasPaneSide || hasChatSearch) &&
+        !dismissModalText &&
+        (txt === 'continue' || txt === 'got it' || txt === 'ok' || txt === 'not now')
+      ) {
+        // Confirm it sits inside a modal/dialog overlay so we never click normal chat UI
+        if (btn.closest('[role="dialog"], [data-animate-modal-popup="true"]')) {
+          dismissModalText = (btn.innerText || '').trim() || 'Continue';
+        }
+      }
     }
 
     return {
@@ -351,6 +365,7 @@ async function inspectWhatsAppState(p) {
       useHereFound,
       reloadFound,
       qrReloadFound,
+      dismissModalText,
       url: location.href,
     };
   });
@@ -376,6 +391,29 @@ async function runWatchdogTick() {
       return;
     }
 
+    if (info.dismissModalText) {
+      log(`Watchdog: dismissing WhatsApp Web popup ("${info.dismissModalText}").`);
+      await p
+        .locator(
+          `[role="dialog"] button:has-text("${info.dismissModalText}"), [data-animate-modal-popup="true"] button:has-text("${info.dismissModalText}"), [role="dialog"] [role="button"]:has-text("${info.dismissModalText}")`
+        )
+        .first()
+        .click({ timeout: 5000 })
+        .catch(() => {});
+    }
+
+    // If the chat list or search bar is already rendered, WhatsApp Web is logged in!
+    if (info.hasPaneSide || info.hasChatSearch) {
+      syncStartedAt = null;
+      if (!waLoggedIn) {
+        log('Watchdog: WhatsApp Web is logged in and ready.');
+      }
+      waLoggedIn = true;
+      waState = 'logged_in';
+      lastError = null;
+      return;
+    }
+
     // NEVER interrupt WhatsApp's "Loading your chats" / "Organizing messages" sync for up to 10 minutes
     if (info.isSyncing) {
       if (!syncStartedAt) {
@@ -395,16 +433,6 @@ async function runWatchdogTick() {
     }
 
     syncStartedAt = null;
-
-    if (info.hasPaneSide || info.hasChatSearch) {
-      if (!waLoggedIn) {
-        log('Watchdog: WhatsApp Web is logged in and ready.');
-      }
-      waLoggedIn = true;
-      waState = 'logged_in';
-      lastError = null;
-      return;
-    }
 
     if (info.qrReloadFound) {
       log('Watchdog: QR expired — clicking reload QR.');
