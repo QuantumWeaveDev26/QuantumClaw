@@ -422,7 +422,7 @@ export default function QuantumClawApp() {
       if (data?.ok && data.workspace) {
         const ws = data.workspace as ClawWorkspace;
         setWorkspace(ws);
-        setSettingsDraft(ws.settings);
+        setSettingsDraft((prev) => prev ?? ws.settings);
 
         if (!initializedOnboardingRef.current) {
           initializedOnboardingRef.current = true;
@@ -466,9 +466,17 @@ export default function QuantumClawApp() {
     fetchBridge();
     const interval = setInterval(() => {
       fetchBridge();
+      fetchWorkspace();
     }, 6000);
     return () => clearInterval(interval);
   }, [fetchWorkspace, fetchBridge]);
+
+  // Immediately load synced chats the moment WhatsApp finishes connecting
+  useEffect(() => {
+    if (bridge.waLoggedIn) {
+      fetchWorkspace();
+    }
+  }, [bridge.waLoggedIn, fetchWorkspace]);
 
   // Auto-refresh QR while on onboarding QR step and not logged in
   useEffect(() => {
