@@ -1219,73 +1219,82 @@ async function openChatByNameOrPhone(p, name, phone) {
   const query = targetName || targetPhone;
   if (!query) return false;
 
-  // 1. Try clicking directly if already visible in #pane-side
-  const clickedDirect = await p.evaluate((tName) => {
-    const items = Array.from(
-      document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+  // Helper: click a matching chat row in #pane-side using real Playwright mouse coordinates
+  const clickMatchingRowWithMouse = async () => {
+    const coords = await p.evaluate(
+      ({ tName, tPhone }) => {
+        const items = Array.from(
+          document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+        );
+        const matchRow = (el) => {
+          const titleEl = el.querySelector('span[title]');
+          const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
+          const digits = title.replace(/[^\d]/g, '');
+          return (
+            title === tName ||
+            title.toLowerCase() === tName.toLowerCase() ||
+            (tPhone && digits && digits.endsWith(tPhone.slice(-10)))
+          );
+        };
+        const found = items.find(matchRow);
+        if (!found) return null;
+        found.scrollIntoView({ block: 'center' });
+        const target = found.querySelector('span[title]') || found;
+        const rect = target.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) return null;
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      },
+      { tName: targetName, tPhone: targetPhone }
     );
-    for (const el of items) {
-      const titleEl = el.querySelector('span[title]');
-      const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
-      if (title === tName) {
-        el.scrollIntoView({ block: 'center' });
-        el.click();
-        return true;
-      }
-    }
-    return false;
-  }, targetName);
+    if (!coords) return false;
+    await p.mouse.click(coords.x, coords.y);
+    await p.waitForTimeout(700);
+    const mainVisible = await p.locator('#main').isVisible().catch(() => false);
+    return mainVisible;
+  };
 
-  if (clickedDirect) {
-    await p.waitForTimeout(550);
+  // 1. Try clicking directly if already visible in #pane-side
+  if (await clickMatchingRowWithMouse()) {
     return true;
   }
 
-  // 2. Use WhatsApp Web sidebar search box
+  // 2. Use WhatsApp Web sidebar search box ("Search or start a new chat")
   const searchBox = p
     .locator(
-      '#side div[contenteditable="true"][data-tab="3"], #side div[role="textbox"][contenteditable="true"], [data-testid="chat-list-search"]'
+      '#side div[contenteditable="true"][role="textbox"], #side div[contenteditable="true"][data-tab="3"], [aria-label*="Search input" i], [title*="Search input" i]'
     )
     .first();
 
   if (!(await searchBox.isVisible().catch(() => false))) return false;
 
   await searchBox.click({ timeout: 4000 }).catch(() => {});
+  await p.waitForTimeout(150);
   await p.keyboard.press('Control+A').catch(() => {});
   await p.keyboard.press('Backspace').catch(() => {});
   await p.keyboard.insertText(query);
-  await p.waitForTimeout(900);
+  await p.waitForTimeout(1100);
 
-  const clickedSearch = await p.evaluate(
-    ({ tName, tPhone }) => {
-      const items = Array.from(
-        document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]')
+  let opened = await clickMatchingRowWithMouse();
+
+  // Fallback: press Enter or click the first search result row with real mouse
+  if (!opened) {
+    const firstCoords = await p.evaluate(() => {
+      const first = document.querySelector(
+        '#pane-side [role="listitem"] span[title], #pane-side [data-testid="cell-frame-container"] span[title]'
       );
-      for (const el of items) {
-        const titleEl = el.querySelector('span[title]');
-        const title = (titleEl?.getAttribute('title') || titleEl?.textContent || '').trim();
-        const digits = title.replace(/[^\d]/g, '');
-        if (
-          title === tName ||
-          title.toLowerCase() === tName.toLowerCase() ||
-          (tPhone && digits && digits.endsWith(tPhone.slice(-10)))
-        ) {
-          el.click();
-          return true;
-        }
-      }
-      if (items[0]) {
-        items[0].click();
-        return true;
-      }
-      return false;
-    },
-    { tName: targetName, tPhone: targetPhone }
-  );
+      if (!first) return null;
+      const rect = first.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return null;
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    });
+    if (firstCoords) {
+      await p.mouse.click(firstCoords.x, firstCoords.y);
+      await p.waitForTimeout(750);
+      opened = await p.locator('#main').isVisible().catch(() => false);
+    }
+  }
 
-  await p.waitForTimeout(600);
-
-  // Clear search box so sidebar returns to normal
+  // Clear search box so sidebar returns cleanly to full chat list
   const clearBtn = p
     .locator('#side button[aria-label*="Cancel search" i], #side span[data-icon="x-alt"], #side button[aria-label*="Back" i]')
     .first();
@@ -1296,7 +1305,7 @@ async function openChatByNameOrPhone(p, name, phone) {
     await p.keyboard.press('Escape').catch(() => {});
   }
 
-  return clickedSearch;
+  return opened;
 }
 
 async function syncSingleChatNow({ id, name, phone, isGroup = false, maxScrollPasses = 40 }) {
