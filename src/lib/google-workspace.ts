@@ -9,6 +9,7 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/contacts',
 ];
 
 export function getGoogleOAuthConfig(state: ClawWorkspace, requestOrigin?: string) {
@@ -411,4 +412,128 @@ export async function listCalendarEvents(
       htmlLink: e.htmlLink,
     })),
   };
+}
+
+export async function createCalendarEvent(
+  state: ClawWorkspace,
+  params: {
+    summary: string;
+    startIso: string;
+    endIso?: string;
+    description?: string;
+    attendeeEmails?: string[];
+    withGoogleMeet?: boolean;
+  }
+): Promise<{ ok: boolean; eventId?: string; htmlLink?: string; meetLink?: string; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const startMs = Date.parse(params.startIso);
+  if (Number.isNaN(startMs)) return { ok: false, error: 'Invalid start date/time.' };
+  const endIso = params.endIso && !Number.isNaN(Date.parse(params.endIso))
+    ? params.endIso
+    : new Date(startMs + 30 * 60_000).toISOString();
+
+  const body: Record<string, unknown> = {
+    summary: params.summary,
+    description: params.description || 'Scheduled via Qone WhatsApp Executive Assistant',
+    start: { dateTime: params.startIso, timeZone: state.settings.timezone || 'Asia/Kolkata' },
+    end: { dateTime: endIso, timeZone: state.settings.timezone || 'Asia/Kolkata' },
+  };
+  if (Array.isArray(params.attendeeEmails) && params.attendeeEmails.length > 0) {
+    body.attendees = params.attendeeEmails
+      .filter((e) => e && e.includes('@'))
+      .map((email) => ({ email: email.trim() }));
+  }
+  if (params.withGoogleMeet !== false) {
+    body.conferenceData = {
+      createRequest: {
+        requestId: `qone-${Date.now()}`,
+        conferenceSolutionKey: { type: 'hangoutsMeet' },
+      },
+    };
+  }
+
+  const res = await fetch(
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    id?: string;
+    htmlLink?: string;
+    hangoutLink?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    return { ok: false, error: data.error?.message || `Calendar create HTTP ${res.status}` };
+  }
+  return {
+    ok: true,
+    eventId: data.id,
+    htmlLink: data.htmlLink,
+    meetLink: data.hangoutLink,
+  };
+}
+
+export async function deleteCalendarEvent(
+  state: ClawWorkspace,
+  eventId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+    }
+  );
+  if (!res.ok && res.status !== 204) {
+    const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    return { ok: false, error: data.error?.message || `Calendar delete HTTP ${res.status}` };
+  }
+  return { ok: true };
+}
+
+export async function createGoogleContact(
+  state: ClawWorkspace,
+  params: { name: string; phone?: string; email?: string; note?: string }
+): Promise<{ ok: boolean; resourceName?: string; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const body: Record<string, unknown> = {
+    names: [{ givenName: params.name.trim() }],
+  };
+  if (params.phone) body.phoneNumbers = [{ value: params.phone.trim() }];
+  if (params.email) body.emailAddresses = [{ value: params.email.trim() }];
+  if (params.note) body.biographies = [{ value: params.note.trim() }];
+
+  const res = await fetch('https://people.googleapis.com/v1/people:createContact', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${auth.accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    resourceName?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: data.error?.message || `Google Contacts HTTP ${res.status} (re-connect Google once to grant Contacts permission)`,
+    };
+  }
+  return { ok: true, resourceName: data.resourceName };
 }

@@ -191,3 +191,83 @@ export async function downloadMetaCloudMedia(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/**
+ * Upload a generated image, audio voice note, or document buffer to Meta WhatsApp Cloud API
+ * and send it directly into the user's Qone WhatsApp chat.
+ */
+export async function uploadAndSendMetaCloudMedia(params: {
+  toPhone: string;
+  buffer: Buffer;
+  mimeType: string;
+  fileName: string;
+  mediaType: 'image' | 'audio' | 'document';
+  caption?: string;
+}): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+  const cfg = getMetaCloudConfig();
+  if (!cfg.phoneNumberId || !cfg.accessToken) {
+    return { ok: false, error: 'Meta WhatsApp Cloud API is not configured.' };
+  }
+  const cleanPhone = String(params.toPhone || '').replace(/[^\d]/g, '');
+  if (!cleanPhone) return { ok: false, error: 'Valid recipient phone is required.' };
+
+  try {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', params.mimeType);
+    const bytes = new Uint8Array(params.buffer);
+    form.append('file', new Blob([bytes], { type: params.mimeType }), params.fileName);
+
+    const uploadRes = await fetch(
+      `https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/media`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cfg.accessToken}` },
+        body: form,
+      }
+    );
+    const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
+      id?: string;
+      error?: { message?: string };
+    };
+    if (!uploadRes.ok || !uploadJson.id) {
+      return { ok: false, error: uploadJson.error?.message || `Media upload HTTP ${uploadRes.status}` };
+    }
+
+    const mediaPayload: Record<string, unknown> = { id: uploadJson.id };
+    if (params.caption && params.mediaType !== 'audio') {
+      mediaPayload.caption = params.caption.slice(0, 1000);
+    }
+    if (params.mediaType === 'document') {
+      mediaPayload.filename = params.fileName;
+    }
+
+    const sendRes = await fetch(
+      `https://graph.facebook.com/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: cleanPhone,
+          type: params.mediaType,
+          [params.mediaType]: mediaPayload,
+        }),
+      }
+    );
+    const sendJson = (await sendRes.json().catch(() => ({}))) as {
+      messages?: { id?: string }[];
+      error?: { message?: string };
+    };
+    if (!sendRes.ok) {
+      return { ok: false, error: sendJson.error?.message || `Media send HTTP ${sendRes.status}` };
+    }
+    return { ok: true, messageId: sendJson.messages?.[0]?.id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

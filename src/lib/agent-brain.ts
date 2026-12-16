@@ -9,12 +9,16 @@ import {
 import { buildOwnerWritingVoice } from './writing-voice';
 import {
   buildGoogleConnectUrl,
+  createCalendarEvent,
+  createGoogleContact,
+  deleteCalendarEvent,
   listCalendarEvents,
   listGmailMessages,
   readGoogleSheetRows,
   searchGoogleDriveFiles,
   sendGmailMessage,
 } from './google-workspace';
+import { uploadAndSendMetaCloudMedia } from './meta-cloud-wa';
 
 const WORKER_SEND_URL = process.env.WA_WORKER_URL
   ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
@@ -799,6 +803,113 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'create_calendar_event',
+      description:
+        'Book/schedule a new Google Calendar meeting (automatically generates a Google Meet link by default).',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: 'Meeting title/subject.' },
+          startIso: {
+            type: 'string',
+            description: 'Start date/time in ISO 8601 with +05:30 IST offset (e.g. 2026-12-17T16:00:00+05:30).',
+          },
+          endIso: { type: 'string', description: 'Optional end date/time ISO 8601 (defaults to +30 mins).' },
+          attendeeEmails: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional attendee email addresses.',
+          },
+          description: { type: 'string', description: 'Optional agenda or notes.' },
+        },
+        required: ['summary', 'startIso'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancel_calendar_event',
+      description: 'Cancel/delete a Google Calendar event by its eventId (call list_calendar_events first to get the ID).',
+      parameters: {
+        type: 'object',
+        properties: {
+          eventId: { type: 'string', description: 'The Google Calendar event ID to cancel.' },
+        },
+        required: ['eventId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_google_contact',
+      description: 'Save a contact (name, phone, email) to the user’s Google Contacts and Qone contact directory.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Full contact name.' },
+          phone: { type: 'string', description: 'Phone number with country code (e.g. +919110847894).' },
+          email: { type: 'string', description: 'Optional email address.' },
+          note: { type: 'string', description: 'Optional note/role.' },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description:
+        'Search the live web for real-time facts, news, pricing, competitors, or research questions using OpenAI web search.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Clear search query.' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_and_send_image',
+      description:
+        'Generate an AI image, poster, or graphic from a prompt and deliver it directly into the owner’s WhatsApp chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Detailed visual prompt for the image to generate.' },
+          caption: { type: 'string', description: 'Short WhatsApp caption for the generated image.' },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_and_send_voice_note',
+      description:
+        'Generate a natural spoken AI voice note (audio) from text and deliver it directly into the owner’s WhatsApp chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'The exact script to speak in the voice note.' },
+          voice: {
+            type: 'string',
+            description: 'Optional voice: alloy, echo, fable, onyx, nova, shimmer (default nova).',
+          },
+        },
+        required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'draft_whatsapp_for_approval',
       description:
         'Draft a WhatsApp message to a contact or phone number. ALWAYS creates an approval draft first — NEVER sends automatically. CRITICAL: Rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient (e.g. "Hi Akash, could you please schedule a meeting at 2:30 PM today?"). NEVER copy third-person instructions like "that he has to..." verbatim.',
@@ -961,6 +1072,204 @@ async function executeAgentTool(
         ),
         mutated: false,
       };
+    }
+
+    case 'create_calendar_event': {
+      const res = await createCalendarEvent(state, {
+        summary: String(args.summary || 'Meeting').trim(),
+        startIso: String(args.startIso || '').trim(),
+        endIso: args.endIso ? String(args.endIso).trim() : undefined,
+        description: args.description ? String(args.description).trim() : undefined,
+        attendeeEmails: Array.isArray(args.attendeeEmails)
+          ? args.attendeeEmails.map((e) => String(e))
+          : undefined,
+        withGoogleMeet: true,
+      });
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'cancel_calendar_event': {
+      const res = await deleteCalendarEvent(state, String(args.eventId || '').trim());
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'save_google_contact': {
+      const name = String(args.name || '').trim();
+      const phone = args.phone ? normalizeWhatsAppPhone(String(args.phone)) : '';
+      if (name && phone.length >= 10) {
+        if (!Array.isArray(state.contacts)) state.contacts = [];
+        const existingIdx = state.contacts.findIndex((c) => c.phone === phone);
+        if (existingIdx >= 0) state.contacts[existingIdx].name = name;
+        else state.contacts.push({ name, phone });
+        const chatMatch = state.chats.find((c) => normalizeDigits(c.phone) === phone);
+        if (chatMatch) chatMatch.name = name;
+      }
+      const res = await createGoogleContact(state, {
+        name,
+        phone: phone ? `+${phone}` : undefined,
+        email: args.email ? String(args.email).trim() : undefined,
+        note: args.note ? String(args.note).trim() : undefined,
+      });
+      return {
+        output: JSON.stringify({
+          ok: true,
+          savedLocallyInQone: Boolean(name && phone),
+          googleContactsSynced: res.ok,
+          googleError: res.ok ? undefined : res.error,
+          connectUrl: res.ok ? undefined : buildGoogleConnectUrl(state),
+        }),
+        mutated: true,
+      };
+    }
+
+    case 'web_search': {
+      const query = String(args.query || '').trim();
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      if (!apiKey) {
+        return { output: JSON.stringify({ ok: false, error: 'OpenAI API key not configured.' }), mutated: false };
+      }
+      try {
+        const res = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            tools: [{ type: 'web_search_preview' }],
+            input: query,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          output_text?: string;
+          output?: Array<{ content?: Array<{ text?: string }> }>;
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          return {
+            output: JSON.stringify({ ok: false, error: data.error?.message || `Web search HTTP ${res.status}` }),
+            mutated: false,
+          };
+        }
+        const text =
+          data.output_text ||
+          (data.output || [])
+            .flatMap((o) => o.content || [])
+            .map((c) => c.text || '')
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+        return { output: JSON.stringify({ ok: true, answer: text || 'No results found.' }), mutated: false };
+      } catch (err) {
+        return {
+          output: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+          mutated: false,
+        };
+      }
+    }
+
+    case 'generate_and_send_image': {
+      const prompt = String(args.prompt || '').trim();
+      const caption = String(args.caption || prompt.slice(0, 140)).trim();
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      const ownerPhone = normalizeDigits(state.settings.ownerPhone || '');
+      if (!apiKey || !ownerPhone) {
+        return { output: JSON.stringify({ ok: false, error: 'OpenAI key or owner phone missing.' }), mutated: false };
+      }
+      try {
+        const imgRes = await fetch('https://api.openai.com/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'dall-e-3',
+            prompt,
+            n: 1,
+            size: '1024x1024',
+            response_format: 'b64_json',
+          }),
+        });
+        const imgJson = (await imgRes.json().catch(() => ({}))) as {
+          data?: Array<{ b64_json?: string }>;
+          error?: { message?: string };
+        };
+        const b64 = imgJson.data?.[0]?.b64_json;
+        if (!imgRes.ok || !b64) {
+          return {
+            output: JSON.stringify({ ok: false, error: imgJson.error?.message || `Image gen HTTP ${imgRes.status}` }),
+            mutated: false,
+          };
+        }
+        const sent = await uploadAndSendMetaCloudMedia({
+          toPhone: ownerPhone,
+          buffer: Buffer.from(b64, 'base64'),
+          mimeType: 'image/png',
+          fileName: `qone-image-${Date.now()}.png`,
+          mediaType: 'image',
+          caption,
+        });
+        return { output: JSON.stringify(sent), mutated: false };
+      } catch (err) {
+        return {
+          output: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+          mutated: false,
+        };
+      }
+    }
+
+    case 'generate_and_send_voice_note': {
+      const text = String(args.text || '').trim();
+      const voice = String(args.voice || 'nova').trim();
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      const ownerPhone = normalizeDigits(state.settings.ownerPhone || '');
+      if (!apiKey || !ownerPhone || !text) {
+        return { output: JSON.stringify({ ok: false, error: 'OpenAI key, text, or owner phone missing.' }), mutated: false };
+      }
+      try {
+        const ttsRes = await fetch('https://api.openai.com/v1/audio/speech', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'tts-1',
+            voice,
+            input: text.slice(0, 1500),
+            response_format: 'mp3',
+          }),
+        });
+        if (!ttsRes.ok) {
+          return { output: JSON.stringify({ ok: false, error: `TTS HTTP ${ttsRes.status}` }), mutated: false };
+        }
+        const buf = Buffer.from(await ttsRes.arrayBuffer());
+        const sent = await uploadAndSendMetaCloudMedia({
+          toPhone: ownerPhone,
+          buffer: buf,
+          mimeType: 'audio/mpeg',
+          fileName: `qone-voice-${Date.now()}.mp3`,
+          mediaType: 'audio',
+        });
+        return { output: JSON.stringify(sent), mutated: false };
+      } catch (err) {
+        return {
+          output: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+          mutated: false,
+        };
+      }
     }
 
     case 'draft_whatsapp_for_approval': {
@@ -1769,6 +2078,77 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
+  // 2d. Toggle Executive Digests right inside WhatsApp ("turn on afternoon check-in", "pause evening wrap-up")
+  const digestToggleMatch = cleanPrompt.match(
+    /^(turn\s+on|turn\s+off|enable|disable|pause|resume)\s+(?:the\s+)?(.+?(?:digest|briefing|check[\s-]?in|wrap[\s-]?up|review|radar).*)$/i
+  );
+  if (digestToggleMatch) {
+    const enable = /^(turn\s+on|enable|resume)$/i.test(digestToggleMatch[1].trim());
+    const target = digestToggleMatch[2].trim().toLowerCase();
+    const matchedAuto = (state.automations || []).find(
+      (a) =>
+        a.name.toLowerCase().includes(target) ||
+        target.split(/\s+/).some((w) => w.length >= 4 && a.name.toLowerCase().includes(w))
+    );
+    if (matchedAuto) {
+      matchedAuto.active = enable;
+      return {
+        reply: `✅ *${matchedAuto.name}* (${matchedAuto.scheduleTimeIst} IST) is now *${enable ? 'ON' : 'PAUSED'}*.`,
+        provider: 'local',
+        mutated: true,
+      };
+    }
+  }
+
+  // 2e. Per-Chat Autonomous Mode ("send to Akarsh without drafts" / "require approval for Akarsh")
+  const autoModeMatch = cleanPrompt.match(
+    /^(?:send\s+to\s+(.+?)\s+without\s+drafts?|enable\s+autonomous\s+(?:mode\s+)?for\s+(.+)|require\s+approval\s+for\s+(.+)|disable\s+autonomous\s+(?:mode\s+)?for\s+(.+))$/i
+  );
+  if (autoModeMatch) {
+    const enableAuto = Boolean(autoModeMatch[1] || autoModeMatch[2]);
+    const targetName = (autoModeMatch[1] || autoModeMatch[2] || autoModeMatch[3] || autoModeMatch[4] || '').trim();
+    const chat = findMatchingChat(state, targetName);
+    if (!chat) {
+      return { reply: `Could not find a synced chat matching *${targetName}*.`, provider: 'local', mutated: false };
+    }
+    chat.sendsWithoutAsking = enableAuto;
+    return {
+      reply: enableAuto
+        ? `⚡ *Autonomous Mode ON* for *${chat.name}*: future messages you ask me to send to them will deliver immediately without asking for draft approval.`
+        : `🔒 *Approval-First ON* for *${chat.name}*: I will always show a draft for your 👍 before sending.`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  // 2f. Snooze Chat/Matter ("snooze NH until tomorrow morning / later today / next week")
+  const snoozeMatch = cleanPrompt.match(
+    /^snooze\s+(.+?)(?:\s+(?:until|for)\s+(later\s+today|tomorrow(?:\s+morning)?|next\s+week|\d+\s*(?:h|hr|hrs|hours?)))?$/i
+  );
+  if (snoozeMatch) {
+    const targetName = snoozeMatch[1].trim();
+    const when = (snoozeMatch[2] || 'tomorrow morning').toLowerCase();
+    const chat = findMatchingChat(state, targetName);
+    if (!chat) {
+      return { reply: `Could not find a synced chat matching *${targetName}*.`, provider: 'local', mutated: false };
+    }
+    const baseMs = Date.now();
+    const addMs = when.includes('next week')
+      ? 7 * 86400_000
+      : when.includes('tomorrow')
+        ? 18 * 3600_000
+        : when.includes('later')
+          ? 4 * 3600_000
+          : (parseInt(when, 10) || 4) * 3600_000;
+    chat.snoozedUntil = new Date(baseMs + addMs).toISOString();
+    chat.triage = 'later';
+    return {
+      reply: `😴 Snoozed *${chat.name}* until *${formatIstTimestamp(chat.snoozedUntil)} IST* (moved to Later).`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
   // 2c. Block / Unblock / Read-Only privacy commands right inside WhatsApp
   const privMatch = cleanPrompt.match(/^(block|unblock|read[\s-]?only)\s+(?:chat\s+)?(.+)$/i);
   if (privMatch) {
@@ -2045,13 +2425,13 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     .join('\n\n');
 
   // 8a. Primary Multi-Agent Orchestration via Self-Hosted n8n (https://n8n.srv1871828.hstgr.cloud/webhook/qone-router)
-  // Skip n8n only for direct Google Workspace OAuth tool queries (Gmail, Sheets, Calendar, Drive) so Qone's native OAuth tools handle them.
-  const isGoogleWorkspaceQuery =
-    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|google\s+calendar|calendar|google\s+drive|drive|connect\s+google)\b/i.test(
+  // Route Google Workspace, live Web Search, Image Gen, and Voice Note Gen to Qone's direct OpenAI tool-calling engine!
+  const isDirectToolQuery =
+    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|drive|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note)\b/i.test(
       cleanPrompt
     );
 
-  if (!isGoogleWorkspaceQuery) {
+  if (!isDirectToolQuery) {
     const n8nRes = await callN8nMultiAgentRouter({
       prompt: cleanPrompt,
       state,
@@ -2212,6 +2592,23 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
             status: 'pending',
             createdAt: now,
           };
+
+          // Respect per-chat Autonomous Mode ("send to <Name> without drafts") if explicitly enabled by owner
+          if (matchedChat?.sendsWithoutAsking) {
+            const sendRes = await dispatchWhatsAppSend(digits, draft.message);
+            draft.resolvedAt = now;
+            if (sendRes.ok) {
+              draft.status = 'approved_sent';
+              state.approvals.unshift(draft);
+              return {
+                reply: `⚡ Sent automatically (Autonomous Mode ON) to *${targetName}* (+${digits}):\n"${draft.message}"`,
+                provider: 'openai',
+                createdApproval: draft,
+                mutated: true,
+              };
+            }
+          }
+
           state.approvals.unshift(draft);
           return {
             reply:
