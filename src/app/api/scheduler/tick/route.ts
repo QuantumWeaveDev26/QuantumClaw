@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
-import { runQuantumClawAgent } from '@/lib/agent-brain';
+import { dispatchWhatsAppSend, runQuantumClawAgent } from '@/lib/agent-brain';
 import {
   formatPerisclawDraftCard,
   isMetaCloudConfigured,
@@ -141,6 +141,42 @@ export async function POST(req: NextRequest) {
     mission.log = mission.log || [];
     mission.log.push({ time: nowIso, note: 'Staged follow-up draft and sent to owner via Qone.' });
     mutated = true;
+  }
+
+  // 2b. Fire any due one-off Reminders & Scheduled WhatsApp Messages
+  for (const rem of state.reminders || []) {
+    if (rem.status !== 'scheduled') continue;
+    const dueMs = Date.parse(rem.dueAtIso || '');
+    if (Number.isNaN(dueMs) || nowMs < dueMs) continue;
+
+    if (rem.kind === 'self_reminder') {
+      const text = `🔔 *Qone Reminder* (${rem.dueLabelIst || ist.timeStr + ' IST'})\n\n${rem.message}`;
+      const sent = await sendMetaCloudProactive(ownerPhone, text).catch(() => ({ ok: false }));
+      if (sent.ok) {
+        rem.status = 'sent';
+        rem.sentAt = nowIso;
+        actions.push(`reminder:${rem.id}->owner`);
+        mutated = true;
+      }
+    } else if (rem.kind === 'scheduled_whatsapp' && rem.targetPhone) {
+      const sendRes = await dispatchWhatsAppSend(rem.targetPhone, rem.message);
+      rem.sentAt = nowIso;
+      if (sendRes.ok) {
+        rem.status = 'sent';
+        await sendMetaCloudProactive(
+          ownerPhone,
+          `✅ *Scheduled WhatsApp Sent* to *${rem.targetName || rem.targetPhone}* (+${rem.targetPhone}):\n"${rem.message}"`
+        ).catch(() => {});
+        actions.push(`scheduled_wa:${rem.targetPhone}`);
+      } else {
+        rem.error = sendRes.error;
+        await sendMetaCloudProactive(
+          ownerPhone,
+          `⚠️ *Scheduled WhatsApp Failed* for *${rem.targetName || rem.targetPhone}*: ${sendRes.error}`
+        ).catch(() => {});
+      }
+      mutated = true;
+    }
   }
 
   // 3. Push any unnotified pending approval drafts to owner via Qone (+91 91879 51540)

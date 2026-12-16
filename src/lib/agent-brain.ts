@@ -2,9 +2,11 @@ import {
   ApprovalDraft,
   ClawChat,
   ClawMission,
+  ClawReminder,
   ClawWorkspace,
   WikiEntry,
 } from './types';
+import { buildOwnerWritingVoice } from './writing-voice';
 import {
   buildGoogleConnectUrl,
   listCalendarEvents,
@@ -48,12 +50,14 @@ function buildConversationHistoryBlock(state: ClawWorkspace): string {
 interface N8nRouterResponse {
   ok?: boolean;
   agent?: 'history_briefing' | 'draft_message' | 'general_assistant';
-  action?: 'draft_whatsapp' | 'draft_email' | 'clarify';
+  action?: 'draft_whatsapp' | 'draft_email' | 'schedule_reminder' | 'schedule_whatsapp' | 'clarify';
   targetName?: string;
   targetPhone?: string;
   targetEmail?: string;
   subject?: string;
   message?: string;
+  dueAtIso?: string;
+  dueLabelIst?: string;
   reply?: string;
 }
 
@@ -68,7 +72,17 @@ async function callN8nMultiAgentRouter(params: {
     return null;
   }
 
-  const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const now = new Date();
+  const todayIst = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const istTime24 = now.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const nowIst = `${todayIst}T${istTime24}+05:30`;
+  const writingVoice = buildOwnerWritingVoice(params.state);
 
   // Pass top matching contacts (plus top 15 recent 1-to-1 contacts), NEVER including Qone's own bot number
   const historyBlock = buildConversationHistoryBlock(params.state);
@@ -119,6 +133,8 @@ async function callN8nMultiAgentRouter(params: {
         prompt: params.prompt,
         ownerName: params.state.settings.ownerName,
         todayIst,
+        nowIst,
+        writingVoice,
         conversationHistory: historyBlock,
         whatsappHistory: params.whatsappHistory,
         workspaceContext: params.workspaceContext,
@@ -1680,6 +1696,57 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
+  // 2b-extra. Natural-language Qone Capabilities & Active Digests Overview + Reminder List
+  if (/^(?:what\s+(?:all\s+)?can\s+you\s+do|your\s+capabilities|features)\b/i.test(cleanPrompt)) {
+    const activeDigests = (state.automations || []).map(
+      (a) => `• *${a.name}*: ${a.scheduleTimeIst} IST (${a.active ? 'ON' : 'OFF'})`
+    );
+    const activeReminders = (state.reminders || []).filter((r) => r.status === 'scheduled').length;
+    return {
+      reply: [
+        `Here's what *${state.settings.brandName}* can do for you right here on WhatsApp:`,
+        '',
+        '*WhatsApp*',
+        '• Read, search & triage all your chats (including today\'s brief in *Sorted / Waiting on you / FYI*)',
+        '• Draft replies in your own writing voice and send only after your *👍 / send / yes*',
+        '• Schedule WhatsApp messages & set reminders for any IST time',
+        '• Transcribe voice notes (English, Hindi, Kannada)',
+        '',
+        '*Follow-through*',
+        '• Multi-day Missions & Commitment Radar',
+        '• Personal Wiki memory (`save to wiki: ...`)',
+        '',
+        '*Google Workspace (1-Click OAuth)*',
+        '• Gmail: read, search & draft emails (approval-first)',
+        '• Google Calendar, Google Sheets & Google Drive',
+        '',
+        `*Your Scheduled Digests* (${activeReminders} active reminder${activeReminders === 1 ? '' : 's'}):`,
+        ...(activeDigests.length > 0 ? activeDigests : ['• Morning digest: 08:00 IST (ON)']),
+        '',
+        'Want me to brief you on today, set a reminder, or connect Google?',
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  if (/^(?:list|show|my|upcoming)\s+reminders?$/i.test(cleanPrompt)) {
+    const scheduled = (state.reminders || []).filter((r) => r.status === 'scheduled');
+    if (scheduled.length === 0) {
+      return {
+        reply: 'No upcoming reminders or scheduled messages right now. Try: *"Remind me at 6 PM to call Pavana"* or *"Schedule a message to Akarsh tomorrow at 9 AM saying ..."*.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const lines = [`*Upcoming Reminders & Scheduled Messages (${scheduled.length}):*`];
+    for (const r of scheduled.slice(0, 10)) {
+      const label = r.kind === 'scheduled_whatsapp' ? `WhatsApp to *${r.targetName}*` : 'Reminder';
+      lines.push(`• [${r.dueLabelIst}] ${label}: "${r.message}"`);
+    }
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
+  }
+
   // 2b. Help cheat sheet right inside WhatsApp
   if (/^(help|commands|\?)$/i.test(cleanPrompt)) {
     return {
@@ -2001,6 +2068,94 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
               'Could you clarify which exact contact (name or phone number) you want me to message?',
             provider: 'openai',
             mutated: false,
+          };
+        }
+
+        if (n8nRes.action === 'schedule_reminder') {
+          const dueAtIso = (n8nRes.dueAtIso || '').trim();
+          const dueLabelIst = (n8nRes.dueLabelIst || dueAtIso).trim();
+          if (!dueAtIso || Number.isNaN(Date.parse(dueAtIso))) {
+            return {
+              reply: n8nRes.reply || 'What exact date/time (IST) should I set that reminder for?',
+              provider: 'openai',
+              mutated: false,
+            };
+          }
+          const reminder: ClawReminder = {
+            id: `rem-${Date.now()}`,
+            kind: 'self_reminder',
+            dueAtIso,
+            dueLabelIst,
+            message: n8nRes.message.trim(),
+            status: 'scheduled',
+            createdAt: now,
+          };
+          if (!Array.isArray(state.reminders)) state.reminders = [];
+          state.reminders.unshift(reminder);
+          return {
+            reply:
+              n8nRes.reply ||
+              `⏰ *Reminder set* for *${dueLabelIst}*:\n"${reminder.message}"`,
+            provider: 'openai',
+            mutated: true,
+          };
+        }
+
+        if (n8nRes.action === 'schedule_whatsapp') {
+          if (state.settings.globalSendPolicy === 'never') {
+            return {
+              reply:
+                'Sending is paused in Permissions. Switch Global Send Policy to "Ask before sending" to schedule outbound messages.',
+              provider: 'openai',
+              mutated: false,
+            };
+          }
+          const rawTarget = (n8nRes.targetName || n8nRes.targetPhone || '').trim();
+          const matchedChat = findMatchingChat(state, n8nRes.targetPhone || rawTarget);
+          const savedContact = (state.contacts || []).find(
+            (c) =>
+              c.name.toLowerCase() === rawTarget.toLowerCase() ||
+              c.name.toLowerCase().includes(rawTarget.toLowerCase()) ||
+              (normalizeDigits(n8nRes.targetPhone || '').length >= 10 &&
+                c.phone.endsWith(normalizeDigits(n8nRes.targetPhone || '').slice(-10)))
+          );
+          const digits = normalizeWhatsAppPhone(
+            n8nRes.targetPhone || matchedChat?.phone || savedContact?.phone || rawTarget
+          );
+          const targetName =
+            savedContact?.name ||
+            (matchedChat?.name && !/^\+?[\d\s\-()∙•·*]+$/.test(matchedChat.name) ? matchedChat.name : '') ||
+            rawTarget;
+          const dueAtIso = (n8nRes.dueAtIso || '').trim();
+          const dueLabelIst = (n8nRes.dueLabelIst || dueAtIso).trim();
+          if (!digits || digits.length < 10 || !dueAtIso || Number.isNaN(Date.parse(dueAtIso))) {
+            return {
+              reply:
+                n8nRes.reply ||
+                `Please confirm the exact contact phone number and IST time to schedule this message for *${targetName}*.`,
+              provider: 'openai',
+              mutated: false,
+            };
+          }
+          const reminder: ClawReminder = {
+            id: `sched-${Date.now()}`,
+            kind: 'scheduled_whatsapp',
+            dueAtIso,
+            dueLabelIst,
+            targetName,
+            targetPhone: digits,
+            message: n8nRes.message.trim(),
+            status: 'scheduled',
+            createdAt: now,
+          };
+          if (!Array.isArray(state.reminders)) state.reminders = [];
+          state.reminders.unshift(reminder);
+          return {
+            reply:
+              n8nRes.reply ||
+              `📅 *WhatsApp Scheduled* for *${dueLabelIst}*\n• To: *${targetName}* (+${digits})\n• Message: "${reminder.message}"`,
+            provider: 'openai',
+            mutated: true,
           };
         }
 

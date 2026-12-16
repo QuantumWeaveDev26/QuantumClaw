@@ -191,11 +191,26 @@ export interface ClawSettings {
   webhookUrl?: string;
 }
 
+export interface ClawReminder {
+  id: string;
+  kind: 'self_reminder' | 'scheduled_whatsapp';
+  dueAtIso: string;
+  dueLabelIst: string;
+  targetName?: string;
+  targetPhone?: string;
+  message: string;
+  status: 'scheduled' | 'sent' | 'cancelled';
+  createdAt: string;
+  sentAt?: string;
+  error?: string;
+}
+
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
   contacts?: { name: string; phone: string }[];
   matters?: ClawMatter[];
+  reminders?: ClawReminder[];
   approvals: ApprovalDraft[];
   missions: ClawMission[];
   automations: ClawAutomation[];
