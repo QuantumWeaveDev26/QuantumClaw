@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
 import { sendGmailMessage } from '@/lib/google-workspace';
+import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 import {
   AssistantSkill,
   ChatPermission,
@@ -65,10 +66,34 @@ export async function POST(req: NextRequest) {
     switch (action) {
       case 'update_settings': {
         const incoming = (body.settings || body.payload || {}) as Partial<ClawSettings>;
+        const prevPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
         state.settings = {
           ...state.settings,
           ...incoming,
         };
+        const nextPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
+        if (nextPhone.length >= 10) {
+          const exists = (state.settings.authorizedPhones || []).some(
+            (a) => a.phone.replace(/[^\d]/g, '').endsWith(nextPhone.slice(-10))
+          );
+          if (!exists) {
+            state.settings.authorizedPhones = [
+              ...(state.settings.authorizedPhones || []),
+              { phone: nextPhone, name: state.settings.ownerName || 'Owner', role: 'Owner' },
+            ];
+          }
+          // Send Perisclaw-style welcome message from Qone (+91 91879 51540) when a new phone links
+          if (nextPhone !== prevPhone && isMetaCloudConfigured()) {
+            const welcome = [
+              `Hey! I'm *Qone* — your Executive Assistant on WhatsApp.`,
+              `Your number is now linked. You can text or send me voice notes anytime in plain language:`,
+              `• "morning briefing" or "what's pending today?"`,
+              `• "connect my gmail" (links Gmail, Sheets, Calendar & Drive in 1 click)`,
+              `• "draft a reply to <name> saying ..." (I'll always ask your 👍 before sending)`,
+            ].join('\n');
+            await sendMetaCloudProactive(nextPhone, welcome).catch(() => {});
+          }
+        }
         saveWorkspace(state);
         return NextResponse.json({
           ok: true,

@@ -1,13 +1,19 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
-import { ClawMatter, TriageBucket } from '@/lib/types';
+import { ApprovalDraft, ClawMatter, TriageBucket } from '@/lib/types';
+import {
+  formatPerisclawDraftCard,
+  isMetaCloudConfigured,
+  sendMetaCloudProactive,
+} from '@/lib/meta-cloud-wa';
 
 export const dynamic = 'force-dynamic';
 
 const PROMO_SENDER_REGEX =
   /jiomart|flipkart|amazon|swiggy|zomato|zepto|instamart|blinkit|bigbasket|plum|be10x|spotify|redbus|myjio|bajaj|star health|maggi|mygov|reserve bank|navi finserv|jio home/i;
 
-export async function POST() {
+export async function POST(req: NextRequest) {
+  const skipNotify = req.nextUrl.searchParams.get('notify') === '0';
   const workspace = getWorkspace();
   const openaiKey = process.env.OPENAI_API_KEY || workspace.settings.openaiApiKey || '';
 
@@ -134,6 +140,7 @@ Rules:
 
   const nowIso = new Date().toISOString();
   const matters: ClawMatter[] = [];
+  const newlyStagedDrafts: ApprovalDraft[] = [];
   for (let i = 0; i < extracted.length; i++) {
     const item = extracted[i];
     const chat = chatById.get(item.chatId);
@@ -160,17 +167,37 @@ Rules:
         (a) => a.status === 'pending' && a.targetPhone === chat.phone
       );
       if (!alreadyPending) {
-        workspace.approvals.unshift({
+        const newDraft: ApprovalDraft = {
           id: `draft-${chat.id}-${Date.now()}-${i}`,
           channel: 'whatsapp',
           targetPhone: chat.phone,
           targetName: chat.name,
           message: String(item.suggestedReply).trim(),
-          reason: `${String(item.title || '').trim()} â€” ${String(item.summary || '').trim()}`,
+          reason: `${String(item.title || '').trim()} — ${String(item.summary || '').trim()}`,
           source: 'web_agent',
           status: 'pending',
           createdAt: nowIso,
-        });
+        };
+        workspace.approvals.unshift(newDraft);
+        newlyStagedDrafts.push(newDraft);
+      }
+    }
+  }
+
+  // Proactively push up to 3 new Perisclaw-style draft cards via Qone (+91 91879 51540) to the owner
+  let pushedToQone = 0;
+  const ownerPhone = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
+  if (!skipNotify && ownerPhone && isMetaCloudConfigured() && newlyStagedDrafts.length > 0) {
+    for (const draft of newlyStagedDrafts.slice(0, 3)) {
+      const cardText = formatPerisclawDraftCard(draft);
+      const res = await sendMetaCloudProactive(ownerPhone, cardText).catch(() => ({
+        ok: false,
+        messageId: undefined,
+      }));
+      if (res.ok) {
+        draft.metaMessageId = res.messageId;
+        draft.notifiedAt = new Date().toISOString();
+        pushedToQone++;
       }
     }
   }
@@ -181,6 +208,7 @@ Rules:
   return NextResponse.json({
     ok: true,
     count: matters.length,
+    pushedToQone,
     matters,
     workspace,
   });

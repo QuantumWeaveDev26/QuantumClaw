@@ -1189,6 +1189,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (method === 'POST' && pathname === '/run-briefing-now') {
+      const body = await readRequestBody(req);
+      const autoParam = body.automationId ? `&automationId=${encodeURIComponent(body.automationId)}` : '';
+      // Prefer official Qone Meta WhatsApp Cloud API (+91 91879 51540)
+      const metaRes = await fetchJson(
+        `${APP_BASE_URL}/api/scheduler/tick?forceBriefing=1${autoParam}`,
+        { method: 'POST' },
+        30000
+      );
+      if (metaRes.ok && !metaRes.data?.skipped) {
+        stats.briefingsSent++;
+        return sendJson(res, 200, { ok: true, channel: 'meta_cloud_qone', result: metaRes.data });
+      }
+      // Fallback to Baileys only if Meta Cloud API isn't configured
       const ws = readWorkspaceLocal();
       const ownerPhone = normalizePhone(ws?.settings?.ownerPhone || '');
       if (!ownerPhone) return sendJson(res, 400, { ok: false, error: 'Owner phone not configured' });
@@ -1199,7 +1212,7 @@ const server = http.createServer(async (req, res) => {
       });
       const text = agentRes.data?.reply || 'No briefing available.';
       const sent = await sendDirectMessage(ownerPhone, text);
-      return sendJson(res, 200, { ok: true, sent });
+      return sendJson(res, 200, { ok: true, channel: 'baileys_fallback', sent });
     }
 
     return sendJson(res, 404, { ok: false, error: 'Not found' });
@@ -1212,6 +1225,17 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   log(`Qone Native Baileys Worker listening on http://127.0.0.1:${PORT} (App API on :${APP_PORT})`);
   connectBaileys();
+
+  // 24/7 Proactive IST Scheduler Tick (every 60s -> fires Morning/Evening briefings, due missions & draft cards via Qone Meta Cloud API)
+  setInterval(() => {
+    fetchJson(`${APP_BASE_URL}/api/scheduler/tick`, { method: 'POST' }, 25000)
+      .then((res) => {
+        if (res.ok && Array.isArray(res.data?.actions) && res.data.actions.length > 0) {
+          log(`Scheduler tick delivered via Qone: ${res.data.actions.join(', ')}`);
+        }
+      })
+      .catch(() => {});
+  }, 60_000);
 });
 
 async function shutdown(signal) {

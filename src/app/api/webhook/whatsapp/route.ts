@@ -1,9 +1,67 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
 import { runQuantumClawAgent } from '@/lib/agent-brain';
-import { getMetaCloudConfig, sendMetaCloudWhatsAppMessage } from '@/lib/meta-cloud-wa';
+import {
+  downloadMetaCloudMedia,
+  formatPerisclawDraftCard,
+  getMetaCloudConfig,
+  sendMetaCloudWhatsAppMessage,
+} from '@/lib/meta-cloud-wa';
 
 export const dynamic = 'force-dynamic';
+
+// Prevent duplicate webhook retries from Meta
+const recentWebhookMsgIds = new Set<string>();
+
+async function transcribeAudioBuffer(
+  buffer: Buffer,
+  mimeType: string,
+  sarvamKey?: string,
+  openaiKey?: string
+): Promise<string | null> {
+  // 1. Try Sarvam saaras:v3 first (best for English + Hindi + Kannada)
+  if (sarvamKey) {
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType || 'audio/ogg' }), 'voice.ogg');
+      form.append('model', 'saaras:v3');
+      form.append('language_code', 'unknown');
+      const res = await fetch('https://api.sarvam.ai/speech-to-text', {
+        method: 'POST',
+        headers: { 'api-subscription-key': sarvamKey },
+        body: form,
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { transcript?: string; text?: string };
+        const t = (json.transcript || json.text || '').trim();
+        if (t) return t;
+      }
+    } catch {
+      // fall through to OpenAI Whisper
+    }
+  }
+
+  // 2. Fallback to OpenAI Whisper (whisper-1)
+  if (openaiKey) {
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType || 'audio/ogg' }), 'voice.ogg');
+      form.append('model', 'whisper-1');
+      const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${openaiKey}` },
+        body: form,
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { text?: string };
+        if (json.text?.trim()) return json.text.trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
 
 // Meta Webhook Verification (GET)
 export async function GET(req: NextRequest) {
@@ -18,7 +76,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ ok: false, error: 'Invalid verify token' }, { status: 403 });
 }
 
-// Meta Incoming WhatsApp Cloud API Messages & ðŸ‘ Reactions (POST)
+// Meta Incoming WhatsApp Cloud API Messages, Voice Notes & 👍 Reactions (POST)
 export async function POST(req: NextRequest) {
   let payload: Record<string, unknown> = {};
   try {
@@ -30,6 +88,10 @@ export async function POST(req: NextRequest) {
   const entries = Array.isArray(payload.entry) ? payload.entry : [];
   const state = getWorkspace();
   const ownerPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
+  const baseUrl = (process.env.PUBLIC_BASE_URL || state.settings.publicBaseUrl || 'https://qone.agentarjun.tech').replace(
+    /\/+$/,
+    ''
+  );
 
   for (const entry of entries as Array<{
     changes?: Array<{
@@ -40,6 +102,7 @@ export async function POST(req: NextRequest) {
           id?: string;
           type?: string;
           text?: { body?: string };
+          audio?: { id?: string; mime_type?: string };
           reaction?: { emoji?: string; message_id?: string };
         }>;
       };
@@ -51,10 +114,18 @@ export async function POST(req: NextRequest) {
       const senderProfileName = value?.contacts?.[0]?.profile?.name || '';
 
       for (const msg of messages) {
+        if (msg.id) {
+          if (recentWebhookMsgIds.has(msg.id)) continue;
+          recentWebhookMsgIds.add(msg.id);
+          if (recentWebhookMsgIds.size > 500) {
+            const first = recentWebhookMsgIds.values().next().value;
+            if (first) recentWebhookMsgIds.delete(first);
+          }
+        }
+
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
         if (!fromPhone) continue;
 
-        // Only allow the workspace owner (or explicitly authorized phones) to control Qone
         const authorizedPhones = new Set(
           [ownerPhone, ...(state.settings.authorizedPhones || []).map((a) => a.phone.replace(/[^\d]/g, ''))].filter(
             Boolean
@@ -63,17 +134,51 @@ export async function POST(req: NextRequest) {
         const isAuthorized = Array.from(authorizedPhones).some(
           (p) => p === fromPhone || (p.length >= 10 && fromPhone.endsWith(p.slice(-10)))
         );
-        if (!isAuthorized) continue;
+
+        // Clean welcome / onboarding reply for any new unregistered user contacting Qone (+91 91879 51540)
+        if (!isAuthorized) {
+          if (msg.type === 'text' || msg.type === 'audio') {
+            const welcome = [
+              `Hi${senderProfileName ? ` ${senderProfileName}` : ''}! I'm *Qone* — your Executive AI Assistant on WhatsApp by BrandMint AI.`,
+              '',
+              `I help founders & teams stay on top of WhatsApp commitments, draft replies with 👍 approval, and connect Gmail, Google Sheets, Calendar & Drive directly inside WhatsApp.`,
+              '',
+              `Get started here: ${baseUrl}/login`,
+            ].join('\n');
+            await sendMetaCloudWhatsAppMessage(fromPhone, welcome).catch(() => {});
+          }
+          continue;
+        }
 
         let incomingText = '';
+        let isVoiceNote = false;
+
         if (msg.type === 'text' && msg.text?.body) {
           incomingText = msg.text.body.trim();
+        } else if (msg.type === 'audio' && msg.audio?.id) {
+          const media = await downloadMetaCloudMedia(msg.audio.id);
+          if (media.ok && media.buffer) {
+            const transcript = await transcribeAudioBuffer(
+              media.buffer,
+              media.mimeType || msg.audio.mime_type || 'audio/ogg',
+              process.env.SARVAM_API_KEY || state.settings.sarvamApiKey,
+              process.env.OPENAI_API_KEY || state.settings.openaiApiKey
+            );
+            if (transcript) {
+              incomingText = transcript;
+              isVoiceNote = true;
+            }
+          }
         } else if (msg.type === 'reaction' && msg.reaction?.emoji) {
           const emoji = msg.reaction.emoji.trim();
-          if (emoji.startsWith('ðŸ‘') || emoji === 'âœ…') {
-            incomingText = 'approve';
-          } else if (emoji === 'ðŸ‘Ž' || emoji === 'âŒ') {
-            incomingText = 'reject';
+          const reactedMsgId = msg.reaction.message_id || '';
+          const matchedDraft = reactedMsgId
+            ? state.approvals.find((a) => a.status === 'pending' && a.metaMessageId === reactedMsgId)
+            : undefined;
+          if (emoji.startsWith('👍') || emoji === '✅') {
+            incomingText = matchedDraft ? `approve ${matchedDraft.id}` : 'approve';
+          } else if (emoji === '👎' || emoji === '❌') {
+            incomingText = matchedDraft ? `reject ${matchedDraft.id}` : 'reject';
           }
         }
 
@@ -81,18 +186,30 @@ export async function POST(req: NextRequest) {
 
         const result = await runQuantumClawAgent({
           state,
-          prompt: incomingText,
+          prompt: isVoiceNote ? `[Voice Note] ${incomingText}` : incomingText,
           senderName: senderProfileName || state.settings.ownerName,
           senderPhone: fromPhone,
           source: 'self_chat',
         });
 
-        if (result.mutated) {
-          saveWorkspace(state);
+        let outboundText = result.reply;
+        if (result.createdApproval && result.createdApproval.status === 'pending') {
+          outboundText = formatPerisclawDraftCard(result.createdApproval);
         }
 
-        if (result.reply) {
-          await sendMetaCloudWhatsAppMessage(fromPhone, result.reply).catch(() => {});
+        if (outboundText) {
+          const sent = await sendMetaCloudWhatsAppMessage(fromPhone, outboundText).catch(() => ({
+            ok: false,
+            messageId: undefined,
+          }));
+          if (result.createdApproval && sent.ok && sent.messageId) {
+            result.createdApproval.metaMessageId = sent.messageId;
+            result.createdApproval.notifiedAt = new Date().toISOString();
+          }
+        }
+
+        if (result.mutated || result.createdApproval) {
+          saveWorkspace(state);
         }
       }
     }

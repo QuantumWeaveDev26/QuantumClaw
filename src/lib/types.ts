@@ -59,6 +59,8 @@ export interface ApprovalDraft {
   reason: string;
   source: 'self_chat' | 'mission' | 'automation' | 'web_agent';
   status: 'pending' | 'approved_sent' | 'rejected' | 'failed';
+  metaMessageId?: string;
+  notifiedAt?: string;
   createdAt: string;
   resolvedAt?: string;
   error?: string;
