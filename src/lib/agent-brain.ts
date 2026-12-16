@@ -18,6 +18,80 @@ const WORKER_SEND_URL = process.env.WA_WORKER_URL
   ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
   : 'http://127.0.0.1:3011/send-direct';
 
+const DEFAULT_N8N_ROUTER_URL = 'https://n8n.srv1871828.hstgr.cloud/webhook/qone-router';
+
+interface N8nRouterResponse {
+  ok?: boolean;
+  agent?: 'history_briefing' | 'draft_message' | 'general_assistant';
+  action?: 'draft_whatsapp' | 'draft_email' | 'clarify';
+  targetName?: string;
+  targetPhone?: string;
+  targetEmail?: string;
+  subject?: string;
+  message?: string;
+  reply?: string;
+}
+
+async function callN8nMultiAgentRouter(params: {
+  prompt: string;
+  state: ClawWorkspace;
+  whatsappHistory: string;
+  workspaceContext: string;
+}): Promise<N8nRouterResponse | null> {
+  const url = (process.env.N8N_ROUTER_WEBHOOK_URL || DEFAULT_N8N_ROUTER_URL).trim();
+  if (!url || url.toLowerCase() === 'off' || url.toLowerCase() === 'disabled') {
+    return null;
+  }
+
+  const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+  // Pass top matching contacts (plus top 15 recent 1-to-1 contacts) so the Drafting Agent can resolve names accurately
+  const words = params.prompt
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
+
+  const contactMap = new Map<string, { name: string; phone: string; isGroup: boolean }>();
+  for (const w of words) {
+    for (const c of findMatchingChats(params.state, w)) {
+      if (!contactMap.has(c.id)) {
+        contactMap.set(c.id, { name: c.name, phone: c.phone || '', isGroup: Boolean(c.isGroup) });
+      }
+    }
+  }
+  for (const c of params.state.chats.filter((ch) => ch.permission !== 'blocked' && !ch.isGroup).slice(0, 15)) {
+    if (!contactMap.has(c.id)) {
+      contactMap.set(c.id, { name: c.name, phone: c.phone || '', isGroup: false });
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 22000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: params.prompt,
+        ownerName: params.state.settings.ownerName,
+        todayIst,
+        whatsappHistory: params.whatsappHistory,
+        workspaceContext: params.workspaceContext,
+        contacts: Array.from(contactMap.values()).slice(0, 25),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as N8nRouterResponse | null;
+    if (!data || data.ok === false) return null;
+    return data;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface SendDispatchResult {
   ok: boolean;
   error?: string;
@@ -1845,7 +1919,97 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     .filter(Boolean)
     .join('\n\n');
 
-  // Prefer OpenAI Tool-Calling first so ANY natural language automatically executes Gmail/Sheets/Calendar/Drive/Drafts!
+  // 8a. Primary Multi-Agent Orchestration via Self-Hosted n8n (https://n8n.srv1871828.hstgr.cloud/webhook/qone-router)
+  // Skip n8n only for direct Google Workspace OAuth tool queries (Gmail, Sheets, Calendar, Drive) so Qone's native OAuth tools handle them.
+  const isGoogleWorkspaceQuery =
+    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|google\s+calendar|calendar|google\s+drive|drive|connect\s+google)\b/i.test(
+      cleanPrompt
+    );
+
+  if (!isGoogleWorkspaceQuery) {
+    const n8nRes = await callN8nMultiAgentRouter({
+      prompt: cleanPrompt,
+      state,
+      whatsappHistory: whatsappHistoryBlock,
+      workspaceContext,
+    });
+
+    if (n8nRes) {
+      if (n8nRes.agent === 'draft_message') {
+        if (n8nRes.action === 'clarify' || !n8nRes.message) {
+          return {
+            reply:
+              n8nRes.reply ||
+              'Could you clarify which exact contact (name or phone number) you want me to message?',
+            provider: 'openai',
+            mutated: false,
+          };
+        }
+
+        if (n8nRes.action === 'draft_whatsapp') {
+          if (state.settings.globalSendPolicy === 'never') {
+            return {
+              reply:
+                'Sending is paused in Permissions. Switch Global Send Policy to "Ask before sending" to deliver outbound messages.',
+              provider: 'openai',
+              mutated: false,
+            };
+          }
+
+          const rawTarget = (n8nRes.targetName || n8nRes.targetPhone || '').trim();
+          const matchedChat = findMatchingChat(state, n8nRes.targetPhone || rawTarget);
+          if (matchedChat && (matchedChat.permission === 'blocked' || matchedChat.permission === 'read_only')) {
+            return {
+              reply: `Guardrail: *${matchedChat.name}* is set to \`${matchedChat.permission}\` in Permissions.`,
+              provider: 'openai',
+              mutated: false,
+            };
+          }
+
+          const digits = normalizeDigits(n8nRes.targetPhone || matchedChat?.phone || rawTarget);
+          const targetName = matchedChat?.name || rawTarget;
+          if (!digits || digits.length < 7) {
+            return {
+              reply: `I drafted your message for *${targetName}*, but I don't have their WhatsApp phone number synced yet. Please reply with their phone number or exact saved contact name.`,
+              provider: 'openai',
+              mutated: false,
+            };
+          }
+
+          const draft: ApprovalDraft = {
+            id: `appr-${Date.now()}`,
+            channel: 'whatsapp',
+            targetPhone: digits,
+            targetName,
+            message: n8nRes.message.trim(),
+            reason: `n8n Drafting Agent via ${source}`,
+            source,
+            status: 'pending',
+            createdAt: now,
+          };
+          state.approvals.unshift(draft);
+          return {
+            reply:
+              n8nRes.reply ||
+              `Draft for *${targetName}* (+${digits}):\n"${draft.message}"\n\nReply *send* or react 👍 to send it.`,
+            provider: 'openai',
+            createdApproval: draft,
+            mutated: true,
+          };
+        }
+      }
+
+      if (n8nRes.reply && n8nRes.reply.trim()) {
+        return {
+          reply: n8nRes.reply.trim(),
+          provider: 'openai',
+          mutated: false,
+        };
+      }
+    }
+  }
+
+  // 8b. Fallback: OpenAI Tool-Calling directly inside Qone (handles Gmail/Sheets/Calendar/Drive + fallback if n8n is unreachable)
   const openaiKey = process.env.OPENAI_API_KEY || state.settings.openaiApiKey;
   if (openaiKey && (state.settings.aiProvider === 'auto' || state.settings.aiProvider === 'openai')) {
     const toolResult = await callOpenAIWithTools(state, source, openaiKey, systemPrompt, cleanPrompt);
