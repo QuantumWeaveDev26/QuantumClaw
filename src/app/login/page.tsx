@@ -9,7 +9,7 @@ export default function Q1LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<'email' | 'whatsapp'>('email');
   const [email, setEmail] = useState('naveen@qwai.agentarjun.tech');
-  const [password, setPassword] = useState('Q1@2026!');
+  const [password, setPassword] = useState('Qone@2026!');
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -66,10 +66,10 @@ export default function Q1LoginPage() {
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#111827] text-emerald-400 shadow-sm">
               <Sparkles className="h-5 w-5" />
             </span>
-            <span className="text-lg font-bold tracking-tight text-[#111827]">Q1</span>
+            <span className="text-lg font-bold tracking-tight text-[#111827]">Qone</span>
           </Link>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#111827]">Set up your Q1</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-[#111827]">Set up your Qone</h1>
             <p className="mt-1 text-sm text-[#6B7280]">
               Sign in to link your WhatsApp and launch your private executive assistant.
             </p>
@@ -178,7 +178,7 @@ export default function Q1LoginPage() {
                 </>
               ) : (
                 <>
-                  Sign in to Q1 <ArrowRight className="h-4 w-4" />
+                  Sign in to Qone <ArrowRight className="h-4 w-4" />
                 </>
               )}
             </button>
@@ -192,7 +192,7 @@ export default function Q1LoginPage() {
 
         <p className="text-center text-xs text-[#6B7280]">
           <Link href="/" className="hover:text-[#111827] underline">
-            â† Back to Q1 home
+            â† Back to Qone home
           </Link>
         </p>
       </div>

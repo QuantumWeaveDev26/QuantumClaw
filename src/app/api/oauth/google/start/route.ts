@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Connect Google Account â€” Q1</title>
+    <title>Connect Google Account â€” Qone</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #F8F9FA; color: #111827; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 24px; }
       .card { background: #fff; border: 1px solid #E5E7EB; border-radius: 16px; max-width: 540px; width: 100%; padding: 28px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
@@ -29,14 +29,14 @@ export async function GET(req: NextRequest) {
   <body>
     <div class="card">
       <h1>One-time Google OAuth Setup</h1>
-      <p>To let Q1 connect directly to your Gmail, Google Sheets, Calendar, and Drive with 1 click:</p>
+      <p>To let Qone connect directly to your Gmail, Google Sheets, Calendar, and Drive with 1 click:</p>
       <ol>
         <li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank">Google Cloud Console â†’ Credentials</a> and create an <strong>OAuth 2.0 Client ID (Web application)</strong>.</li>
         <li>Add this Authorized Redirect URI:<br/><code>${redirectUri}</code></li>
         <li>Enable <strong>Gmail API</strong>, <strong>Google Sheets API</strong>, <strong>Google Calendar API</strong>, and <strong>Google Drive API</strong>.</li>
-        <li>Paste the <strong>Client ID</strong> and <strong>Client Secret</strong> in Q1 â†’ <strong>Settings â†’ Personalization</strong> and click Save.</li>
+        <li>Paste the <strong>Client ID</strong> and <strong>Client Secret</strong> in Qone â†’ <strong>Settings â†’ Personalization</strong> and click Save.</li>
       </ol>
-      <a class="btn" href="/today">Open Q1 Settings â†’</a>
+      <a class="btn" href="/today">Open Qone Settings â†’</a>
     </div>
   </body>
 </html>`;

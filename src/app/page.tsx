@@ -24,7 +24,7 @@ export default function Q1LandingPage() {
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#111827] text-emerald-400">
               <Sparkles className="h-4 w-4" />
             </span>
-            <span className="text-base font-bold tracking-tight text-[#111827]">Q1</span>
+            <span className="text-base font-bold tracking-tight text-[#111827]">Qone</span>
           </Link>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#6B7280]">
@@ -60,7 +60,7 @@ export default function Q1LandingPage() {
           </div>
 
           <h1 className="text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08] text-[#111827]">
-            Meet Q1.
+            Meet Qone.
             <br />
             <span className="font-serif-heading italic font-normal text-[#4B5563]">Your Executive Assistant</span>
             <br />
@@ -68,7 +68,7 @@ export default function Q1LandingPage() {
           </h1>
 
           <p className="mx-auto max-w-2xl text-base sm:text-lg text-[#4B5563] leading-relaxed">
-            Not another clunky chatbot. Q1 <em className="text-[#111827] font-medium">lives</em> inside your
+            Not another clunky chatbot. Qone <em className="text-[#111827] font-medium">lives</em> inside your
             WhatsApp â€” with full context of your conversations, commitments, voice notes (English, Hindi &amp; Kannada),
             and approval-first safety guardrails.
           </p>
@@ -169,7 +169,7 @@ export default function Q1LandingPage() {
               Everything an executive assistant does â€” right inside WhatsApp
             </h2>
             <p className="text-[#6B7280] text-sm sm:text-base">
-              No separate bot number. Link your own WhatsApp as a Linked Device and let Q1 keep your chats,
+              No separate bot number. Link your own WhatsApp as a Linked Device and let Qone keep your chats,
               follow-ups, and commitments organized 24/7.
             </p>
           </div>
@@ -189,7 +189,7 @@ export default function Q1LandingPage() {
               {
                 icon: Zap,
                 title: 'Autonomous Multi-Day Missions',
-                desc: 'Assign goals like "Get the signed quote from Vendor X by Friday" and let Q1 follow up and alert you on pushback.',
+                desc: 'Assign goals like "Get the signed quote from Vendor X by Friday" and let Qone follow up and alert you on pushback.',
               },
               {
                 icon: Bell,
@@ -204,7 +204,7 @@ export default function Q1LandingPage() {
               {
                 icon: Cpu,
                 title: 'Apps & Symmetric MCP Server',
-                desc: 'Connect Gmail, Google Calendar, Drive, Sheets, Contacts, Notion & HubSpot â€” and expose Q1 to Claude/ChatGPT via scoped MCP.',
+                desc: 'Connect Gmail, Google Calendar, Drive, Sheets, Contacts, Notion & HubSpot â€” and expose Qone to Claude/ChatGPT via scoped MCP.',
               },
             ].map((f) => {
               const Icon = f.icon;
@@ -239,7 +239,7 @@ export default function Q1LandingPage() {
               {
                 step: '01',
                 title: 'Sign in & Add Your Number',
-                desc: 'Open your isolated Q1 workspace and enter your WhatsApp number.',
+                desc: 'Open your isolated Qone workspace and enter your WhatsApp number.',
               },
               {
                 step: '02',
@@ -274,7 +274,7 @@ export default function Q1LandingPage() {
                 Isolated container per user. Your chats stay yours.
               </h2>
               <p className="text-sm text-[#4B5563] leading-relaxed">
-                Every Q1 instance runs in its own isolated container with zero cross-tenant sharing, strict
+                Every Qone instance runs in its own isolated container with zero cross-tenant sharing, strict
                 per-chat permissions, and a global emergency &ldquo;Pause all sending&rdquo; switch.
               </p>
             </div>
@@ -324,7 +324,7 @@ export default function Q1LandingPage() {
       </section>
 
       <footer className="border-t border-[#E5E7EB] bg-white px-6 py-8 text-center text-xs text-[#6B7280]">
-        Â© {new Date().getFullYear()} Q1 by QuantumWeave AI / BrandMint AI Â· All rights reserved.
+        Â© {new Date().getFullYear()} Qone by QuantumWeave AI / BrandMint AI Â· All rights reserved.
       </footer>
     </div>
   );

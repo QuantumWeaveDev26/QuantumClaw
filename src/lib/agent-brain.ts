@@ -1092,7 +1092,7 @@ export interface RunAgentResult {
 
 export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAgentResult> {
   const { state, source = 'web_agent' } = params;
-  const prefix = (state.settings.commandPrefix || '/q1').trim();
+  const prefix = (state.settings.commandPrefix || '/Qone').trim();
 
   let cleanPrompt = (params.prompt || '').trim();
   if (prefix && cleanPrompt.toLowerCase().startsWith(prefix.toLowerCase())) {
@@ -1158,7 +1158,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       draft.channel === 'email' && draft.targetEmail
         ? await sendGmailMessage(state, {
             to: draft.targetEmail,
-            subject: draft.subject || 'Message from Q1',
+            subject: draft.subject || 'Message from Qone',
             body: draft.message,
           })
         : await dispatchWhatsAppSend(draft.targetPhone, draft.message);
@@ -1168,7 +1168,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       draft.error = undefined;
       const targetDesc =
         draft.channel === 'email' && draft.targetEmail
-          ? `email *${draft.targetEmail}* (Subject: ${draft.subject || 'Message from Q1'})`
+          ? `email *${draft.targetEmail}* (Subject: ${draft.subject || 'Message from Qone'})`
           : `*${draft.targetName}* (${draft.targetPhone})`;
       return {
         reply: `Approved and sent to ${targetDesc}:\n"${draft.message}"`,
@@ -1197,7 +1197,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         alreadyEmail
           ? `*Google Account Connected:* ${alreadyEmail}`
           : `*Connect Your Google Account (1-Click):*`,
-        `Tap this link to link *Gmail, Google Sheets, Calendar & Drive* directly to Q1:`,
+        `Tap this link to link *Gmail, Google Sheets, Calendar & Drive* directly to Qone:`,
         connectUrl,
         '',
         `Once connected, text me right here:`,

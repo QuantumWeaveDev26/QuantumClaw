@@ -4,7 +4,7 @@ export function getMetaCloudConfig() {
   return {
     phoneNumberId: (process.env.META_WA_PHONE_NUMBER_ID || '').trim(),
     accessToken: (process.env.META_WA_ACCESS_TOKEN || '').trim(),
-    verifyToken: (process.env.META_WA_VERIFY_TOKEN || 'Q1_verify_2026').trim(),
+    verifyToken: (process.env.META_WA_VERIFY_TOKEN || 'qone_verify_2026').trim(),
     apiVersion: (process.env.META_WA_API_VERSION || 'v21.0').trim(),
   };
 }

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Q1 â€” Your Executive Assistant on WhatsApp',
+  title: 'Qone â€” Your Executive Assistant on WhatsApp',
   description:
     'WhatsApp-native Executive AI Assistant with Commitment Radar, Approval-First Guardrails, Autonomous Missions, Browser Vault, and MCP.',
 };

@@ -396,7 +396,7 @@ export async function POST(req: NextRequest) {
             draft.channel === 'email' && draft.targetEmail
               ? await sendGmailMessage(state, {
                   to: draft.targetEmail,
-                  subject: draft.subject || 'Message from Q1',
+                  subject: draft.subject || 'Message from Qone',
                   body: draft.message,
                 })
               : await dispatchWhatsAppSend(draft.targetPhone, draft.message);

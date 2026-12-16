@@ -1313,7 +1313,7 @@ export default function Q1App() {
           <button
             type="button"
             onClick={() => setActiveTab('today')}
-            title="Q1 â€” Today & Self-Chat"
+            title="Qone â€” Today & Self-Chat"
             className="hover:opacity-90 transition-opacity cursor-pointer"
           >
             <QuantumClawMark size={36} />
@@ -1407,12 +1407,12 @@ export default function Q1App() {
               </p>
               <div className="space-y-2 text-[11px]">
                 {[
-                  { cmd: '/q1 briefing', desc: 'Instant Needs you & mission digest' },
-                  { cmd: '/q1 draft <name> <msg>', desc: 'Queue an approval-first reply' },
-                  { cmd: '/q1 approve', desc: 'Send latest pending draft' },
-                  { cmd: '/q1 reject', desc: 'Discard latest pending draft' },
-                  { cmd: '/q1 mission <goal>', desc: 'Create an autonomous follow-up' },
-                  { cmd: '/q1 status', desc: 'Check bridge & pending count' },
+                  { cmd: '/Qone briefing', desc: 'Instant Needs you & mission digest' },
+                  { cmd: '/Qone draft <name> <msg>', desc: 'Queue an approval-first reply' },
+                  { cmd: '/Qone approve', desc: 'Send latest pending draft' },
+                  { cmd: '/Qone reject', desc: 'Discard latest pending draft' },
+                  { cmd: '/Qone mission <goal>', desc: 'Create an autonomous follow-up' },
+                  { cmd: '/Qone status', desc: 'Check bridge & pending count' },
                 ].map((row) => (
                   <div
                     key={row.cmd}
@@ -1686,7 +1686,7 @@ export default function Q1App() {
 
               {/* Pinned Self-Chat + AI-Extracted Matters */}
               <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
-                {/* Pinned Q1 Self-Chat */}
+                {/* Pinned Qone Self-Chat */}
                 {(() => {
                   const selfChat = chats.find((c) => c.name.toLowerCase().includes('(you)'));
                   if (!selfChat) return null;
@@ -1702,7 +1702,7 @@ export default function Q1App() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13px] font-semibold text-[#111827] truncate flex items-center gap-1.5">
-                            Q1
+                            Qone
                             <span className="text-[10px] text-[#9CA3AF]">ðŸ“Œ</span>
                           </span>
                           <span className="text-[11px] text-[#9CA3AF] shrink-0">
@@ -1742,7 +1742,7 @@ export default function Q1App() {
                         <Sparkles className="w-6 h-6 text-[#9CA3AF] mx-auto mb-2" />
                         <p className="text-xs font-medium text-[#111827]">No matters scanned yet</p>
                         <p className="text-[11px] text-[#6B7280] mt-1">
-                          Click Refresh to let Q1 scan your WhatsApp chats and extract only what needs you.
+                          Click Refresh to let Qone scan your WhatsApp chats and extract only what needs you.
                         </p>
                         <button
                           type="button"
@@ -2072,19 +2072,19 @@ export default function Q1App() {
                   </div>
                   <h2 className="text-sm font-semibold text-[#111827]">Your inbox is clear</h2>
                   <p className="text-xs text-[#6B7280] mt-1 max-w-xs">
-                    Select a conversation on the left or ask Q1 Assistant on the right to draft messages, check commitments, or start a mission.
+                    Select a conversation on the left or ask Qone Assistant on the right to draft messages, check commitments, or start a mission.
                   </p>
                 </div>
               )}
             </section>
 
-            {/* RIGHT PANE (~320px): Q1 ASSISTANT */}
+            {/* RIGHT PANE (~320px): Qone ASSISTANT */}
             <aside className="w-[320px] shrink-0 border-l border-[#E5E7EB] bg-[#F8F9FA] flex flex-col min-h-0">
               <div className="h-14 px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-[#10B981]" />
                   <span className="text-[13px] font-semibold text-[#111827]">
-                    Q1 Assistant
+                    Qone Assistant
                   </span>
                 </div>
                 <span className="text-[11px] text-[#6B7280]">
@@ -2171,7 +2171,7 @@ export default function Q1App() {
               <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
                 {agentHistory.length === 0 ? (
                   <div className="py-6 text-center px-3">
-                    <p className="text-xs font-medium text-[#111827]">Ask Q1</p>
+                    <p className="text-xs font-medium text-[#111827]">Ask Qone</p>
                     <p className="text-[11px] text-[#6B7280] mt-1 leading-relaxed">
                       Draft a reply for this chat, summarize commitments, or spin up a follow-up mission.
                     </p>
@@ -2210,7 +2210,7 @@ export default function Q1App() {
                     placeholder={
                       selectedChat
                         ? `Ask about ${selectedChat.name}â€¦`
-                        : 'Ask Q1 anythingâ€¦'
+                        : 'Ask Qone anythingâ€¦'
                     }
                     className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                   />
@@ -2501,12 +2501,12 @@ export default function Q1App() {
               )}
             </section>
 
-            {/* Right Pane in Inbox: OPEN MATTERS + Contextual Q1 Assistant (Perisclaw 3-pane parity) */}
+            {/* Right Pane in Inbox: OPEN MATTERS + Contextual Qone Assistant (Perisclaw 3-pane parity) */}
             <aside className="w-[340px] shrink-0 border-l border-[#E5E7EB] bg-white hidden xl:flex flex-col min-h-0">
               <div className="h-14 px-4 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-                  <span className="text-xs font-semibold text-[#111827]">Q1 Assistant</span>
+                  <span className="text-xs font-semibold text-[#111827]">Qone Assistant</span>
                 </div>
                 <span className="text-[10px] uppercase tracking-wider text-[#6B7280]">
                   {selectedInboxChat ? 'Chat-scoped' : 'Ready'}
@@ -2550,7 +2550,7 @@ export default function Q1App() {
                 {agentHistory.length === 0 ? (
                   <div className="py-10 text-center px-3">
                     <p className="text-xs font-medium text-[#111827]">
-                      Tell Q1 what to do about this chat, or ask anything.
+                      Tell Qone what to do about this chat, or ask anything.
                     </p>
                     <p className="text-[11px] text-[#6B7280] mt-1">
                       Summarize history, draft a reply, check Gmail/Sheets, or search across all 342 chats.
@@ -2589,7 +2589,7 @@ export default function Q1App() {
                   type="text"
                   value={assistantInput}
                   onChange={(e) => setAssistantInput(e.target.value)}
-                  placeholder="Tell Q1 what to doâ€¦"
+                  placeholder="Tell Qone what to doâ€¦"
                   className="flex-1 h-9 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-xs focus:bg-white focus:outline-none focus:border-[#111827]"
                 />
                 <button
@@ -2917,7 +2917,7 @@ export default function Q1App() {
                     onChange={(e) =>
                       setCustomAppForm((p) => ({ ...p, description: e.target.value }))
                     }
-                    placeholder="What should Q1 use this app for?"
+                    placeholder="What should Qone use this app for?"
                     className="w-full h-9 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
                   />
                   <div className="flex justify-end gap-2">
@@ -3022,7 +3022,7 @@ export default function Q1App() {
               <div>
                 <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">MCP</h1>
                 <p className="text-sm text-[#6B7280] mt-0.5">
-                  Connect ChatGPT, Claude, Cursor, or Codex directly to your Q1 workspace.
+                  Connect ChatGPT, Claude, Cursor, or Codex directly to your Qone workspace.
                 </p>
               </div>
 
@@ -3030,7 +3030,7 @@ export default function Q1App() {
               <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8F9FA] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <span className="text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
-                    Q1 MCP Endpoint
+                    Qone MCP Endpoint
                   </span>
                   <div className="mt-1 flex items-center gap-2">
                     <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-[#111827] text-white">
@@ -3455,7 +3455,7 @@ export default function Q1App() {
                     <div className="rounded-2xl border border-[#E5E7EB] p-5 space-y-3">
                       <h3 className="text-sm font-semibold text-[#111827]">Message other chats</h3>
                       <p className="text-xs text-[#6B7280]">
-                        Choose whether Q1 drafts for your approval or pauses all outbound sends.
+                        Choose whether Qone drafts for your approval or pauses all outbound sends.
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         {(
@@ -3566,7 +3566,7 @@ export default function Q1App() {
                     <div className="rounded-2xl border border-[#E5E7EB] p-5 space-y-3">
                       <h3 className="text-sm font-semibold text-[#111827]">Blocked chats</h3>
                       <p className="text-xs text-[#6B7280]">
-                        Q1 will completely ignore messages from blocked chats.
+                        Qone will completely ignore messages from blocked chats.
                       </p>
 
                       {chats.filter((c) => c.permission !== 'blocked').length > 0 && (
@@ -3663,7 +3663,7 @@ export default function Q1App() {
                         <h3 className="text-sm font-semibold text-[#111827]">Hard rules</h3>
                       </div>
                       <p className="text-xs text-[#6B7280]">
-                        Non-negotiable boundaries Q1 must never violate.
+                        Non-negotiable boundaries Qone must never violate.
                       </p>
 
                       <div className="space-y-2">
@@ -3795,7 +3795,7 @@ export default function Q1App() {
                       </h3>
                       {assistantSkills.filter((s) => s.type === 'custom').length === 0 ? (
                         <div className="rounded-xl border border-dashed border-[#E5E7EB] p-4 text-xs text-[#6B7280]">
-                          No custom skills yet. Create one to teach Q1 your own playbook.
+                          No custom skills yet. Create one to teach Qone your own playbook.
                         </div>
                       ) : (
                         assistantSkills

@@ -85,7 +85,7 @@ export async function POST() {
           messages: [
             {
               role: 'system',
-              content: `You are Q1 (like Perisclaw), an executive assistant extracting ONLY real, actionable open matters from WhatsApp chats.
+              content: `You are Qone (like Perisclaw), an executive assistant extracting ONLY real, actionable open matters from WhatsApp chats.
 Current IST time: ${nowIst}.
 Rules:
 - Ignore spam, automated alerts, OTPs, deleted messages, and casual closed chats ("ok", "thanks").

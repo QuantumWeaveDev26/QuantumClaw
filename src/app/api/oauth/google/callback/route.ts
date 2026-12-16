@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
   const ownerPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
   if (ownerPhone) {
     const confirmMsg = [
-      `âš¡ Q1: Google Account Connected!`,
+      `âš¡ Qone: Google Account Connected!`,
       result.email ? `â€¢ Account: ${result.email}` : '',
       `â€¢ Ready: Gmail, Google Sheets, Google Calendar & Google Drive`,
       '',

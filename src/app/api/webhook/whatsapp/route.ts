@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
         if (!fromPhone) continue;
 
-        // Only allow the workspace owner (or explicitly authorized phones) to control Q1
+        // Only allow the workspace owner (or explicitly authorized phones) to control Qone
         const authorizedPhones = new Set(
           [ownerPhone, ...(state.settings.authorizedPhones || []).map((a) => a.phone.replace(/[^\d]/g, ''))].filter(
             Boolean

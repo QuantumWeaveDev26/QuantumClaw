@@ -147,7 +147,7 @@ async function fetchTextWithTimeout(url: string, timeoutMs = 10000): Promise<str
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'Q1/1.0' },
+      headers: { 'User-Agent': 'Qone/1.0' },
       cache: 'no-store',
     });
     if (!res.ok) return null;

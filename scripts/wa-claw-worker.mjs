@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Q1 Native WhatsApp WebSocket Worker (@whiskeysockets/baileys)
+ * Qone Native WhatsApp WebSocket Worker (@whiskeysockets/baileys)
  * - Zero headless Chrome (~50 MB RAM vs 1.2 GB Chrome)
  * - 5-15 second full history sync (all chats, messages, exact Unix timestamps, exact fromMe)
  * - Real DP profile pictures + inline images, videos, voice notes & documents
@@ -810,8 +810,8 @@ async function handleSelfChatCommand(waMsg, info) {
   if (processedSelfMsgIds.has(info.id)) return;
   processedSelfMsgIds.add(info.id);
 
-  // Never reply to our own Q1 responses
-  if (info.body.startsWith('âš¡ Q1:') || info.body.startsWith('[Q1]')) return;
+  // Never reply to our own Qone responses
+  if (info.body.startsWith('âš¡ Qone:') || info.body.startsWith('[Qone]')) return;
 
   // Never reply to historical messages older than 2 minutes
   const ageMs = Date.now() - Date.parse(info.timestamp);
@@ -868,7 +868,7 @@ async function handleSelfChatCommand(waMsg, info) {
     (agentRes.ok ? '' : `Agent temporarily unavailable (${agentRes.status}).`);
 
   if (reply && sock && waLoggedIn) {
-    await sock.sendMessage(jid, { text: `âš¡ Q1: ${reply}` });
+    await sock.sendMessage(jid, { text: `âš¡ Qone: ${reply}` });
     stats.messagesHandled++;
     lastActivityAt = new Date().toISOString();
     log(`Replied instantly in (You) self-chat (${reply.length} chars).`);
@@ -1210,7 +1210,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  log(`Q1 Native Baileys Worker listening on http://127.0.0.1:${PORT} (App API on :${APP_PORT})`);
+  log(`Qone Native Baileys Worker listening on http://127.0.0.1:${PORT} (App API on :${APP_PORT})`);
   connectBaileys();
 });
 
