@@ -323,8 +323,10 @@ export default function Q1LandingPage() {
         </div>
       </section>
 
-      <footer className="border-t border-[#E5E7EB] bg-white px-6 py-8 text-center text-xs text-[#6B7280]">
-        Â© {new Date().getFullYear()} Qone by QuantumWeave AI / BrandMint AI Â· All rights reserved.
+      <footer className="border-t border-[#E5E7EB] bg-white px-6 py-8 text-center text-xs text-[#6B7280] flex flex-wrap items-center justify-center gap-4">
+        <span>&copy; {new Date().getFullYear()} Qone by QuantumWeave AI / BrandMint AI &middot; All rights reserved.</span>
+        <Link href="/privacy" className="underline hover:text-[#111827] transition-colors">Privacy Policy</Link>
+        <Link href="/terms" className="underline hover:text-[#111827] transition-colors">Terms of Service</Link>
       </footer>
     </div>
   );
