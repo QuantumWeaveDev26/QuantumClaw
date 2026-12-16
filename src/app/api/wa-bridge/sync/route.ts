@@ -218,11 +218,9 @@ export async function POST(req: NextRequest) {
 
   workspace.chats = Array.from(existingById.values())
     .sort((a, b) => {
-      const aHas = typeof a.inboxOrder === 'number';
-      const bHas = typeof b.inboxOrder === 'number';
-      if (aHas && bHas) return (a.inboxOrder as number) - (b.inboxOrder as number);
-      if (aHas) return -1;
-      if (bHas) return 1;
+      const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
+      const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;
+      if (aSelf !== bSelf) return bSelf - aSelf;
       return Date.parse(b.lastTimestamp || '0') - Date.parse(a.lastTimestamp || '0');
     })
     .slice(0, 1000);

@@ -243,7 +243,10 @@ function unwrapMessageContent(msg) {
   if (m.ephemeralMessage?.message) m = m.ephemeralMessage.message;
   if (m.viewOnceMessage?.message) m = m.viewOnceMessage.message;
   if (m.viewOnceMessageV2?.message) m = m.viewOnceMessageV2.message;
+  if (m.viewOnceMessageV2Extension?.message) m = m.viewOnceMessageV2Extension.message;
   if (m.documentWithCaptionMessage?.message) m = m.documentWithCaptionMessage.message;
+  if (m.editedMessage?.message) m = m.editedMessage.message;
+  if (m.protocolMessage?.editedMessage) m = m.protocolMessage.editedMessage;
   return m;
 }
 
@@ -303,6 +306,21 @@ function extractMessageInfo(waMsg) {
   } else if (content.pollCreationMessage || content.pollCreationMessageV3) {
     const p = content.pollCreationMessage || content.pollCreationMessageV3;
     body = `[Poll: ${p.name || 'Poll'}]`;
+  } else if (content.templateMessage) {
+    const hydrated =
+      content.templateMessage.hydratedTemplate ||
+      content.templateMessage.hydratedFourRowTemplate ||
+      {};
+    body = String(hydrated.hydratedContentText || hydrated.hydratedTitleText || '[Template message]').trim();
+  } else if (content.interactiveMessage) {
+    const im = content.interactiveMessage;
+    body = String(im.body?.text || im.header?.title || im.footer?.text || '[Interactive message]').trim();
+  } else if (content.buttonsMessage) {
+    body = String(content.buttonsMessage.contentText || content.buttonsMessage.text || '[Button message]').trim();
+  } else if (content.listMessage) {
+    body = String(content.listMessage.description || content.listMessage.title || '[List message]').trim();
+  } else if (content.albumMessage) {
+    body = '[Photo Album]';
   }
 
   if (!body) return null;
@@ -436,7 +454,12 @@ function ensureChatRecord(jid, extra = {}) {
   let rec = chatsByJid.get(jid);
   if (!rec) {
     const isGroup = jid.endsWith('@g.us');
-    const phone = isGroup ? '' : jidToPhone(jid);
+    const rawDigits = isGroup ? '' : jidToPhone(jid);
+    const phone = jid.endsWith('@lid')
+      ? (lidToPnJid.get(jid) ? jidToPhone(lidToPnJid.get(jid)) : '')
+      : rawDigits.length <= 13
+        ? rawDigits
+        : '';
     rec = {
       jid,
       id: chatIdFromJid(jid),
@@ -452,6 +475,9 @@ function ensureChatRecord(jid, extra = {}) {
   } else {
     if (extra.name && (!rec.name || rec.name.startsWith('+'))) {
       rec.name = resolveChatName(jid, extra.name);
+    }
+    if (!rec.phone && jid.endsWith('@lid') && lidToPnJid.get(jid)) {
+      rec.phone = jidToPhone(lidToPnJid.get(jid));
     }
     if (extra.conversationTimestamp && Number(extra.conversationTimestamp) > rec.conversationTimestamp) {
       rec.conversationTimestamp = Number(extra.conversationTimestamp);
@@ -1019,6 +1045,23 @@ async function connectBaileys() {
       }
     });
 
+    // Baileys v7 LID <-> Phone Number real-time mapping event!
+    sock.ev.on('lid-mapping.update', (mapping) => {
+      try {
+        const items = Array.isArray(mapping) ? mapping : [mapping];
+        for (const item of items) {
+          if (item?.lid && item?.pn) {
+            const lid = String(item.lid).includes('@') ? String(item.lid) : `${item.lid}@lid`;
+            const pn = String(item.pn).includes('@') ? String(item.pn) : `${normalizePhone(item.pn)}@s.whatsapp.net`;
+            registerContactMapping({ id: lid, phoneNumber: normalizePhone(pn) });
+          }
+        }
+        saveContactsCache();
+      } catch {
+        // non-fatal
+      }
+    });
+
     // Instant native full history sync directly from WhatsApp servers!
     sock.ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
       syncProgress.syncing = true;
@@ -1027,11 +1070,18 @@ async function connectBaileys() {
       for (const c of contacts || []) {
         registerContactMapping(c);
       }
+      for (const ch of chats || []) {
+        if (ch?.lidJid && ch?.pnJid) {
+          registerContactMapping({ id: ch.lidJid, phoneNumber: jidToPhone(ch.pnJid), name: ch.name });
+        } else if (ch?.id?.endsWith('@lid') && ch?.pnJid) {
+          registerContactMapping({ id: ch.id, phoneNumber: jidToPhone(ch.pnJid), name: ch.name });
+        }
+      }
       saveContactsCache();
 
       for (const ch of chats || []) {
         if (!ch?.id || isIgnorableJid(ch.id)) continue;
-        const resolvedId = canonicalJid(ch.id);
+        const resolvedId = canonicalJid(ch.id, ch.pnJid || '');
         ensureChatRecord(resolvedId, {
           name: ch.name || '',
           conversationTimestamp: Number(ch.conversationTimestamp || 0),
@@ -1130,6 +1180,12 @@ async function resetSession() {
     currentQrPng = null;
     chatsByJid.clear();
     contactsByJid.clear();
+    lidToPnJid.clear();
+    try {
+      if (fs.existsSync(CONTACTS_CACHE_PATH)) fs.unlinkSync(CONTACTS_CACHE_PATH);
+    } catch {
+      // ignore
+    }
     fs.rmSync(AUTH_DIR, { recursive: true, force: true });
     fs.mkdirSync(AUTH_DIR, { recursive: true });
   } finally {
