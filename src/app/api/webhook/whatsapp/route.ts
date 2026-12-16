@@ -184,9 +184,12 @@ export async function POST(req: NextRequest) {
 
         if (!incomingText) continue;
 
+        const nowIso = new Date().toISOString();
+        const userTextForMemory = isVoiceNote ? `[Voice Note] ${incomingText}` : incomingText;
+
         const result = await runQuantumClawAgent({
           state,
-          prompt: isVoiceNote ? `[Voice Note] ${incomingText}` : incomingText,
+          prompt: userTextForMemory,
           senderName: senderProfileName || state.settings.ownerName,
           senderPhone: fromPhone,
           source: 'self_chat',
@@ -208,9 +211,17 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        if (result.mutated || result.createdApproval) {
-          saveWorkspace(state);
+        // Persist multi-turn conversation memory so follow-ups ("1", "Pavana Office", "yes") work naturally
+        if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+        state.agentHistory.push(
+          { role: 'user', text: userTextForMemory.slice(0, 600), time: nowIso },
+          { role: 'assistant', text: (outboundText || '').slice(0, 900), time: new Date().toISOString() }
+        );
+        if (state.agentHistory.length > 24) {
+          state.agentHistory = state.agentHistory.slice(-24);
         }
+
+        saveWorkspace(state);
       }
     }
   }

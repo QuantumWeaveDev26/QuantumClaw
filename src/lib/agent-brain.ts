@@ -19,6 +19,31 @@ const WORKER_SEND_URL = process.env.WA_WORKER_URL
   : 'http://127.0.0.1:3011/send-direct';
 
 const DEFAULT_N8N_ROUTER_URL = 'https://n8n.srv1871828.hstgr.cloud/webhook/qone-router';
+const QONE_BOT_PHONES = new Set([
+  '9187951540',
+  '919187951540',
+  (process.env.META_WA_BOT_PHONE || '').replace(/\D/g, ''),
+].filter(Boolean));
+
+function isQoneSelfBotOrOwner(state: ClawWorkspace, phone: string): boolean {
+  const digits = normalizeDigits(phone);
+  if (!digits) return false;
+  const last10 = digits.slice(-10);
+  for (const bot of QONE_BOT_PHONES) {
+    if (bot.slice(-10) === last10) return true;
+  }
+  const ownerDigits = normalizeDigits(state.settings.ownerPhone || '');
+  if (ownerDigits.length >= 10 && ownerDigits.slice(-10) === last10) return true;
+  return false;
+}
+
+function buildConversationHistoryBlock(state: ClawWorkspace): string {
+  const recent = (state.agentHistory || []).slice(-10);
+  if (recent.length === 0) return '';
+  return recent
+    .map((m) => `${m.role === 'user' ? 'User' : 'Qone'}: ${m.text.replace(/\s+/g, ' ').slice(0, 320)}`)
+    .join('\n');
+}
 
 interface N8nRouterResponse {
   ok?: boolean;
@@ -45,8 +70,10 @@ async function callN8nMultiAgentRouter(params: {
 
   const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
-  // Pass top matching contacts (plus top 15 recent 1-to-1 contacts) so the Drafting Agent can resolve names accurately
-  const words = params.prompt
+  // Pass top matching contacts (plus top 15 recent 1-to-1 contacts), NEVER including Qone's own bot number
+  const historyBlock = buildConversationHistoryBlock(params.state);
+  const searchSource = `${params.prompt} ${historyBlock.slice(-400)}`;
+  const words = searchSource
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
@@ -54,12 +81,15 @@ async function callN8nMultiAgentRouter(params: {
   const contactMap = new Map<string, { name: string; phone: string; isGroup: boolean }>();
   for (const w of words) {
     for (const c of findMatchingChats(params.state, w)) {
+      if (isQoneSelfBotOrOwner(params.state, c.phone || '')) continue;
       if (!contactMap.has(c.id)) {
         contactMap.set(c.id, { name: c.name, phone: c.phone || '', isGroup: Boolean(c.isGroup) });
       }
     }
   }
-  for (const c of params.state.chats.filter((ch) => ch.permission !== 'blocked' && !ch.isGroup).slice(0, 15)) {
+  for (const c of params.state.chats
+    .filter((ch) => ch.permission !== 'blocked' && !ch.isGroup && !isQoneSelfBotOrOwner(params.state, ch.phone || ''))
+    .slice(0, 15)) {
     if (!contactMap.has(c.id)) {
       contactMap.set(c.id, { name: c.name, phone: c.phone || '', isGroup: false });
     }
@@ -75,6 +105,7 @@ async function callN8nMultiAgentRouter(params: {
         prompt: params.prompt,
         ownerName: params.state.settings.ownerName,
         todayIst,
+        conversationHistory: historyBlock,
         whatsappHistory: params.whatsappHistory,
         workspaceContext: params.workspaceContext,
         contacts: Array.from(contactMap.values()).slice(0, 25),
@@ -186,6 +217,7 @@ function findMatchingChats(state: ClawWorkspace, target: string): ClawChat[] {
   const scored: Array<{ chat: ClawChat; score: number }> = [];
   for (const c of state.chats) {
     if (c.permission === 'blocked') continue;
+    if (isQoneSelfBotOrOwner(state, c.phone || '')) continue;
     const nameLower = c.name.toLowerCase();
     const phoneDigits = normalizeDigits(c.phone || '');
     let score = 0;
@@ -1336,9 +1368,15 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // 1. Approve pending draft
+  // 1. Approve pending draft (supports approve, send, 👍, ✅, and "yes"/"ok"/"confirm" when a pending draft was created recently)
+  const latestPendingDraft = state.approvals.find((a) => a.status === 'pending');
+  const hasRecentPendingDraft = Boolean(
+    latestPendingDraft &&
+      Date.now() - Date.parse(latestPendingDraft.createdAt || '0') < 15 * 60 * 1000
+  );
   if (
-    /^(approve|send|yes\s*send|👍|✅|ok\s*send)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)
+    /^(approve|send|send\s+it|yes\s*send|👍|✅|ok\s*send)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt) ||
+    (hasRecentPendingDraft && /^(yes|y|ok|okay|confirm|go\s+ahead|sure|do\s+it)$/i.test(cleanPrompt))
   ) {
     if (state.settings.globalSendPolicy === 'never') {
       return {
