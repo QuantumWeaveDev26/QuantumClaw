@@ -205,6 +205,13 @@ async function fetchJson(url, options = {}, timeoutMs = 20000) {
   }
 }
 
+function isMaskedOrPhoneName(name) {
+  const n = String(name || '').trim();
+  if (!n) return true;
+  if (/^\+?[\d\s\-()∙•·*]+$/.test(n)) return true;
+  return false;
+}
+
 function resolveChatName(jid, fallbackName = '') {
   if (isSelfJid(jid)) {
     const ws = readWorkspaceLocal();
@@ -215,9 +222,22 @@ function resolveChatName(jid, fallbackName = '') {
     return groupNamesByJid.get(jid) || fallbackName || jid.split('@')[0];
   }
   const c = contactsByJid.get(jid);
-  const best = c?.name || c?.verifiedName || c?.notify || fallbackName;
-  if (best && best.trim()) return best.trim();
-  const phone = jidToPhone(jid);
+  const lidAlt = c?.lid ? contactsByJid.get(c.lid) : undefined;
+  const pnAlt = lidToPnJid.get(jid) ? contactsByJid.get(lidToPnJid.get(jid)) : undefined;
+  const candidates = [
+    c?.name,
+    pnAlt?.name,
+    lidAlt?.name,
+    c?.verifiedName,
+    pnAlt?.verifiedName,
+    c?.notify,
+    pnAlt?.notify,
+    fallbackName,
+  ];
+  for (const cand of candidates) {
+    if (cand && !isMaskedOrPhoneName(cand)) return String(cand).trim();
+  }
+  const phone = jidToPhone(lidToPnJid.get(jid) || jid);
   return phone ? `+${phone}` : jid.split('@')[0];
 }
 
@@ -796,14 +816,30 @@ async function flushAllChatsToApp() {
     };
   });
 
-  if (payloadChats.length === 0) return { ok: true, syncedCount: 0 };
+  // Build full saved address-book contacts list from contactsByJid (so Qone knows EVERY saved number!)
+  const contactsMap = new Map();
+  for (const [jid, c] of contactsByJid.entries()) {
+    if (jid.endsWith('@g.us')) continue;
+    const resolved = canonicalJid(jid);
+    const phone = resolved.endsWith('@s.whatsapp.net') ? jidToPhone(resolved) : normalizePhone(c?.phoneNumber || '');
+    const bestName =
+      (c?.name && !isMaskedOrPhoneName(c.name) ? c.name.trim() : '') ||
+      (c?.verifiedName && !isMaskedOrPhoneName(c.verifiedName) ? c.verifiedName.trim() : '') ||
+      (c?.notify && !isMaskedOrPhoneName(c.notify) ? c.notify.trim() : '');
+    if (phone.length >= 10 && phone.length <= 13 && bestName) {
+      contactsMap.set(phone, bestName);
+    }
+  }
+  const payloadContacts = Array.from(contactsMap.entries()).map(([phone, name]) => ({ phone, name }));
+
+  if (payloadChats.length === 0 && payloadContacts.length === 0) return { ok: true, syncedCount: 0 };
 
   const res = await fetchJson(
     `${APP_BASE_URL}/api/wa-bridge/sync`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chats: payloadChats }),
+      body: JSON.stringify({ chats: payloadChats, contacts: payloadContacts }),
     },
     30000
   );
@@ -957,7 +993,8 @@ async function handleSelfChatCommand(waMsg, info) {
 
 async function sendDirectMessage(phone, message) {
   if (!sock || !waLoggedIn) throw new Error('WhatsApp is not connected yet');
-  const cleanPhone = normalizePhone(phone);
+  let cleanPhone = normalizePhone(phone);
+  if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
   const text = String(message || '').trim();
   if (!cleanPhone) throw new Error('Valid phone number is required');
   if (!text) throw new Error('Message text is required');
@@ -1121,8 +1158,24 @@ async function connectBaileys() {
       for (const c of contacts || []) {
         registerContactMapping(c);
       }
+      for (const rec of chatsByJid.values()) {
+        const refreshed = resolveChatName(rec.jid, rec.name);
+        if (refreshed && !isMaskedOrPhoneName(refreshed)) rec.name = refreshed;
+      }
       saveContactsCache();
-      scheduleFlushToApp(2000);
+      scheduleFlushToApp(1500);
+    });
+
+    sock.ev.on('contacts.update', (updates) => {
+      for (const c of updates || []) {
+        registerContactMapping(c);
+      }
+      for (const rec of chatsByJid.values()) {
+        const refreshed = resolveChatName(rec.jid, rec.name);
+        if (refreshed && !isMaskedOrPhoneName(refreshed)) rec.name = refreshed;
+      }
+      saveContactsCache();
+      scheduleFlushToApp(1500);
     });
 
     sock.ev.on('chats.upsert', (chats) => {

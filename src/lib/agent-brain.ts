@@ -86,6 +86,20 @@ async function callN8nMultiAgentRouter(params: {
         contactMap.set(c.id, { name: c.name, phone: c.phone || '', isGroup: Boolean(c.isGroup) });
       }
     }
+    // Also search the full synced WhatsApp address book (even contacts with no recent chat!)
+    const wLower = w.toLowerCase();
+    for (const saved of params.state.contacts || []) {
+      if (isQoneSelfBotOrOwner(params.state, saved.phone)) continue;
+      const nmLower = saved.name.toLowerCase();
+      if (
+        nmLower.includes(wLower) ||
+        nmLower.split(/[^a-z0-9]+/).some((tok) => tok.length >= 3 && editDistance(wLower, tok) <= 1)
+      ) {
+        if (!contactMap.has(saved.phone)) {
+          contactMap.set(saved.phone, { name: saved.name, phone: saved.phone, isGroup: false });
+        }
+      }
+    }
   }
   for (const c of params.state.chats
     .filter((ch) => ch.permission !== 'blocked' && !ch.isGroup && !isQoneSelfBotOrOwner(params.state, ch.phone || ''))
@@ -187,6 +201,12 @@ function formatIstNow(): string {
 
 function normalizeDigits(val: string): string {
   return val.replace(/\D/g, '');
+}
+
+function normalizeWhatsAppPhone(val: string): string {
+  const d = val.replace(/\D/g, '');
+  if (d.length === 10) return `91${d}`;
+  return d;
 }
 
 function editDistance(a: string, b: string): number {
@@ -2004,8 +2024,20 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
             };
           }
 
-          const digits = normalizeDigits(n8nRes.targetPhone || matchedChat?.phone || rawTarget);
-          const targetName = matchedChat?.name || rawTarget;
+          const savedContact = (state.contacts || []).find(
+            (c) =>
+              c.name.toLowerCase() === rawTarget.toLowerCase() ||
+              c.name.toLowerCase().includes(rawTarget.toLowerCase()) ||
+              (normalizeDigits(n8nRes.targetPhone || '').length >= 10 &&
+                c.phone.endsWith(normalizeDigits(n8nRes.targetPhone || '').slice(-10)))
+          );
+          const digits = normalizeWhatsAppPhone(
+            n8nRes.targetPhone || matchedChat?.phone || savedContact?.phone || rawTarget
+          );
+          const targetName =
+            (savedContact?.name) ||
+            (matchedChat?.name && !/^\+?[\d\s\-()∙•·*]+$/.test(matchedChat.name) ? matchedChat.name : '') ||
+            rawTarget;
           if (!digits || digits.length < 7) {
             return {
               reply: `I drafted your message for *${targetName}*, but I don't have their WhatsApp phone number synced yet. Please reply with their phone number or exact saved contact name.`,

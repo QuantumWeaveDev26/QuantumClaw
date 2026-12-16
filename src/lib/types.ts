@@ -194,6 +194,7 @@ export interface ClawSettings {
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
+  contacts?: { name: string; phone: string }[];
   matters?: ClawMatter[];
   approvals: ApprovalDraft[];
   missions: ClawMission[];

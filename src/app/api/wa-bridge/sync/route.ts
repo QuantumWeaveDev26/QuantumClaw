@@ -74,16 +74,48 @@ function normalizeChatId(chat: IncomingChatPayload): string {
   return `chat-${slug || 'unknown'}`;
 }
 
+function isMaskedOrPhoneName(name?: string): boolean {
+  const n = (name || '').trim();
+  if (!n) return true;
+  if (/^\+?[\d\s\-()∙•·*]+$/.test(n)) return true;
+  return false;
+}
+
 export async function POST(req: NextRequest) {
-  let payload: { chats?: IncomingChatPayload[] } = {};
+  let payload: { chats?: IncomingChatPayload[]; contacts?: { name?: string; phone?: string }[] } = {};
   try {
-    payload = (await req.json()) as { chats?: IncomingChatPayload[] };
+    payload = (await req.json()) as {
+      chats?: IncomingChatPayload[];
+      contacts?: { name?: string; phone?: string }[];
+    };
   } catch {
     return NextResponse.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
   }
 
   const incoming = Array.isArray(payload.chats) ? payload.chats : [];
+  const incomingContacts = Array.isArray(payload.contacts) ? payload.contacts : [];
   const workspace = getWorkspace();
+
+  // Merge full WhatsApp saved address-book contacts so Qone knows EVERY saved number on your phone!
+  const contactByPhone = new Map<string, string>();
+  for (const c of workspace.contacts || []) {
+    const p = String(c.phone || '').replace(/[^\d]/g, '');
+    if (p.length >= 10 && p.length <= 13 && c.name && !isMaskedOrPhoneName(c.name)) {
+      contactByPhone.set(p, c.name.trim());
+    }
+  }
+  for (const c of incomingContacts) {
+    const p = String(c.phone || '').replace(/[^\d]/g, '');
+    if (p.length >= 10 && p.length <= 13 && c.name && !isMaskedOrPhoneName(c.name)) {
+      contactByPhone.set(p, c.name.trim());
+    }
+  }
+  if (contactByPhone.size > 0) {
+    workspace.contacts = Array.from(contactByPhone.entries()).map(([phone, name]) => ({
+      phone,
+      name,
+    }));
+  }
 
   const existingById = new Map<string, ClawChat>();
   for (const chat of workspace.chats) {
@@ -108,8 +140,17 @@ export async function POST(req: NextRequest) {
       continue;
     }
 
-    const name = String(raw.name || existing?.name || id).trim();
     const phone = String(raw.phone || existing?.phone || '').replace(/[^\d]/g, '');
+    const savedContactName = phone ? contactByPhone.get(phone) : undefined;
+    const rawName = String(raw.name || '').trim();
+    const existingName = String(existing?.name || '').trim();
+    const name =
+      (savedContactName && !isMaskedOrPhoneName(savedContactName) ? savedContactName : '') ||
+      (rawName && !isMaskedOrPhoneName(rawName) ? rawName : '') ||
+      (existingName && !isMaskedOrPhoneName(existingName) ? existingName : '') ||
+      rawName ||
+      existingName ||
+      id;
     const hasFullMessages = Array.isArray(raw.messages) && raw.messages.length > 0;
 
     // When full history arrives, treat the freshly extracted messages as authoritative
@@ -214,6 +255,14 @@ export async function POST(req: NextRequest) {
     }
 
     syncedCount++;
+  }
+
+  // Backfill real saved contact names onto ALL existing chats that still have masked "+91∙∙∙∙∙∙∙∙XX" names!
+  for (const chat of existingById.values()) {
+    if (!chat.isGroup && chat.phone && isMaskedOrPhoneName(chat.name)) {
+      const saved = contactByPhone.get(chat.phone.replace(/[^\d]/g, ''));
+      if (saved) chat.name = saved;
+    }
   }
 
   workspace.chats = Array.from(existingById.values())
