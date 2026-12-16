@@ -1,49 +1,49 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace } from '@/lib/store';
-import { exchangeGoogleAuthCode } from '@/lib/google-workspace';
-import { dispatchWhatsAppSend } from '@/lib/agent-brain';
+import { exchangeGoogleAuthCode, getGoogleOAuthConfig } from '@/lib/google-workspace';
+import { sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
+  const state = getWorkspace();
+  const { baseUrl } = getGoogleOAuthConfig(state, req.nextUrl.origin);
   const code = req.nextUrl.searchParams.get('code');
   const oauthError = req.nextUrl.searchParams.get('error');
 
   if (oauthError || !code) {
     return NextResponse.redirect(
-      new URL(`/today?google_error=${encodeURIComponent(oauthError || 'missing_code')}`, req.nextUrl.origin)
+      new URL(`/today?google_error=${encodeURIComponent(oauthError || 'missing_code')}`, baseUrl)
     );
   }
 
-  const state = getWorkspace();
-  const result = await exchangeGoogleAuthCode(state, code, req.nextUrl.origin);
+  const result = await exchangeGoogleAuthCode(state, code, baseUrl);
 
   if (!result.ok) {
     return NextResponse.redirect(
-      new URL(`/today?google_error=${encodeURIComponent(result.error || 'oauth_failed')}`, req.nextUrl.origin)
+      new URL(`/today?google_error=${encodeURIComponent(result.error || 'oauth_failed')}`, baseUrl)
     );
   }
 
-  // Send confirmation right inside the owner's WhatsApp self-chat!
+  // Send confirmation directly via Qone WhatsApp Business bot (+91 91879 51540)
   const ownerPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
   if (ownerPhone) {
     const confirmMsg = [
-      `âš¡ Qone: Google Account Connected!`,
-      result.email ? `â€¢ Account: ${result.email}` : '',
-      `â€¢ Ready: Gmail, Google Sheets, Google Calendar & Google Drive`,
+      `⚡ *Qone: Google Account Connected!*`,
+      result.email ? `• Account: ${result.email}` : '',
+      `• Ready: Gmail, Google Sheets, Google Calendar, Drive & Contacts`,
       '',
       `Try texting me:`,
-      `â€¢ "check my unread emails"`,
-      `â€¢ "send email to name@company.com subject Hello saying ..."` + ` (always asks your approval first!)`,
-      `â€¢ "list my google sheets"`,
-      `â€¢ "what is on my calendar today?"`,
-      `â€¢ "find <file> in drive"`,
+      `• "check my unread emails"`,
+      `• "send a test email to name@company.com" (always asks your approval first!)`,
+      `• "book a meeting tomorrow at 4 PM with Google Meet"`,
+      `• "list my google sheets"`,
     ]
       .filter(Boolean)
       .join('\n');
 
-    await dispatchWhatsAppSend(ownerPhone, confirmMsg).catch(() => {});
+    await sendMetaCloudProactive(ownerPhone, confirmMsg).catch(() => {});
   }
 
-  return NextResponse.redirect(new URL('/today?google_connected=1', req.nextUrl.origin));
+  return NextResponse.redirect(new URL('/today?google_connected=1', baseUrl));
 }
