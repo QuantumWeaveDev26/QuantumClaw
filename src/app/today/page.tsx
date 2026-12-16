@@ -246,7 +246,7 @@ function formatMessageDateTime(ts?: string): string {
 }
 
 function formatDateLabel(ts?: string): string {
-  if (!ts) return '—';
+  if (!ts) return 'â€”';
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return ts;
   return d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
@@ -407,7 +407,7 @@ function QuantumClawMark({ size = 34 }: { size?: number }) {
   );
 }
 
-export default function QuantumClawApp() {
+export default function Q1App() {
   const [workspace, setWorkspace] = useState<ClawWorkspace | null>(null);
   const [bridge, setBridge] = useState<BridgeStatus>({
     running: false,
@@ -903,7 +903,7 @@ export default function QuantumClawApp() {
         showToast(`Sent to ${chat.name}`, 'success');
         await fetchWorkspace();
       } else {
-        showToast('WhatsApp bridge is offline — message not sent', 'error');
+        showToast('WhatsApp bridge is offline â€” message not sent', 'error');
       }
     } finally {
       setSendingReply(false);
@@ -1162,7 +1162,7 @@ export default function QuantumClawApp() {
       alias: vaultForm.alias.trim(),
       origin: vaultForm.origin.trim(),
       username: vaultForm.username.trim(),
-      passwordMasked: '••••••••••••',
+      passwordMasked: 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢',
       createdAt: new Date().toISOString(),
     };
     await mutateWorkspace(
@@ -1298,7 +1298,7 @@ export default function QuantumClawApp() {
       <div className="h-screen w-screen bg-white flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm text-[#6B7280]">
           <Loader2 className="w-4 h-4 animate-spin text-[#111827]" />
-          <span>Loading QuantumClaw…</span>
+          <span>Loading Q1â€¦</span>
         </div>
       </div>
     );
@@ -1313,7 +1313,7 @@ export default function QuantumClawApp() {
           <button
             type="button"
             onClick={() => setActiveTab('today')}
-            title="QuantumClaw — Today & Self-Chat"
+            title="Q1 â€” Today & Self-Chat"
             className="hover:opacity-90 transition-opacity cursor-pointer"
           >
             <QuantumClawMark size={36} />
@@ -1407,12 +1407,12 @@ export default function QuantumClawApp() {
               </p>
               <div className="space-y-2 text-[11px]">
                 {[
-                  { cmd: '/qclaw briefing', desc: 'Instant Needs you & mission digest' },
-                  { cmd: '/qclaw draft <name> <msg>', desc: 'Queue an approval-first reply' },
-                  { cmd: '/qclaw approve', desc: 'Send latest pending draft' },
-                  { cmd: '/qclaw reject', desc: 'Discard latest pending draft' },
-                  { cmd: '/qclaw mission <goal>', desc: 'Create an autonomous follow-up' },
-                  { cmd: '/qclaw status', desc: 'Check bridge & pending count' },
+                  { cmd: '/q1 briefing', desc: 'Instant Needs you & mission digest' },
+                  { cmd: '/q1 draft <name> <msg>', desc: 'Queue an approval-first reply' },
+                  { cmd: '/q1 approve', desc: 'Send latest pending draft' },
+                  { cmd: '/q1 reject', desc: 'Discard latest pending draft' },
+                  { cmd: '/q1 mission <goal>', desc: 'Create an autonomous follow-up' },
+                  { cmd: '/q1 status', desc: 'Check bridge & pending count' },
                 ].map((row) => (
                   <div
                     key={row.cmd}
@@ -1437,14 +1437,14 @@ export default function QuantumClawApp() {
           <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E5E7EB] flex items-center justify-between text-xs shrink-0">
             <div className="flex items-center gap-2 text-[#6B7280]">
               <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span>Preview mode — WhatsApp is not linked yet.</span>
+              <span>Preview mode â€” WhatsApp is not linked yet.</span>
             </div>
             <button
               type="button"
               onClick={() => setPreviewWorkspace(false)}
               className="text-[#111827] font-medium hover:underline cursor-pointer"
             >
-              Link WhatsApp →
+              Link WhatsApp â†’
             </button>
           </div>
         )}
@@ -1521,7 +1521,7 @@ export default function QuantumClawApp() {
                     Scan QR with WhatsApp
                   </h1>
                   <p className="text-sm text-[#6B7280] mt-1.5 leading-relaxed">
-                    Open WhatsApp → Linked Devices → Link a Device to connect{' '}
+                    Open WhatsApp â†’ Linked Devices â†’ Link a Device to connect{' '}
                     <span className="text-[#111827] font-medium">
                       +{workspace?.settings?.ownerPhone || `${countryCode.replace('+', '')}${phoneInput}`}
                     </span>
@@ -1541,7 +1541,7 @@ export default function QuantumClawApp() {
                       <div className="text-center px-3">
                         <Loader2 className="w-5 h-5 animate-spin text-[#6B7280] mx-auto mb-2" />
                         <p className="text-xs text-[#6B7280]">
-                          Waiting for WhatsApp QR from local worker…
+                          Waiting for WhatsApp QR from local workerâ€¦
                         </p>
                         <button
                           type="button"
@@ -1593,7 +1593,7 @@ export default function QuantumClawApp() {
                     onClick={() => setOnboardingStep('phone')}
                     className="mt-3 w-full text-center text-xs text-[#6B7280] hover:text-[#111827] cursor-pointer"
                   >
-                    ← Change phone number
+                    â† Change phone number
                   </button>
                 </div>
               )}
@@ -1604,7 +1604,7 @@ export default function QuantumClawApp() {
               onClick={() => setPreviewWorkspace(true)}
               className="mt-5 text-xs text-[#6B7280] hover:text-[#111827] transition-colors cursor-pointer"
             >
-              Preview workspace anyway →
+              Preview workspace anyway â†’
             </button>
           </div>
         ) : null}
@@ -1627,7 +1627,7 @@ export default function QuantumClawApp() {
                     className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Sparkles className={`w-3 h-3 ${extractingMatters ? 'animate-spin' : ''}`} />
-                    {extractingMatters ? 'Scanning…' : 'Refresh'}
+                    {extractingMatters ? 'Scanningâ€¦' : 'Refresh'}
                   </button>
                 </div>
 
@@ -1686,7 +1686,7 @@ export default function QuantumClawApp() {
 
               {/* Pinned Self-Chat + AI-Extracted Matters */}
               <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
-                {/* Pinned QuantumClaw Self-Chat */}
+                {/* Pinned Q1 Self-Chat */}
                 {(() => {
                   const selfChat = chats.find((c) => c.name.toLowerCase().includes('(you)'));
                   if (!selfChat) return null;
@@ -1702,8 +1702,8 @@ export default function QuantumClawApp() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13px] font-semibold text-[#111827] truncate flex items-center gap-1.5">
-                            QuantumClaw
-                            <span className="text-[10px] text-[#9CA3AF]">📌</span>
+                            Q1
+                            <span className="text-[10px] text-[#9CA3AF]">ðŸ“Œ</span>
                           </span>
                           <span className="text-[11px] text-[#9CA3AF] shrink-0">
                             {formatShortTime(selfChat.lastTimestamp)}
@@ -1742,7 +1742,7 @@ export default function QuantumClawApp() {
                         <Sparkles className="w-6 h-6 text-[#9CA3AF] mx-auto mb-2" />
                         <p className="text-xs font-medium text-[#111827]">No matters scanned yet</p>
                         <p className="text-[11px] text-[#6B7280] mt-1">
-                          Click Refresh to let QuantumClaw scan your WhatsApp chats and extract only what needs you.
+                          Click Refresh to let Q1 scan your WhatsApp chats and extract only what needs you.
                         </p>
                         <button
                           type="button"
@@ -1826,7 +1826,7 @@ export default function QuantumClawApp() {
                             <span className="text-[10px] shrink-0 flex items-center gap-1">
                               {matter.dueLabel && (
                                 <span className="font-medium text-amber-700">
-                                  {matter.dueLabel} ·
+                                  {matter.dueLabel} Â·
                                 </span>
                               )}
                               <span className="text-[#9CA3AF]">
@@ -2037,7 +2037,7 @@ export default function QuantumClawApp() {
                             handleSendReply(selectedChat, replyText, () => setReplyText(''));
                           }
                         }}
-                        placeholder={`Reply to ${selectedChat.name} on WhatsApp…`}
+                        placeholder={`Reply to ${selectedChat.name} on WhatsAppâ€¦`}
                         className="flex-1 resize-none rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] px-3.5 py-2.5 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                       />
                       <button
@@ -2072,19 +2072,19 @@ export default function QuantumClawApp() {
                   </div>
                   <h2 className="text-sm font-semibold text-[#111827]">Your inbox is clear</h2>
                   <p className="text-xs text-[#6B7280] mt-1 max-w-xs">
-                    Select a conversation on the left or ask QuantumClaw Assistant on the right to draft messages, check commitments, or start a mission.
+                    Select a conversation on the left or ask Q1 Assistant on the right to draft messages, check commitments, or start a mission.
                   </p>
                 </div>
               )}
             </section>
 
-            {/* RIGHT PANE (~320px): QUANTUMCLAW ASSISTANT */}
+            {/* RIGHT PANE (~320px): Q1 ASSISTANT */}
             <aside className="w-[320px] shrink-0 border-l border-[#E5E7EB] bg-[#F8F9FA] flex flex-col min-h-0">
               <div className="h-14 px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-[#10B981]" />
                   <span className="text-[13px] font-semibold text-[#111827]">
-                    QuantumClaw Assistant
+                    Q1 Assistant
                   </span>
                 </div>
                 <span className="text-[11px] text-[#6B7280]">
@@ -2171,7 +2171,7 @@ export default function QuantumClawApp() {
               <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
                 {agentHistory.length === 0 ? (
                   <div className="py-6 text-center px-3">
-                    <p className="text-xs font-medium text-[#111827]">Ask QuantumClaw</p>
+                    <p className="text-xs font-medium text-[#111827]">Ask Q1</p>
                     <p className="text-[11px] text-[#6B7280] mt-1 leading-relaxed">
                       Draft a reply for this chat, summarize commitments, or spin up a follow-up mission.
                     </p>
@@ -2209,8 +2209,8 @@ export default function QuantumClawApp() {
                     onChange={(e) => setAssistantInput(e.target.value)}
                     placeholder={
                       selectedChat
-                        ? `Ask about ${selectedChat.name}…`
-                        : 'Ask QuantumClaw anything…'
+                        ? `Ask about ${selectedChat.name}â€¦`
+                        : 'Ask Q1 anythingâ€¦'
                     }
                     className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                   />
@@ -2256,7 +2256,7 @@ export default function QuantumClawApp() {
                     type="text"
                     value={inboxQuery}
                     onChange={(e) => setInboxQuery(e.target.value)}
-                    placeholder="Search chats…"
+                    placeholder="Search chatsâ€¦"
                     className="w-full h-9 pl-8 pr-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                   />
                 </div>
@@ -2471,7 +2471,7 @@ export default function QuantumClawApp() {
                       type="text"
                       value={inboxReply}
                       onChange={(e) => setInboxReply(e.target.value)}
-                      placeholder={`Message ${selectedInboxChat.name}…`}
+                      placeholder={`Message ${selectedInboxChat.name}â€¦`}
                       className="flex-1 h-10 px-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-sm focus:bg-white focus:outline-none focus:border-[#111827]"
                     />
                     <button
@@ -2501,12 +2501,12 @@ export default function QuantumClawApp() {
               )}
             </section>
 
-            {/* Right Pane in Inbox: OPEN MATTERS + Contextual QuantumClaw Assistant (Perisclaw 3-pane parity) */}
+            {/* Right Pane in Inbox: OPEN MATTERS + Contextual Q1 Assistant (Perisclaw 3-pane parity) */}
             <aside className="w-[340px] shrink-0 border-l border-[#E5E7EB] bg-white hidden xl:flex flex-col min-h-0">
               <div className="h-14 px-4 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-                  <span className="text-xs font-semibold text-[#111827]">QuantumClaw Assistant</span>
+                  <span className="text-xs font-semibold text-[#111827]">Q1 Assistant</span>
                 </div>
                 <span className="text-[10px] uppercase tracking-wider text-[#6B7280]">
                   {selectedInboxChat ? 'Chat-scoped' : 'Ready'}
@@ -2531,7 +2531,7 @@ export default function QuantumClawApp() {
                         }`}
                       />
                       <span className="text-xs font-medium text-[#111827] truncate">
-                        {triageLabel(selectedInboxChat.triage)} · {selectedInboxChat.name}
+                        {triageLabel(selectedInboxChat.triage)} Â· {selectedInboxChat.name}
                       </span>
                     </div>
                     <p className="text-[11px] text-[#6B7280] mt-1 line-clamp-2">
@@ -2550,7 +2550,7 @@ export default function QuantumClawApp() {
                 {agentHistory.length === 0 ? (
                   <div className="py-10 text-center px-3">
                     <p className="text-xs font-medium text-[#111827]">
-                      Tell QuantumClaw what to do about this chat, or ask anything.
+                      Tell Q1 what to do about this chat, or ask anything.
                     </p>
                     <p className="text-[11px] text-[#6B7280] mt-1">
                       Summarize history, draft a reply, check Gmail/Sheets, or search across all 342 chats.
@@ -2589,7 +2589,7 @@ export default function QuantumClawApp() {
                   type="text"
                   value={assistantInput}
                   onChange={(e) => setAssistantInput(e.target.value)}
-                  placeholder="Tell QuantumClaw what to do…"
+                  placeholder="Tell Q1 what to doâ€¦"
                   className="flex-1 h-9 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-xs focus:bg-white focus:outline-none focus:border-[#111827]"
                 />
                 <button
@@ -2667,7 +2667,7 @@ export default function QuantumClawApp() {
                           })
                         }
                         onRunNow={async () => {
-                          showToast(`Running ${m.title}…`, 'neutral');
+                          showToast(`Running ${m.title}â€¦`, 'neutral');
                           await fetch('/api/agent', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -2713,7 +2713,7 @@ export default function QuantumClawApp() {
                           mutateWorkspace({ action: 'update_mission', id: m.id, status: 'paused' })
                         }
                         onRunNow={async () => {
-                          showToast(`Running ${m.title}…`, 'neutral');
+                          showToast(`Running ${m.title}â€¦`, 'neutral');
                           await fetch('/api/agent', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -2917,7 +2917,7 @@ export default function QuantumClawApp() {
                     onChange={(e) =>
                       setCustomAppForm((p) => ({ ...p, description: e.target.value }))
                     }
-                    placeholder="What should QuantumClaw use this app for?"
+                    placeholder="What should Q1 use this app for?"
                     className="w-full h-9 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
                   />
                   <div className="flex justify-end gap-2">
@@ -3022,7 +3022,7 @@ export default function QuantumClawApp() {
               <div>
                 <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">MCP</h1>
                 <p className="text-sm text-[#6B7280] mt-0.5">
-                  Connect ChatGPT, Claude, Cursor, or Codex directly to your QuantumClaw workspace.
+                  Connect ChatGPT, Claude, Cursor, or Codex directly to your Q1 workspace.
                 </p>
               </div>
 
@@ -3030,7 +3030,7 @@ export default function QuantumClawApp() {
               <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8F9FA] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <span className="text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
-                    QuantumClaw MCP Endpoint
+                    Q1 MCP Endpoint
                   </span>
                   <div className="mt-1 flex items-center gap-2">
                     <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-[#111827] text-white">
@@ -3164,7 +3164,7 @@ export default function QuantumClawApp() {
                               </span>
                             </td>
                             <td className="px-4 py-3 font-mono text-[#6B7280]">
-                              {g.token.slice(0, 10)}••••••
+                              {g.token.slice(0, 10)}â€¢â€¢â€¢â€¢â€¢â€¢
                             </td>
                             <td className="px-4 py-3 text-[#6B7280]">
                               {formatDateLabel(g.createdAt)}
@@ -3285,7 +3285,7 @@ export default function QuantumClawApp() {
                         onChange={(e) =>
                           setSettingsDraft((p) => ({ ...p, personalInstructions: e.target.value }))
                         }
-                        placeholder="Describe your writing style, sign-off preferences, VIP clients, and priorities…"
+                        placeholder="Describe your writing style, sign-off preferences, VIP clients, and prioritiesâ€¦"
                         className="w-full rounded-xl border border-[#E5E7EB] p-3 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#111827]"
                       />
                     </div>
@@ -3295,7 +3295,7 @@ export default function QuantumClawApp() {
                       disabled={savingSettings}
                       className="h-9 px-4 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-50 cursor-pointer"
                     >
-                      {savingSettings ? 'Saving…' : 'Save changes'}
+                      {savingSettings ? 'Savingâ€¦' : 'Save changes'}
                     </button>
                   </form>
                 )}
@@ -3374,7 +3374,7 @@ export default function QuantumClawApp() {
                               onChange={(e) =>
                                 setVaultForm((p) => ({ ...p, password: e.target.value }))
                               }
-                              placeholder="••••••••"
+                              placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                               className="w-full h-9 pl-3 pr-9 rounded-lg border border-[#E5E7EB] text-xs focus:outline-none focus:border-[#111827]"
                               required
                             />
@@ -3423,7 +3423,7 @@ export default function QuantumClawApp() {
                                 </span>
                               </div>
                               <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-                                {v.origin} · {v.username} · {v.passwordMasked}
+                                {v.origin} Â· {v.username} Â· {v.passwordMasked}
                               </p>
                             </div>
                             <button
@@ -3455,7 +3455,7 @@ export default function QuantumClawApp() {
                     <div className="rounded-2xl border border-[#E5E7EB] p-5 space-y-3">
                       <h3 className="text-sm font-semibold text-[#111827]">Message other chats</h3>
                       <p className="text-xs text-[#6B7280]">
-                        Choose whether QuantumClaw drafts for your approval or pauses all outbound sends.
+                        Choose whether Q1 drafts for your approval or pauses all outbound sends.
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         {(
@@ -3566,7 +3566,7 @@ export default function QuantumClawApp() {
                     <div className="rounded-2xl border border-[#E5E7EB] p-5 space-y-3">
                       <h3 className="text-sm font-semibold text-[#111827]">Blocked chats</h3>
                       <p className="text-xs text-[#6B7280]">
-                        QuantumClaw will completely ignore messages from blocked chats.
+                        Q1 will completely ignore messages from blocked chats.
                       </p>
 
                       {chats.filter((c) => c.permission !== 'blocked').length > 0 && (
@@ -3576,7 +3576,7 @@ export default function QuantumClawApp() {
                             onChange={(e) => setBlockChatSelect(e.target.value)}
                             className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
                           >
-                            <option value="">Select a chat to block…</option>
+                            <option value="">Select a chat to blockâ€¦</option>
                             {chats
                               .filter((c) => c.permission !== 'blocked')
                               .map((c) => (
@@ -3663,7 +3663,7 @@ export default function QuantumClawApp() {
                         <h3 className="text-sm font-semibold text-[#111827]">Hard rules</h3>
                       </div>
                       <p className="text-xs text-[#6B7280]">
-                        Non-negotiable boundaries QuantumClaw must never violate.
+                        Non-negotiable boundaries Q1 must never violate.
                       </p>
 
                       <div className="space-y-2">
@@ -3767,7 +3767,7 @@ export default function QuantumClawApp() {
                           onChange={(e) =>
                             setNewSkillForm((p) => ({ ...p, instructions: e.target.value }))
                           }
-                          placeholder="Instructions for QuantumClaw…"
+                          placeholder="Instructions for Q1â€¦"
                           className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-xs"
                         />
                         <div className="flex justify-end gap-2">
@@ -3795,7 +3795,7 @@ export default function QuantumClawApp() {
                       </h3>
                       {assistantSkills.filter((s) => s.type === 'custom').length === 0 ? (
                         <div className="rounded-xl border border-dashed border-[#E5E7EB] p-4 text-xs text-[#6B7280]">
-                          No custom skills yet. Create one to teach QuantumClaw your own playbook.
+                          No custom skills yet. Create one to teach Q1 your own playbook.
                         </div>
                       ) : (
                         assistantSkills
@@ -3904,14 +3904,14 @@ export default function QuantumClawApp() {
                         <div>
                           <div className="text-xs text-[#6B7280]">Organization ID</div>
                           <code className="text-xs font-mono text-[#111827] mt-0.5 block">
-                            {workspace?.settings?.orgId || 'org_quantumclaw_default'}
+                            {workspace?.settings?.orgId || 'org_Q1_default'}
                           </code>
                         </div>
                         <button
                           type="button"
                           onClick={() =>
                             copyText(
-                              workspace?.settings?.orgId || 'org_quantumclaw_default',
+                              workspace?.settings?.orgId || 'org_Q1_default',
                               'org-id',
                               'Copied Organization ID'
                             )
@@ -4008,7 +4008,7 @@ export default function QuantumClawApp() {
                           onClick={handleResetWorkspace}
                           className="h-9 px-4 rounded-lg bg-[#DC2626] text-white text-xs font-medium hover:bg-red-700 disabled:opacity-40 cursor-pointer"
                         >
-                          {resettingWorkspace ? 'Resetting…' : 'Reset workspace'}
+                          {resettingWorkspace ? 'Resettingâ€¦' : 'Reset workspace'}
                         </button>
                       </div>
                     </div>
@@ -4050,7 +4050,7 @@ export default function QuantumClawApp() {
                 rows={3}
                 value={newMission.goal}
                 onChange={(e) => setNewMission((p) => ({ ...p, goal: e.target.value }))}
-                placeholder="Goal & escalation rules…"
+                placeholder="Goal & escalation rulesâ€¦"
                 className="w-full rounded-lg border border-[#E5E7EB] p-3 text-xs"
                 required
               />
@@ -4207,7 +4207,7 @@ export default function QuantumClawApp() {
                 rows={3}
                 value={newAuto.prompt}
                 onChange={(e) => setNewAuto((p) => ({ ...p, prompt: e.target.value }))}
-                placeholder="Instructions to execute on schedule…"
+                placeholder="Instructions to execute on scheduleâ€¦"
                 className="w-full rounded-lg border border-[#E5E7EB] p-3 text-xs"
               />
             </div>
@@ -4271,7 +4271,7 @@ function MissionCard({
             {mission.status.replace('_', ' ')}
           </span>
           {mission.targetName && (
-            <span className="text-[11px] text-[#6B7280]">· {mission.targetName}</span>
+            <span className="text-[11px] text-[#6B7280]">Â· {mission.targetName}</span>
           )}
         </div>
         <p className="text-xs text-[#6B7280] leading-relaxed">{mission.goal}</p>

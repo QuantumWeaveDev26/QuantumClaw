@@ -169,7 +169,7 @@ export interface ClawSettings {
   timezone: string;
   personalInstructions: string;
   authorizedPhones: { phone: string; name: string; role: 'Owner' | 'Team' }[];
-  commandPrefix: string; // e.g., /qclaw
+  commandPrefix: string; // e.g., /q1
   approvalFirstMode: boolean;
   globalSendPolicy: GlobalSendPolicy;
   autoManageLabels: boolean;

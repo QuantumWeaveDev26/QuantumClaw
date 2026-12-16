@@ -28,16 +28,16 @@ export async function GET(req: NextRequest) {
   const ownerPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
   if (ownerPhone) {
     const confirmMsg = [
-      `⚡ QuantumClaw: Google Account Connected!`,
-      result.email ? `• Account: ${result.email}` : '',
-      `• Ready: Gmail, Google Sheets, Google Calendar & Google Drive`,
+      `âš¡ Q1: Google Account Connected!`,
+      result.email ? `â€¢ Account: ${result.email}` : '',
+      `â€¢ Ready: Gmail, Google Sheets, Google Calendar & Google Drive`,
       '',
       `Try texting me:`,
-      `• "check my unread emails"`,
-      `• "send email to name@company.com subject Hello saying ..."` + ` (always asks your approval first!)`,
-      `• "list my google sheets"`,
-      `• "what is on my calendar today?"`,
-      `• "find <file> in drive"`,
+      `â€¢ "check my unread emails"`,
+      `â€¢ "send email to name@company.com subject Hello saying ..."` + ` (always asks your approval first!)`,
+      `â€¢ "list my google sheets"`,
+      `â€¢ "what is on my calendar today?"`,
+      `â€¢ "find <file> in drive"`,
     ]
       .filter(Boolean)
       .join('\n');

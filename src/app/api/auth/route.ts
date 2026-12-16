@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 
 const COOKIE_NAME = 'qclaw_session';
-const SECRET = process.env.QCLAW_AUTH_SECRET || 'quantumclaw_hmac_secret_2026_v1';
+const SECRET = process.env.QCLAW_AUTH_SECRET || 'Q1_hmac_secret_2026_v1';
 
 function sign(payload: string) {
   return crypto.createHmac('sha256', SECRET).update(payload).digest('hex');
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as { email?: string; password?: string; phone?: string; mode?: string };
     const adminEmail = (process.env.QCLAW_ADMIN_EMAIL || 'naveen@qwai.agentarjun.tech').toLowerCase();
-    const adminPass = process.env.QCLAW_ADMIN_PASSWORD || 'QuantumClaw@2026!';
+    const adminPass = process.env.QCLAW_ADMIN_PASSWORD || 'Q1@2026!';
 
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     if (body.mode === 'google_demo') {
       user = { email: adminEmail, name: 'Naveen Reddy', phone: '919380815125' };
     } else if (body.mode === 'whatsapp' && phone.length >= 10) {
-      user = { email: `${phone}@whatsapp.quantumclaw`, name: 'WhatsApp User', phone };
+      user = { email: `${phone}@whatsapp.Q1`, name: 'WhatsApp User', phone };
     } else if (email === adminEmail && password === adminPass) {
       user = { email, name: 'Naveen Reddy', phone: '919380815125' };
     } else if (email && password.length >= 4) {

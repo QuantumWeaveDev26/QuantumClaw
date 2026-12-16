@@ -85,7 +85,7 @@ export async function POST() {
           messages: [
             {
               role: 'system',
-              content: `You are QuantumClaw (like Perisclaw), an executive assistant extracting ONLY real, actionable open matters from WhatsApp chats.
+              content: `You are Q1 (like Perisclaw), an executive assistant extracting ONLY real, actionable open matters from WhatsApp chats.
 Current IST time: ${nowIst}.
 Rules:
 - Ignore spam, automated alerts, OTPs, deleted messages, and casual closed chats ("ok", "thanks").
@@ -96,7 +96,7 @@ Rules:
   - summary: 1 concise sentence explaining what happened and what is needed (max 90 chars)
   - bucket: "needs_you" (they asked/replied and you need to act), "waiting" (you asked and are waiting on them), or "later" (low priority / FYI)
   - dueLabel: optional short string like "Due today" or "Tomorrow" ONLY if a real deadline is mentioned
-  - suggestedReply: for "needs_you" matters, write a crisp, natural, ready-to-send WhatsApp reply in the user's exact tone (warm, concise, human — never robotic) so they can approve and send with 1 tap`,
+  - suggestedReply: for "needs_you" matters, write a crisp, natural, ready-to-send WhatsApp reply in the user's exact tone (warm, concise, human â€” never robotic) so they can approve and send with 1 tap`,
             },
             { role: 'user', content: digest },
           ],
@@ -166,7 +166,7 @@ Rules:
           targetPhone: chat.phone,
           targetName: chat.name,
           message: String(item.suggestedReply).trim(),
-          reason: `${String(item.title || '').trim()} — ${String(item.summary || '').trim()}`,
+          reason: `${String(item.title || '').trim()} â€” ${String(item.summary || '').trim()}`,
           source: 'web_agent',
           status: 'pending',
           createdAt: nowIso,

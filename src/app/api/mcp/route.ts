@@ -5,10 +5,10 @@ import { ApprovalDraft, ClawWorkspace, McpClientGrant } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 const MCP_SERVER_INFO = {
-  name: 'quantumclaw-mcp',
+  name: 'Q1-mcp',
   version: '1.0.0',
   protocolVersion: '2024-11-05',
-  description: 'QuantumClaw Executive WhatsApp Assistant MCP Server',
+  description: 'Q1 Executive WhatsApp Assistant MCP Server',
 };
 
 const MCP_TOOLS = [

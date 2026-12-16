@@ -396,7 +396,7 @@ export async function POST(req: NextRequest) {
             draft.channel === 'email' && draft.targetEmail
               ? await sendGmailMessage(state, {
                   to: draft.targetEmail,
-                  subject: draft.subject || 'Message from QuantumClaw',
+                  subject: draft.subject || 'Message from Q1',
                   body: draft.message,
                 })
               : await dispatchWhatsAppSend(draft.targetPhone, draft.message);
@@ -443,8 +443,8 @@ export async function POST(req: NextRequest) {
           );
         }
         const passwordMasked = password
-          ? '•'.repeat(Math.min(Math.max(password.length, 6), 12))
-          : '••••••••';
+          ? 'â€¢'.repeat(Math.min(Math.max(password.length, 6), 12))
+          : 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢';
         const login: VaultLogin = {
           id: `vault-${Date.now()}`,
           alias,

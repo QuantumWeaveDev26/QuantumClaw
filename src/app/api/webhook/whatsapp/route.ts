@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ ok: false, error: 'Invalid verify token' }, { status: 403 });
 }
 
-// Meta Incoming WhatsApp Cloud API Messages & 👍 Reactions (POST)
+// Meta Incoming WhatsApp Cloud API Messages & ðŸ‘ Reactions (POST)
 export async function POST(req: NextRequest) {
   let payload: Record<string, unknown> = {};
   try {
@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
         if (!fromPhone) continue;
 
-        // Only allow the workspace owner (or explicitly authorized phones) to control QuantumClaw
+        // Only allow the workspace owner (or explicitly authorized phones) to control Q1
         const authorizedPhones = new Set(
           [ownerPhone, ...(state.settings.authorizedPhones || []).map((a) => a.phone.replace(/[^\d]/g, ''))].filter(
             Boolean
@@ -70,9 +70,9 @@ export async function POST(req: NextRequest) {
           incomingText = msg.text.body.trim();
         } else if (msg.type === 'reaction' && msg.reaction?.emoji) {
           const emoji = msg.reaction.emoji.trim();
-          if (emoji.startsWith('👍') || emoji === '✅') {
+          if (emoji.startsWith('ðŸ‘') || emoji === 'âœ…') {
             incomingText = 'approve';
-          } else if (emoji === '👎' || emoji === '❌') {
+          } else if (emoji === 'ðŸ‘Ž' || emoji === 'âŒ') {
             incomingText = 'reject';
           }
         }

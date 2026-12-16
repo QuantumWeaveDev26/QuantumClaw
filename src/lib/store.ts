@@ -122,7 +122,7 @@ export function createInitialWorkspace(): ClawWorkspace {
   const now = new Date().toISOString();
   return {
     settings: {
-      brandName: process.env.NEXT_PUBLIC_BRAND_NAME || 'QuantumClaw',
+      brandName: process.env.NEXT_PUBLIC_BRAND_NAME || 'Q1',
       orgId: 'org_qclaw_2026',
       memberSince: now,
       ownerName: 'Naveen Reddy',
@@ -133,7 +133,7 @@ export function createInitialWorkspace(): ClawWorkspace {
       authorizedPhones: [
         { phone: '919380815125', name: 'Naveen Reddy', role: 'Owner' },
       ],
-      commandPrefix: '/qclaw',
+      commandPrefix: '/q1',
       approvalFirstMode: true,
       globalSendPolicy: 'ask_first',
       autoManageLabels: true,
@@ -164,7 +164,7 @@ export function createInitialWorkspace(): ClawWorkspace {
         status: 'paused',
         requireApproval: true,
         checkInIntervalHours: 24,
-        log: [{ time: now, note: 'Template mission ready — add a phone number and activate to test autonomous follow-ups.' }],
+        log: [{ time: now, note: 'Template mission ready â€” add a phone number and activate to test autonomous follow-ups.' }],
         createdAt: now,
       },
     ],
@@ -177,7 +177,7 @@ export function createInitialWorkspace(): ClawWorkspace {
         days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
         type: 'morning_briefing',
         targetPhones: ['919380815125'],
-        prompt: 'Compile today’s Needs You chats, Waiting commitments, pending approvals, and active missions.',
+        prompt: 'Compile todayâ€™s Needs You chats, Waiting commitments, pending approvals, and active missions.',
         active: true,
       },
       {
@@ -195,10 +195,10 @@ export function createInitialWorkspace(): ClawWorkspace {
     wiki: [
       {
         id: 'wiki-brandmint-overview',
-        title: 'BrandMint AI & QuantumWeave AI — Core Offerings',
+        title: 'BrandMint AI & QuantumWeave AI â€” Core Offerings',
         category: 'SOP',
         content:
-          'BrandMint AI (Bangalore) builds connected business systems: Website Design, AI Ad Creatives & Reels, Targeted Meta Ads (first week funded up to ₹3,000), QWAI Automated Sales OS (one-time setup ₹24,999–₹99,999), and QuantumClaw Executive WhatsApp AI.',
+          'BrandMint AI (Bangalore) builds connected business systems: Website Design, AI Ad Creatives & Reels, Targeted Meta Ads (first week funded up to â‚¹3,000), QWAI Automated Sales OS (one-time setup â‚¹24,999â€“â‚¹99,999), and Q1 Executive WhatsApp AI.',
         url: 'https://brandmintai.io/',
         tags: ['brandmint', 'pricing', 'offerings', 'qwai'],
         createdAt: now,

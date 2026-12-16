@@ -5,11 +5,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, MessageSquare, ShieldCheck, Sparkles } from 'lucide-react';
 
-export default function QuantumClawLoginPage() {
+export default function Q1LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<'email' | 'whatsapp'>('email');
   const [email, setEmail] = useState('naveen@qwai.agentarjun.tech');
-  const [password, setPassword] = useState('QuantumClaw@2026!');
+  const [password, setPassword] = useState('Q1@2026!');
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -35,7 +35,7 @@ export default function QuantumClawLoginPage() {
       }
       router.push('/today');
     } catch {
-      setError('Network error — please try again.');
+      setError('Network error â€” please try again.');
     } finally {
       setLoading(false);
     }
@@ -66,10 +66,10 @@ export default function QuantumClawLoginPage() {
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#111827] text-emerald-400 shadow-sm">
               <Sparkles className="h-5 w-5" />
             </span>
-            <span className="text-lg font-bold tracking-tight text-[#111827]">QuantumClaw</span>
+            <span className="text-lg font-bold tracking-tight text-[#111827]">Q1</span>
           </Link>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-[#111827]">Set up your QuantumClaw</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-[#111827]">Set up your Q1</h1>
             <p className="mt-1 text-sm text-[#6B7280]">
               Sign in to link your WhatsApp and launch your private executive assistant.
             </p>
@@ -137,7 +137,7 @@ export default function QuantumClawLoginPage() {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                     className="w-full rounded-xl border border-[#E5E7EB] px-3.5 py-2.5 text-sm focus:border-[#111827] focus:outline-none"
                   />
                 </div>
@@ -147,7 +147,7 @@ export default function QuantumClawLoginPage() {
                 <label className="mb-1 block text-xs font-semibold text-[#374151]">WhatsApp Number</label>
                 <div className="flex items-center gap-2">
                   <span className="rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] px-3 py-2.5 text-sm font-semibold text-[#374151]">
-                    🇮🇳 +91
+                    ðŸ‡®ðŸ‡³ +91
                   </span>
                   <input
                     type="tel"
@@ -178,7 +178,7 @@ export default function QuantumClawLoginPage() {
                 </>
               ) : (
                 <>
-                  Sign in to QuantumClaw <ArrowRight className="h-4 w-4" />
+                  Sign in to Q1 <ArrowRight className="h-4 w-4" />
                 </>
               )}
             </button>
@@ -186,13 +186,13 @@ export default function QuantumClawLoginPage() {
 
           <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-[#6B7280]">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-            <span>Isolated private container · Start your 7-day free trial. No card required.</span>
+            <span>Isolated private container Â· Start your 7-day free trial. No card required.</span>
           </div>
         </div>
 
         <p className="text-center text-xs text-[#6B7280]">
           <Link href="/" className="hover:text-[#111827] underline">
-            ← Back to QuantumClaw home
+            â† Back to Q1 home
           </Link>
         </p>
       </div>
