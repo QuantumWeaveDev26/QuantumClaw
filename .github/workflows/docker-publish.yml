@@ -49,8 +49,7 @@ jobs:
             git checkout --orphan deploy
             git rm -rf . >/dev/null 2>&1 || true
           fi
-          printf '%s
-' "$IMAGE_REF" > dell-image.txt
+          printf '%s\n' "$IMAGE_REF" > dell-image.txt
           git add dell-image.txt
           git commit --allow-empty -m "deploy: pin ${GITHUB_SHA::7}"
           git push origin deploy
