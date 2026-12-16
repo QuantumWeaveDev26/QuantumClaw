@@ -76,7 +76,8 @@ let syncProgress = {
 };
 
 // In-memory store populated directly from Baileys WebSocket events
-const contactsByJid = new Map(); // jid -> { name, notify, verifiedName }
+const contactsByJid = new Map(); // jid -> { name, notify, verifiedName, phoneNumber, lid }
+const lidToPnJid = new Map(); // 123456@lid -> 9198...@s.whatsapp.net
 const chatsByJid = new Map(); // jid -> { id, name, phone, isGroup, avatarUrl, lastTimestamp, conversationTimestamp, messages: Map<msgId, msg> }
 const groupNamesByJid = new Map();
 const groupParticipantsByJid = new Map(); // gid -> string[] of member names
@@ -109,18 +110,57 @@ function jidToPhone(jid) {
 
 function isIgnorableJid(jid) {
   if (!jid) return true;
-  if (
+  return (
     jid === 'status@broadcast' ||
     jid.endsWith('@broadcast') ||
     jid.endsWith('@newsletter')
-  ) {
-    return true;
+  );
+}
+
+function registerContactMapping(c) {
+  if (!c?.id) return;
+  const prev = contactsByJid.get(c.id) || {};
+  const merged = {
+    name: c.name || prev.name,
+    notify: c.notify || prev.notify,
+    verifiedName: c.verifiedName || prev.verifiedName,
+    phoneNumber: c.phoneNumber || prev.phoneNumber,
+    lid: c.lid || prev.lid,
+  };
+  contactsByJid.set(c.id, merged);
+
+  // Map @lid <-> @s.whatsapp.net so Pavana, Akarsh, Abhilash, etc. NEVER get dropped or duplicated!
+  const lid = c.id.endsWith('@lid') ? c.id : c.lid && String(c.lid).endsWith('@lid') ? String(c.lid) : '';
+  const pn = c.id.endsWith('@s.whatsapp.net')
+    ? c.id
+    : c.phoneNumber
+      ? `${normalizePhone(c.phoneNumber)}@s.whatsapp.net`
+      : '';
+  if (lid && pn && normalizePhone(pn).length >= 10) {
+    lidToPnJid.set(lid, pn);
+    const prevPn = contactsByJid.get(pn) || {};
+    contactsByJid.set(pn, {
+      ...prevPn,
+      name: merged.name || prevPn.name,
+      notify: merged.notify || prevPn.notify,
+      verifiedName: merged.verifiedName || prevPn.verifiedName,
+      lid,
+    });
   }
-  // Ignore WhatsApp internal @lid duplicate JIDs unless it's our own self-chat LID
-  if (jid.endsWith('@lid') && !isSelfJid(jid)) {
-    return true;
+}
+
+function canonicalJid(jid, altJid = '') {
+  if (!jid) return '';
+  const cleanAlt = String(altJid || '').split(':')[0];
+  if (jid.endsWith('@lid')) {
+    if (cleanAlt.endsWith('@s.whatsapp.net')) {
+      lidToPnJid.set(jid, cleanAlt);
+      return cleanAlt;
+    }
+    const mapped = lidToPnJid.get(jid);
+    if (mapped) return mapped;
   }
-  return false;
+  return String(jid).split(':')[0];
 }
 
 function isSelfJid(jid) {
@@ -184,6 +224,14 @@ function resolveChatName(jid, fallbackName = '') {
 function chatIdFromJid(jid) {
   if (jid.endsWith('@g.us')) {
     return `group-${jid.split('@')[0]}`;
+  }
+  if (jid.endsWith('@lid')) {
+    const mapped = lidToPnJid.get(jid);
+    if (mapped) {
+      const p = jidToPhone(mapped);
+      if (p.length >= 10) return p;
+    }
+    return `lid-${jid.split('@')[0]}`;
   }
   const phone = jidToPhone(jid);
   return phone.length >= 10 ? phone : `chat-${jid.replace(/[^a-zA-Z0-9]+/g, '-')}`;
@@ -272,7 +320,7 @@ function extractMessageInfo(waMsg) {
   let resolvedSenderName = waMsg.pushName || undefined;
   let resolvedSenderPhone = undefined;
   let resolvedSenderAvatar = undefined;
-  const participantJid = waMsg.key?.participant;
+  const participantJid = canonicalJid(waMsg.key?.participant, waMsg.key?.participantAlt);
   if (participantJid && !waMsg.key?.fromMe) {
     const contact = contactsByJid.get(participantJid);
     const best = contact?.name || contact?.verifiedName || contact?.notify || waMsg.pushName;
@@ -414,7 +462,9 @@ function ensureChatRecord(jid, extra = {}) {
 }
 
 function ingestWhatsAppMessage(waMsg, { queueMedia = false } = {}) {
-  const jid = waMsg?.key?.remoteJid;
+  const rawJid = waMsg?.key?.remoteJid;
+  if (!rawJid || isIgnorableJid(rawJid)) return null;
+  const jid = canonicalJid(rawJid, waMsg?.key?.remoteJidAlt);
   if (!jid || isIgnorableJid(jid)) return null;
 
   const info = extractMessageInfo(waMsg);
@@ -811,7 +861,7 @@ async function handleSelfChatCommand(waMsg, info) {
   processedSelfMsgIds.add(info.id);
 
   // Never reply to our own Qone responses
-  if (info.body.startsWith('âš¡ Qone:') || info.body.startsWith('[Qone]')) return;
+  if (info.body.startsWith('⚡ Qone:') || info.body.startsWith('[Qone]')) return;
 
   // Never reply to historical messages older than 2 minutes
   const ageMs = Date.now() - Date.parse(info.timestamp);
@@ -868,7 +918,7 @@ async function handleSelfChatCommand(waMsg, info) {
     (agentRes.ok ? '' : `Agent temporarily unavailable (${agentRes.status}).`);
 
   if (reply && sock && waLoggedIn) {
-    await sock.sendMessage(jid, { text: `âš¡ Qone: ${reply}` });
+    await sock.sendMessage(jid, { text: `⚡ Qone: ${reply}` });
     stats.messagesHandled++;
     lastActivityAt = new Date().toISOString();
     log(`Replied instantly in (You) self-chat (${reply.length} chars).`);
@@ -975,17 +1025,14 @@ async function connectBaileys() {
       syncProgress.startedAt = syncProgress.startedAt || new Date().toISOString();
 
       for (const c of contacts || []) {
-        if (!c?.id) continue;
-        contactsByJid.set(c.id, {
-          name: c.name || contactsByJid.get(c.id)?.name,
-          notify: c.notify || contactsByJid.get(c.id)?.notify,
-          verifiedName: c.verifiedName || contactsByJid.get(c.id)?.verifiedName,
-        });
+        registerContactMapping(c);
       }
+      saveContactsCache();
 
       for (const ch of chats || []) {
         if (!ch?.id || isIgnorableJid(ch.id)) continue;
-        ensureChatRecord(ch.id, {
+        const resolvedId = canonicalJid(ch.id);
+        ensureChatRecord(resolvedId, {
           name: ch.name || '',
           conversationTimestamp: Number(ch.conversationTimestamp || 0),
           pinned: Boolean(ch.pinned),
@@ -1018,12 +1065,7 @@ async function connectBaileys() {
 
     sock.ev.on('contacts.upsert', (contacts) => {
       for (const c of contacts || []) {
-        if (!c?.id) continue;
-        contactsByJid.set(c.id, {
-          name: c.name || contactsByJid.get(c.id)?.name,
-          notify: c.notify || contactsByJid.get(c.id)?.notify,
-          verifiedName: c.verifiedName || contactsByJid.get(c.id)?.verifiedName,
-        });
+        registerContactMapping(c);
       }
       saveContactsCache();
       scheduleFlushToApp(2000);
@@ -1032,7 +1074,8 @@ async function connectBaileys() {
     sock.ev.on('chats.upsert', (chats) => {
       for (const ch of chats || []) {
         if (!ch?.id || isIgnorableJid(ch.id)) continue;
-        ensureChatRecord(ch.id, {
+        const resolvedId = canonicalJid(ch.id);
+        ensureChatRecord(resolvedId, {
           name: ch.name || '',
           conversationTimestamp: Number(ch.conversationTimestamp || 0),
           pinned: Boolean(ch.pinned),
@@ -1239,7 +1282,7 @@ server.listen(PORT, '127.0.0.1', () => {
 });
 
 async function shutdown(signal) {
-  log(`Received ${signal} â€” shutting down cleanly...`);
+  log(`Received ${signal} — shutting down cleanly...`);
   try {
     server.close();
     if (sock) sock.end(undefined);

@@ -201,6 +201,18 @@ export async function POST(req: NextRequest) {
     };
 
     existingById.set(id, updatedChat);
+
+    // If a resolved phone-numbered 1-to-1 chat arrives with the exact same name as an older `lid-*` chat,
+    // remove the duplicate `lid-*` entry so each person appears once cleanly.
+    if (!isGroup && phone.length >= 7 && !id.startsWith('lid-') && name.length >= 2) {
+      const nameLower = name.toLowerCase();
+      for (const [otherId, otherChat] of existingById.entries()) {
+        if (otherId.startsWith('lid-') && !otherChat.isGroup && otherChat.name.toLowerCase() === nameLower) {
+          existingById.delete(otherId);
+        }
+      }
+    }
+
     syncedCount++;
   }
 

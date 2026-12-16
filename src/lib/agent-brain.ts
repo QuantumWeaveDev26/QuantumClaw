@@ -84,23 +84,76 @@ function normalizeDigits(val: string): string {
   return val.replace(/\D/g, '');
 }
 
-function findMatchingChat(state: ClawWorkspace, target: string): ClawChat | undefined {
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      dp[j] =
+        a[i - 1] === b[j - 1]
+          ? prev
+          : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function findMatchingChats(state: ClawWorkspace, target: string): ClawChat[] {
   const clean = target.trim().toLowerCase();
   const digits = normalizeDigits(target);
-  if (!clean && !digits) return undefined;
+  if (!clean && !digits) return [];
 
-  return (
-    state.chats.find(
-      (c) =>
-        (digits.length >= 7 && normalizeDigits(c.phone).endsWith(digits.slice(-10))) ||
-        c.name.toLowerCase() === clean
-    ) ||
-    state.chats.find(
-      (c) =>
-        clean.length >= 2 &&
-        (c.name.toLowerCase().includes(clean) || clean.includes(c.name.toLowerCase()))
-    )
-  );
+  const scored: Array<{ chat: ClawChat; score: number }> = [];
+  for (const c of state.chats) {
+    if (c.permission === 'blocked') continue;
+    const nameLower = c.name.toLowerCase();
+    const phoneDigits = normalizeDigits(c.phone || '');
+    let score = 0;
+
+    if (digits.length >= 7 && phoneDigits.endsWith(digits.slice(-10))) {
+      score += 120;
+    }
+    if (nameLower === clean) {
+      score += 110;
+    } else if (clean.length >= 2 && nameLower.includes(clean)) {
+      score += 75;
+    } else if (clean.length >= 3 && clean.includes(nameLower) && nameLower.length >= 3) {
+      score += 65;
+    } else if (clean.length >= 3) {
+      const nameTokens = nameLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      const queryTokens = clean.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      for (const qt of queryTokens) {
+        for (const nt of nameTokens) {
+          if (nt === qt) score += 70;
+          else if (nt.startsWith(qt) || qt.startsWith(nt)) score += 50;
+          else if (editDistance(qt, nt) === 1) score += 45;
+          else if (qt.length >= 5 && editDistance(qt, nt) === 2) score += 25;
+        }
+      }
+    }
+
+    if (score > 0) {
+      if (!c.isGroup) score += 20;
+      scored.push({ chat: c, score });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return Date.parse(b.chat.lastTimestamp || '0') - Date.parse(a.chat.lastTimestamp || '0');
+  });
+
+  return scored.slice(0, 5).map((s) => s.chat);
+}
+
+function findMatchingChat(state: ClawWorkspace, target: string): ClawChat | undefined {
+  return findMatchingChats(state, target)[0];
 }
 
 export function buildCommitmentRadar(state: ClawWorkspace): string {
@@ -111,29 +164,29 @@ export function buildCommitmentRadar(state: ClawWorkspace): string {
   const pendingApprovals = state.approvals.filter((a) => a.status === 'pending');
 
   const lines: string[] = [
-    `*${state.settings.brandName} â€” Commitment Radar & Triage*`,
+    `*${state.settings.brandName} — Commitment Radar & Triage*`,
     `_${formatIstNow()} IST_`,
     '',
     `*Needs You (${needsYou.length})*`,
   ];
 
   if (needsYou.length === 0) {
-    lines.push('â€¢ Clear â€” no chats urgently waiting on your reply.');
+    lines.push('• Clear — no chats urgently waiting on your reply.');
   } else {
     for (const c of needsYou.slice(0, 8)) {
-      const note = c.commitmentNote ? ` â€” ${c.commitmentNote}` : '';
+      const note = c.commitmentNote ? ` — ${c.commitmentNote}` : '';
       const snippet = c.lastMessage ? ` ("${c.lastMessage.slice(0, 80)}")` : '';
-      lines.push(`â€¢ *${c.name}* (${c.phone || 'no phone'})${note}${snippet}`);
+      lines.push(`• *${c.name}* (${c.phone || 'no phone'})${note}${snippet}`);
     }
   }
 
   lines.push('', `*Waiting On Others (${waiting.length})*`);
   if (waiting.length === 0) {
-    lines.push('â€¢ None currently marked as waiting.');
+    lines.push('• None currently marked as waiting.');
   } else {
     for (const c of waiting.slice(0, 8)) {
-      const note = c.commitmentNote ? ` â€” ${c.commitmentNote}` : '';
-      lines.push(`â€¢ *${c.name}*${note}`);
+      const note = c.commitmentNote ? ` — ${c.commitmentNote}` : '';
+      lines.push(`• *${c.name}*${note}`);
     }
   }
 
@@ -143,7 +196,7 @@ export function buildCommitmentRadar(state: ClawWorkspace): string {
   if (pendingApprovals.length > 0) {
     const latest = pendingApprovals[0];
     lines.push(
-      `  â†³ Latest draft to *${latest.targetName}*: "${latest.message.slice(0, 90)}" (reply *approve* or *reject*)`
+      `  ↳ Latest draft to *${latest.targetName}*: "${latest.message.slice(0, 90)}" (reply *approve* or *reject*)`
     );
   }
 
@@ -162,51 +215,51 @@ export function buildMorningBriefing(state: ClawWorkspace): string {
 
   const lines: string[] = [
     `*Good Morning, ${state.settings.ownerName}*`,
-    `*${state.settings.brandName} Executive Briefing* â€¢ _${formatIstNow()} IST_`,
+    `*${state.settings.brandName} Executive Briefing* • _${formatIstNow()} IST_`,
     '',
     `*1. Needs Your Reply (${needsYou.length})*`,
   ];
 
   if (needsYou.length === 0) {
-    lines.push('â€¢ Inbox zero on priority chats.');
+    lines.push('• Inbox zero on priority chats.');
   } else {
     for (const c of needsYou.slice(0, 6)) {
       const detail = c.commitmentNote || c.lastMessage || 'Follow up needed';
-      lines.push(`â€¢ *${c.name}*: ${detail.slice(0, 100)}`);
+      lines.push(`• *${c.name}*: ${detail.slice(0, 100)}`);
     }
   }
 
   lines.push('', `*2. Waiting / Commitments (${waiting.length})*`);
   if (waiting.length === 0) {
-    lines.push('â€¢ No open commitments waiting on others.');
+    lines.push('• No open commitments waiting on others.');
   } else {
     for (const c of waiting.slice(0, 5)) {
-      lines.push(`â€¢ *${c.name}*: ${(c.commitmentNote || c.lastMessage || 'Awaiting response').slice(0, 90)}`);
+      lines.push(`• *${c.name}*: ${(c.commitmentNote || c.lastMessage || 'Awaiting response').slice(0, 90)}`);
     }
   }
 
   lines.push('', `*3. Pending Approval Drafts (${pendingApprovals.length})*`);
   if (pendingApprovals.length === 0) {
-    lines.push('â€¢ No drafts awaiting approval.');
+    lines.push('• No drafts awaiting approval.');
   } else {
     for (const a of pendingApprovals.slice(0, 4)) {
-      lines.push(`â€¢ To *${a.targetName}*: "${a.message.slice(0, 85)}"`);
+      lines.push(`• To *${a.targetName}*: "${a.message.slice(0, 85)}"`);
     }
   }
 
   lines.push('', `*4. Active Missions (${activeMissions.length})*`);
   if (activeMissions.length === 0) {
-    lines.push('â€¢ No active multi-day missions right now.');
+    lines.push('• No active multi-day missions right now.');
   } else {
     for (const m of activeMissions.slice(0, 5)) {
-      lines.push(`â€¢ *${m.title}* [${m.status}] â€” ${m.targetName || 'Unassigned'} (Due: ${m.deadlineIst || 'TBD'})`);
+      lines.push(`• *${m.title}* [${m.status}] — ${m.targetName || 'Unassigned'} (Due: ${m.deadlineIst || 'TBD'})`);
     }
   }
 
   const enabledAssistantSkillsCount = state.assistantSkills.filter((s) => s.enabled).length;
   lines.push(
     '',
-    `_Parked: ${later.length} chats â€¢ Wiki entries: ${state.wiki.length} â€¢ Active Skills: ${enabledAssistantSkillsCount}_`
+    `_Parked: ${later.length} chats • Wiki entries: ${state.wiki.length} • Active Skills: ${enabledAssistantSkillsCount}_`
   );
 
   return lines.join('\n');
@@ -297,7 +350,10 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
 
-  const wantsToday = /\btoday\b|\brecent\b|\blatest\b|\bnew\b/i.test(lowerPrompt);
+  const wantsToday =
+    /\btoday\b|\bbrief\b|\bbriefing\b|\boverall\b|\bsummary\b|\bsummarize\b|\brecent\b|\blatest\b|\bwhat happened\b/i.test(
+      lowerPrompt
+    );
   const wantsYesterday = /\byesterday\b/i.test(lowerPrompt);
   const now = new Date();
   const todayStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -308,30 +364,52 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
   const scored: Array<{
     chat: ClawChat;
     score: number;
+    nameMatched: boolean;
     matchedMessages: ClawChat['messages'];
   }> = [];
 
   for (const chat of allowedChats) {
     let score = 0;
+    let nameMatched = false;
     const chatNameLower = chat.name.toLowerCase();
     const chatPhoneDigits = normalizeDigits(chat.phone || chat.id);
 
     if (activeChatName && chatNameLower === activeChatName) {
       score += 100;
+      nameMatched = true;
     }
 
-    // Match contact/group name or phone directly in user's question
+    // Match contact/group name or phone directly in user's question (including fuzzy typos like Akash/Akarsh)
     if (chatNameLower.length >= 3 && lowerPrompt.includes(chatNameLower)) {
-      score += 60;
+      score += 80;
+      nameMatched = true;
     } else {
       const nameParts = chatNameLower.split(/[^a-z0-9]+/).filter((p) => p.length >= 3);
       for (const part of nameParts) {
-        if (keywords.includes(part)) score += 25;
+        for (const kw of keywords) {
+          if (kw.length < 3) continue;
+          if (part === kw) {
+            score += 65;
+            nameMatched = true;
+          } else if (part.startsWith(kw) || kw.startsWith(part)) {
+            score += 40;
+            nameMatched = true;
+          } else if (editDistance(kw, part) === 1) {
+            score += 38;
+            nameMatched = true;
+          }
+        }
       }
     }
 
+    if (nameMatched && !chat.isGroup) {
+      // Strongly prefer direct 1-to-1 chats over group alerts when asking about a person
+      score += 45;
+    }
+
     if (chatPhoneDigits.length >= 7 && lowerPrompt.replace(/[^\d]/g, '').includes(chatPhoneDigits.slice(-7))) {
-      score += 50;
+      score += 60;
+      nameMatched = true;
     }
 
     // Search across EVERY message in this chat
@@ -345,14 +423,14 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
         }
       }
       if (msgHits > 0) {
-        score += msgHits * 8;
+        score += Math.min(24, msgHits * 6);
         hitMessages.push(m);
       } else if (wantsToday || wantsYesterday) {
         const d = new Date(m.timestamp);
         if (!Number.isNaN(d.getTime())) {
           const msgDay = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
           if ((wantsToday && msgDay === todayStr) || (wantsYesterday && msgDay === yesterdayStr)) {
-            score += 4;
+            score += 6;
             hitMessages.push(m);
           }
         }
@@ -363,39 +441,55 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
       scored.push({
         chat,
         score,
+        nameMatched,
         matchedMessages: hitMessages.length > 0 ? hitMessages.slice(-25) : (chat.messages || []).slice(-25),
       });
     }
   }
 
-  scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, 6);
+  scored.sort((a, b) => {
+    if (wantsToday && !a.nameMatched && !b.nameMatched) {
+      return Date.parse(b.chat.lastTimestamp || '0') - Date.parse(a.chat.lastTimestamp || '0');
+    }
+    if (b.score !== a.score) return b.score - a.score;
+    return Date.parse(b.chat.lastTimestamp || '0') - Date.parse(a.chat.lastTimestamp || '0');
+  });
 
-  // If no specific match, still give the LLM the 5 most recently active chats with their recent messages
+  const maxChats = wantsToday ? 15 : 8;
+  const top = scored.slice(0, maxChats);
+
+  // If no specific match, still give the LLM the 8 most recently active chats with their recent messages
   const selected =
     top.length > 0
       ? top
-      : allowedChats.slice(0, 5).map((chat) => ({
+      : allowedChats.slice(0, 8).map((chat) => ({
           chat,
           score: 1,
+          nameMatched: false,
           matchedMessages: (chat.messages || []).slice(-12),
         }));
 
   const sections: string[] = [
-    `WHATSAPP_MESSAGE_HISTORY (Total synced chats: ${allowedChats.length}, showing ${selected.length} most relevant threads with exact original IST dates & times):`,
+    `WHATSAPP_MESSAGE_HISTORY (Today IST is ${todayStr}. Total synced chats: ${allowedChats.length}, showing ${selected.length} most relevant threads with exact original IST dates & times):`,
   ];
 
   for (const item of selected) {
     const msgs =
-      item.score >= 50
-        ? (item.chat.messages || []).slice(-35)
-        : item.matchedMessages.slice(-20);
+      item.nameMatched || item.score >= 50
+        ? (item.chat.messages || []).slice(-30)
+        : item.matchedMessages.slice(-15);
     const lines = msgs.map((m) => {
-      const who = m.direction === 'outbound' ? 'You' : item.chat.name;
+      const who =
+        m.direction === 'outbound'
+          ? 'You'
+          : item.chat.isGroup && m.senderName
+            ? m.senderName
+            : item.chat.name;
       return `  [${formatIstTimestamp(m.timestamp)} IST] ${who}: ${m.body.replace(/\s+/g, ' ').slice(0, 320)}`;
     });
+    const kindLabel = item.chat.isGroup ? 'GROUP' : 'DIRECT 1-to-1';
     sections.push(
-      `--- CHAT: ${item.chat.name}${item.chat.phone ? ` (+${item.chat.phone})` : ''} (${item.chat.messages.length} total messages synced) ---\n${lines.join('\n') || '  (no messages)'}`
+      `--- ${kindLabel} CHAT: ${item.chat.name}${item.chat.phone ? ` (+${item.chat.phone})` : ''} (${item.chat.messages.length} total messages synced) ---\n${lines.join('\n') || '  (no messages)'}`
     );
   }
 
@@ -472,7 +566,7 @@ const AGENT_TOOLS = [
     function: {
       name: 'search_gmail',
       description:
-        'Search or read the userâ€™s Gmail inbox (e.g., unread emails, recent emails, emails from a person or about a topic).',
+        'Search or read the user’s Gmail inbox (e.g., unread emails, recent emails, emails from a person or about a topic).',
       parameters: {
         type: 'object',
         properties: {
@@ -491,7 +585,7 @@ const AGENT_TOOLS = [
     function: {
       name: 'draft_email_for_approval',
       description:
-        'Draft an email to send via Gmail. ALWAYS drafts for explicit owner approval first â€” NEVER sends automatically.',
+        'Draft an email to send via Gmail. ALWAYS drafts for explicit owner approval first — NEVER sends automatically.',
       parameters: {
         type: 'object',
         properties: {
@@ -507,7 +601,7 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'list_google_sheets',
-      description: 'List the userâ€™s Google Sheets spreadsheets (optionally filtered by name).',
+      description: 'List the user’s Google Sheets spreadsheets (optionally filtered by name).',
       parameters: {
         type: 'object',
         properties: {
@@ -536,7 +630,7 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'list_calendar_events',
-      description: 'List upcoming meetings and events from the userâ€™s Google Calendar.',
+      description: 'List upcoming meetings and events from the user’s Google Calendar.',
       parameters: {
         type: 'object',
         properties: {
@@ -550,7 +644,7 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'search_google_drive',
-      description: 'Search files and documents in the userâ€™s Google Drive and return clickable links.',
+      description: 'Search files and documents in the user’s Google Drive and return clickable links.',
       parameters: {
         type: 'object',
         properties: {
@@ -565,12 +659,16 @@ const AGENT_TOOLS = [
     function: {
       name: 'draft_whatsapp_for_approval',
       description:
-        'Draft a WhatsApp message to a contact or phone number. ALWAYS creates an approval draft first â€” NEVER sends automatically.',
+        'Draft a WhatsApp message to a contact or phone number. ALWAYS creates an approval draft first — NEVER sends automatically. CRITICAL: Rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient (e.g. "Hi Akash, could you please schedule a meeting at 2:30 PM today?"). NEVER copy third-person instructions like "that he has to..." verbatim.',
       parameters: {
         type: 'object',
         properties: {
-          targetNameOrPhone: { type: 'string', description: 'Contact name (as in WhatsApp) or phone number.' },
-          message: { type: 'string', description: 'The WhatsApp message text to draft.' },
+          targetNameOrPhone: { type: 'string', description: 'Exact contact name (as in WhatsApp) or phone number.' },
+          message: {
+            type: 'string',
+            description:
+              'A polished, natural SECOND-PERSON WhatsApp message addressed directly to the recipient, ready to send as-is.',
+          },
         },
         required: ['targetNameOrPhone', 'message'],
       },
@@ -651,7 +749,7 @@ async function executeAgentTool(
           to,
           subject,
           body,
-          instruction: 'Show this draft clearly to the user and ask them to reply "send" or "ðŸ‘" to send it via Gmail.',
+          instruction: 'Show this draft clearly to the user and ask them to reply "send" or "👍" to send it via Gmail.',
         }),
         mutated: true,
         createdApproval: draft,
@@ -726,7 +824,34 @@ async function executeAgentTool(
     case 'draft_whatsapp_for_approval': {
       const rawTarget = String(args.targetNameOrPhone || '').trim();
       const message = String(args.message || '').trim();
-      const matchedChat = findMatchingChat(state, rawTarget);
+      const candidates = findMatchingChats(state, rawTarget);
+      const exactMatch = candidates.find(
+        (c) =>
+          c.name.toLowerCase() === rawTarget.toLowerCase() ||
+          (normalizeDigits(rawTarget).length >= 7 &&
+            normalizeDigits(c.phone || '').endsWith(normalizeDigits(rawTarget).slice(-10)))
+      );
+
+      // If multiple plausible contacts match and none is an exact match, ask the user to confirm WHO before creating a draft!
+      if (!exactMatch && candidates.length > 1) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            needsClarification: true,
+            draftMessage: message,
+            candidates: candidates.slice(0, 4).map((c) => ({
+              name: c.name,
+              phone: c.phone || '(no phone)',
+              isGroup: Boolean(c.isGroup),
+            })),
+            instruction:
+              'Multiple contacts matched. Do NOT guess. List the matching contacts with their phone numbers and ask the user which exact contact they want to message.',
+          }),
+          mutated: false,
+        };
+      }
+
+      const matchedChat = exactMatch || candidates[0];
       if (matchedChat && (matchedChat.permission === 'blocked' || matchedChat.permission === 'read_only')) {
         return {
           output: JSON.stringify({
@@ -739,6 +864,15 @@ async function executeAgentTool(
       const digits = normalizeDigits(rawTarget);
       const targetPhone = matchedChat?.phone || (digits.length >= 7 ? digits : '');
       const targetName = matchedChat?.name || rawTarget;
+      if (!targetPhone) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No synced WhatsApp phone number found for "${rawTarget}". Ask the user for the exact contact name or phone number.`,
+          }),
+          mutated: false,
+        };
+      }
       const draft: ApprovalDraft = {
         id: `appr-${Date.now()}`,
         channel: 'whatsapp',
@@ -759,7 +893,7 @@ async function executeAgentTool(
           targetName,
           targetPhone,
           message,
-          instruction: 'Show this WhatsApp draft clearly and ask the user to reply "send" or "ðŸ‘" to send it.',
+          instruction: 'Show this WhatsApp draft clearly (with exact recipient name and phone) and ask the user to reply "send" or react 👍 to send it.',
         }),
         mutated: true,
         createdApproval: draft,
@@ -1017,7 +1151,7 @@ function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): 
   if (wikiHits.length > 0) {
     lines.push('*From Your Personal Wiki:*');
     for (const w of wikiHits.slice(0, 3)) {
-      lines.push(`â€¢ *${w.title}* [${w.category}]: ${w.content}${w.url ? ` (${w.url})` : ''}`);
+      lines.push(`• *${w.title}* [${w.category}]: ${w.content}${w.url ? ` (${w.url})` : ''}`);
     }
     lines.push('');
   }
@@ -1025,7 +1159,7 @@ function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): 
   if (chatHits.length > 0) {
     lines.push('*Relevant Chats:*');
     for (const c of chatHits.slice(0, 3)) {
-      lines.push(`â€¢ *${c.name}* [${c.triage}]: ${c.commitmentNote || c.lastMessage}`);
+      lines.push(`• *${c.name}* [${c.triage}]: ${c.commitmentNote || c.lastMessage}`);
     }
     lines.push('');
   }
@@ -1053,12 +1187,12 @@ function buildDeterministicFallbackReply(state: ClawWorkspace, prompt: string): 
       `*${state.settings.brandName} Local Executive Engine* is ready.`,
       '',
       'Try quick commands:',
-      'â€¢ *morning briefing* â€” executive daily summary',
-      'â€¢ *radar* â€” Needs You / Waiting / Later triage',
-      'â€¢ *message Rahul saying We are on track for 4 PM* â€” creates an approval-first draft',
-      'â€¢ *approve* or *reject* â€” resolve the latest pending draft',
-      'â€¢ *mission: Follow up with Acme on signed proposal by Friday* â€” launch a multi-day mission',
-      'â€¢ *save to wiki: Q2 Pricing â€” Starter â‚¹24,999, Pro â‚¹59,999* â€” store knowledge',
+      '• *morning briefing* — executive daily summary',
+      '• *radar* — Needs You / Waiting / Later triage',
+      '• *message Rahul saying We are on track for 4 PM* — creates an approval-first draft',
+      '• *approve* or *reject* — resolve the latest pending draft',
+      '• *mission: Follow up with Acme on signed proposal by Friday* — launch a multi-day mission',
+      '• *save to wiki: Q2 Pricing — Starter ₹24,999, Pro ₹59,999* — store knowledge',
       '',
       '_Tip: Add an OpenAI, Gemini, or Sarvam API key in Settings for full generative AI & skill execution._'
     );
@@ -1101,6 +1235,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
   const lower = cleanPrompt.toLowerCase();
   const now = new Date().toISOString();
+  const hasOpenAiKey = Boolean((process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim());
 
   // 0. Perisclaw-style 1-step-at-a-time Welcome Interview in WhatsApp Self-Chat
   if (
@@ -1110,15 +1245,15 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     const connectedCount = state.connectedApps.filter((a) => a.connected).length;
     return {
       reply: [
-        `*Welcome to ${state.settings.brandName}* â€” your WhatsApp-native Executive Assistant.`,
+        `*Welcome to ${state.settings.brandName}* — your WhatsApp-native Executive Assistant.`,
         '',
-        'Letâ€™s set up your workspace together, *one quick step at a time* (takes ~60 seconds):',
-        '1. *Name* â€” what I should call you',
-        '2. *Timezone* â€” for morning briefings & follow-ups',
-        '3. *Priority & Ignore rules* â€” VIP chats vs personal chats to ignore',
-        '4. *Optional Apps* â€” Gmail, Google Calendar, Drive, Notion, HubSpot, Stripe, or Calendly',
+        'Let’s set up your workspace together, *one quick step at a time* (takes ~60 seconds):',
+        '1. *Name* — what I should call you',
+        '2. *Timezone* — for morning briefings & follow-ups',
+        '3. *Priority & Ignore rules* — VIP chats vs personal chats to ignore',
+        '4. *Optional Apps* — Gmail, Google Calendar, Drive, Notion, HubSpot, Stripe, or Calendly',
         '',
-        `*Step 1 of 4 â€” Your Name:*`,
+        `*Step 1 of 4 — Your Name:*`,
         `Right now I have you saved as *${state.settings.ownerName}* (Timezone: _${state.settings.timezone || 'Asia/Kolkata'}_, Connected Apps: _${connectedCount}_).`,
         'Reply with your preferred name (or say *keep* to move to Step 2: Timezone).',
       ].join('\n'),
@@ -1129,7 +1264,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
   // 1. Approve pending draft
   if (
-    /^(approve|send|yes\s*send|ðŸ‘|âœ…|ok\s*send)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)
+    /^(approve|send|yes\s*send|👍|✅|ok\s*send)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)
   ) {
     if (state.settings.globalSendPolicy === 'never') {
       return {
@@ -1201,21 +1336,23 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         connectUrl,
         '',
         `Once connected, text me right here:`,
-        `â€¢ "check my unread emails"`,
-        `â€¢ "send email to name@company.com subject Hello saying ..." (always asks your approval first!)`,
-        `â€¢ "list my google sheets" / "read sheet <name>"`,
-        `â€¢ "what is on my calendar today?"`,
-        `â€¢ "find <file> in drive"`,
+        `• "check my unread emails"`,
+        `• "send email to name@company.com subject Hello saying ..." (always asks your approval first!)`,
+        `• "list my google sheets" / "read sheet <name>"`,
+        `• "what is on my calendar today?"`,
+        `• "find <file> in drive"`,
       ].join('\n'),
       provider: 'local',
       mutated: false,
     };
   }
 
-  // 1c. Draft & Send Email (STRICT Approval-First Guardrail â€” NEVER sends without your explicit approval!)
-  const emailSendMatch = cleanPrompt.match(
-    /^(?:send\s+(?:an?\s+)?(?:e?mail|gmail)|e?mail|draft\s+(?:an?\s+)?(?:e?mail|gmail))\s+(?:to\s+)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?:\s+(?:subject|sub|about)\s+(.+?))?\s+(?:saying|body|message|that|:)\s+(.+)$/i
-  );
+  // 1c. Draft & Send Email (Fallback regex only when no OpenAI key is active)
+  const emailSendMatch = !hasOpenAiKey
+    ? cleanPrompt.match(
+        /^(?:send\s+(?:an?\s+)?(?:e?mail|gmail)|e?mail|draft\s+(?:an?\s+)?(?:e?mail|gmail))\s+(?:to\s+)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?:\s+(?:subject|sub|about)\s+(.+?))?\s+(?:saying|body|message|that|:)\s+(.+)$/i
+      )
+    : null;
   if (emailSendMatch) {
     const targetEmail = emailSendMatch[1].trim();
     const subject = (emailSendMatch[2] || 'Quick note').trim().replace(/^["']|["']$/g, '');
@@ -1223,7 +1360,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
     if (!state.settings.googleOAuth?.accessToken) {
       return {
-        reply: `Connect Gmail first with 1 click:\n${buildGoogleConnectUrl(state)}\n\nThen re-send your email command â€” I will always show you a draft for approval before sending.`,
+        reply: `Connect Gmail first with 1 click:\n${buildGoogleConnectUrl(state)}\n\nThen re-send your email command — I will always show you a draft for approval before sending.`,
         provider: 'local',
         mutated: false,
       };
@@ -1247,11 +1384,11 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     return {
       reply: [
         `*Email Draft Ready (Approval Required)*`,
-        `â€¢ *To:* ${targetEmail}`,
-        `â€¢ *Subject:* ${subject}`,
-        `â€¢ *Body:*\n${emailBody}`,
+        `• *To:* ${targetEmail}`,
+        `• *Subject:* ${subject}`,
+        `• *Body:*\n${emailBody}`,
         '',
-        `Reply *send* or *ðŸ‘* to send this email via Gmail, or *reject* to discard.`,
+        `Reply *send* or *👍* to send this email via Gmail, or *reject* to discard.`,
       ].join('\n'),
       provider: 'local',
       createdApproval: draft,
@@ -1282,7 +1419,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     }
     const lines = [`*Gmail (${q}):*`];
     for (const m of msgs) {
-      lines.push(`â€¢ *${m.subject}*\n  From: ${m.from}${m.date ? ` â€¢ ${m.date}` : ''}\n  ${m.snippet.slice(0, 140)}`);
+      lines.push(`• *${m.subject}*\n  From: ${m.from}${m.date ? ` • ${m.date}` : ''}\n  ${m.snippet.slice(0, 140)}`);
     }
     return { reply: lines.join('\n\n'), provider: 'local', mutated: false };
   }
@@ -1303,7 +1440,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     }
     const lines = ['*Your Recent Google Sheets:*'];
     for (const f of files) {
-      lines.push(`â€¢ *${f.name}*\n  ${f.webViewLink}`);
+      lines.push(`• *${f.name}*\n  ${f.webViewLink}`);
     }
     lines.push('', 'Tip: text `read sheet <sheet name>` to inspect its rows.');
     return { reply: lines.join('\n'), provider: 'local', mutated: false };
@@ -1336,7 +1473,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     const rows = rowsRes.rows || [];
     const lines = [`*Google Sheet: ${sheet.name}* (${rows.length} rows previewed)`, sheet.webViewLink, ''];
     for (const row of rows.slice(0, 12)) {
-      lines.push(`â€¢ ${row.join(' | ')}`);
+      lines.push(`• ${row.join(' | ')}`);
     }
     return { reply: lines.join('\n'), provider: 'local', mutated: false };
   }
@@ -1357,7 +1494,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     }
     const lines = ['*Upcoming Google Calendar Events:*'];
     for (const ev of events) {
-      lines.push(`â€¢ *${ev.summary}* â€” ${formatIstTimestamp(ev.start)} IST${ev.location ? ` (${ev.location})` : ''}`);
+      lines.push(`• *${ev.summary}* — ${formatIstTimestamp(ev.start)} IST${ev.location ? ` (${ev.location})` : ''}`);
     }
     return { reply: lines.join('\n'), provider: 'local', mutated: false };
   }
@@ -1380,13 +1517,13 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     }
     const lines = [`*Google Drive matches for "${q}":*`];
     for (const f of files) {
-      lines.push(`â€¢ *${f.name}*\n  ${f.webViewLink}`);
+      lines.push(`• *${f.name}*\n  ${f.webViewLink}`);
     }
     return { reply: lines.join('\n'), provider: 'local', mutated: false };
   }
 
   // 2. Reject pending draft
-  if (/^(reject|cancel|discard|ðŸ‘Ž|âŒ)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)) {
+  if (/^(reject|cancel|discard|ðŸ‘Ž|❌)(\s+([a-z0-9_-]+))?$/i.test(cleanPrompt)) {
     const idMatch = cleanPrompt.match(/^(?:reject|cancel|discard)\s+([a-z0-9_-]+)$/i);
     const targetId = idMatch?.[1];
     const draft = targetId
@@ -1415,18 +1552,18 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   if (/^(help|commands|\?)$/i.test(cleanPrompt)) {
     return {
       reply: [
-        `*${state.settings.brandName} â€” WhatsApp Commands*`,
-        `_(Your personal executive assistant â€” just ask naturally!)_`,
+        `*${state.settings.brandName} — WhatsApp Commands*`,
+        `_(Your personal executive assistant — just ask naturally!)_`,
         '',
-        'â€¢ *start setup* / *hello* â€” Run the 4-step welcome interview',
-        'â€¢ *morning briefing* â€” Daily digest of chats, missions & approvals',
-        'â€¢ *radar* / *who is waiting* â€” Needs You / Waiting / Later triage',
-        'â€¢ *draft message to [Name] saying [text]* â€” Drafts with approval guardrail',
-        'â€¢ *approve* / *ðŸ‘* or *reject* â€” Send or discard the latest draft',
-        'â€¢ *mission: [goal]* â€” Track a multi-day autonomous follow-up goal',
-        'â€¢ *save to wiki: [note]* â€” Store SOPs, pricing, or links in memory',
-        'â€¢ *block [Name]* / *unblock [Name]* â€” Hide personal chats from AI',
-        'â€¢ *Voice notes* â€” Speak in English, Hindi, or Kannada!',
+        '• *start setup* / *hello* — Run the 4-step welcome interview',
+        '• *morning briefing* — Daily digest of chats, missions & approvals',
+        '• *radar* / *who is waiting* — Needs You / Waiting / Later triage',
+        '• *draft message to [Name] saying [text]* — Drafts with approval guardrail',
+        '• *approve* / *👍* or *reject* — Send or discard the latest draft',
+        '• *mission: [goal]* — Track a multi-day autonomous follow-up goal',
+        '• *save to wiki: [note]* — Store SOPs, pricing, or links in memory',
+        '• *block [Name]* / *unblock [Name]* — Hide personal chats from AI',
+        '• *Voice notes* — Speak in English, Hindi, or Kannada!',
       ].join('\n'),
       provider: 'local',
       mutated: false,
@@ -1454,12 +1591,13 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // 3. Morning Briefing
+  // 3. Morning Briefing (Fallback local summary only when OpenAI is not configured; otherwise GPT-4o-mini gives a structured executive brief!)
   if (
-    /\b(morning\s+briefing|daily\s+brief|brief\s+me|start\s+my\s+day|executive\s+briefing)\b/i.test(
+    !hasOpenAiKey &&
+    (/\b(morning\s+briefing|daily\s+brief|brief\s+me|start\s+my\s+day|executive\s+briefing)\b/i.test(
       lower
     ) ||
-    lower === 'briefing'
+      lower === 'briefing')
   ) {
     return {
       reply: buildMorningBriefing(state),
@@ -1510,9 +1648,9 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     return {
       reply: [
         `*Mission Activated:* ${mission.title}`,
-        `â€¢ Target: *${mission.targetName}*${mission.targetPhone ? ` (${mission.targetPhone})` : ''}`,
-        `â€¢ Deadline: ${mission.deadlineIst}`,
-        `â€¢ Guardrail: ${mission.requireApproval ? 'Approval-First ON' : 'Autonomous Send'}`,
+        `• Target: *${mission.targetName}*${mission.targetPhone ? ` (${mission.targetPhone})` : ''}`,
+        `• Deadline: ${mission.deadlineIst}`,
+        `• Guardrail: ${mission.requireApproval ? 'Approval-First ON' : 'Autonomous Send'}`,
       ].join('\n'),
       provider: 'local',
       createdMission: mission,
@@ -1532,7 +1670,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     const lines = [
       `*Missions (${state.missions.length})*`,
       ...state.missions.slice(0, 10).map(
-        (m) => `â€¢ *${m.title}* [${m.status}] â€” ${m.targetName || 'Unassigned'} (Due: ${m.deadlineIst || 'TBD'})`
+        (m) => `• *${m.title}* [${m.status}] — ${m.targetName || 'Unassigned'} (Due: ${m.deadlineIst || 'TBD'})`
       ),
     ];
     return { reply: lines.join('\n'), provider: 'local', mutated: false };
@@ -1545,9 +1683,9 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   if (wikiMatch) {
     const raw = wikiMatch[1].trim();
     const urlMatch = raw.match(/https?:\/\/\S+/i);
-    const parts = raw.split(/\s+[â€”\-]\s+|:\s+/);
+    const parts = raw.split(/\s+[—\-]\s+|:\s+/);
     const title = parts.length > 1 ? parts[0].trim().slice(0, 80) : raw.slice(0, 60);
-    const content = parts.length > 1 ? parts.slice(1).join(' â€” ').trim() : raw;
+    const content = parts.length > 1 ? parts.slice(1).join(' — ').trim() : raw;
 
     const entry: WikiEntry = {
       id: `wiki-${Date.now()}`,
@@ -1566,17 +1704,19 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
     state.wiki.unshift(entry);
     return {
-      reply: `*Saved to Personal Wiki:*\nâ€¢ *${entry.title}* [${entry.category}]\nâ€¢ ${entry.content}`,
+      reply: `*Saved to Personal Wiki:*\n• *${entry.title}* [${entry.category}]\n• ${entry.content}`,
       provider: 'local',
       createdWiki: entry,
       mutated: true,
     };
   }
 
-  // 7. Approval-First Outbound Draft (`message/reply/send/tell/draft ...`)
-  const sendMatch = cleanPrompt.match(
-    /^(?:draft\s+(?:a\s+)?(?:message|reply)\s+to|message|reply\s+to|send\s+(?:a\s+message\s+)?to|whatsapp|text|tell)\s+(.+?)\s+(?:saying|that|:)\s+(.+)$/i
-  );
+  // 7. Approval-First Outbound Draft (Fallback regex ONLY when OpenAI is not configured; with OpenAI, GPT-4o-mini drafts natural second-person messages!)
+  const sendMatch = !hasOpenAiKey
+    ? cleanPrompt.match(
+        /^(?:draft\s+(?:a\s+)?(?:message|reply)\s+to|message|reply\s+to|send\s+(?:a\s+message\s+)?to|whatsapp|text|tell)\s+(.+?)\s+(?:saying|that|:)\s+(.+)$/i
+      )
+    : null;
   if (sendMatch) {
     if (state.settings.globalSendPolicy === 'never') {
       return {
@@ -1650,10 +1790,10 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     return {
       reply: [
         `*Approval Draft Created* (Guardrail ON)`,
-        `â€¢ To: *${targetName}*${targetPhone ? ` (${targetPhone})` : ' (add phone in Approvals before sending)'}`,
-        `â€¢ Draft: "${messageBody}"`,
+        `• To: *${targetName}*${targetPhone ? ` (${targetPhone})` : ' (add phone in Approvals before sending)'}`,
+        `• Draft: "${messageBody}"`,
         '',
-        'Reply *approve* / *ðŸ‘* to send, or *reject* to discard.',
+        'Reply *approve* / *👍* to send, or *reject* to discard.',
       ].join('\n'),
       provider: 'local',
       createdApproval: draft,
@@ -1664,7 +1804,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   // 8. Generative AI Reasoning (Hard Rules + Personal Instructions + Enabled Assistant Skills + Workspace Context) + Local Fallback
   const hardRulesBlock =
     Array.isArray(state.settings.hardRules) && state.settings.hardRules.length > 0
-      ? `HARD RULES (STRICTLY ENFORCE â€” NEVER VIOLATE):\n${state.settings.hardRules
+      ? `HARD RULES (STRICTLY ENFORCE — NEVER VIOLATE):\n${state.settings.hardRules
           .map((rule) => `- ${rule}`)
           .join('\n')}`
       : '';
@@ -1689,10 +1829,12 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
   const systemPrompt = [
     `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw).`,
-    'Understand natural, casual everyday language â€” the user never needs to remember special commands.',
+    'Understand natural, casual everyday language — the user never needs to remember special commands.',
     'Use your tools automatically whenever the user asks about Gmail, Google Sheets, Google Calendar, Google Drive, connecting Google, or sending an email/WhatsApp message.',
-    'SAFETY RULE: Never claim you already sent an email or WhatsApp message â€” always use draft_email_for_approval or draft_whatsapp_for_approval first and ask the user to reply "send" or "ðŸ‘".',
-    'When answering questions about WhatsApp messages, ALWAYS cite the exact contact/group name, who sent it (You vs them), and the exact original IST date & time from WHATSAPP_MESSAGE_HISTORY.',
+    'SAFETY RULE: Never claim you already sent an email or WhatsApp message — always use draft_email_for_approval or draft_whatsapp_for_approval first and ask the user to reply "send" or react 👍.',
+    'DRAFTING RULE: When drafting a WhatsApp message with draft_whatsapp_for_approval, ALWAYS rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient (for example, "Send a message to Akash saying that he has to schedule a meeting at 2:30 pm today" -> "Hi Akash, please schedule a meeting for 2:30 PM today."). NEVER copy third-person wording like "that he has to..." verbatim! If multiple contacts match a name, ask the user which exact contact they meant before creating a draft.',
+    'WHATSAPP HISTORY RULE: When answering questions about a person\'s last conversation, ALWAYS prefer their DIRECT 1-to-1 chat over group chats, and cite the exact contact/group name, who sent it (You vs them), and the exact original IST date & time from WHATSAPP_MESSAGE_HISTORY.',
+    'TODAY BRIEFING RULE: When asked to brief about today, summarize today\'s messages, or give a daily briefing, respond in a clean, structured WhatsApp executive format grouped into: *1. Needs Your Reply*, *2. Key Updates Today*, and *3. Waiting On Others* — using bullet points with contact name, exact IST time, and a 1-line summary (never raw messy dumps).',
     '',
     hardRulesBlock,
     personalInstructionsBlock,
@@ -1733,7 +1875,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       outLines.push(`\n*${item.chat.name}* (${item.chat.messages.length} synced msgs):`);
       for (const m of item.matchedMessages.slice(-6)) {
         const who = m.direction === 'outbound' ? 'You' : item.chat.name;
-        outLines.push(`â€¢ [${formatIstTimestamp(m.timestamp)}] *${who}*: ${m.body.slice(0, 220)}`);
+        outLines.push(`• [${formatIstTimestamp(m.timestamp)}] *${who}*: ${m.body.slice(0, 220)}`);
       }
     }
     return {

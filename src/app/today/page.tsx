@@ -246,7 +246,7 @@ function formatMessageDateTime(ts?: string): string {
 }
 
 function formatDateLabel(ts?: string): string {
-  if (!ts) return 'â€”';
+  if (!ts) return '—';
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return ts;
   return d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
@@ -903,7 +903,7 @@ export default function Q1App() {
         showToast(`Sent to ${chat.name}`, 'success');
         await fetchWorkspace();
       } else {
-        showToast('WhatsApp bridge is offline â€” message not sent', 'error');
+        showToast('WhatsApp bridge is offline — message not sent', 'error');
       }
     } finally {
       setSendingReply(false);
@@ -1162,7 +1162,7 @@ export default function Q1App() {
       alias: vaultForm.alias.trim(),
       origin: vaultForm.origin.trim(),
       username: vaultForm.username.trim(),
-      passwordMasked: 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢',
+      passwordMasked: '••••••••••••',
       createdAt: new Date().toISOString(),
     };
     await mutateWorkspace(
@@ -1298,7 +1298,7 @@ export default function Q1App() {
       <div className="h-screen w-screen bg-white flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm text-[#6B7280]">
           <Loader2 className="w-4 h-4 animate-spin text-[#111827]" />
-          <span>Loading Q1â€¦</span>
+          <span>Loading Q1…</span>
         </div>
       </div>
     );
@@ -1313,7 +1313,7 @@ export default function Q1App() {
           <button
             type="button"
             onClick={() => setActiveTab('today')}
-            title="Qone â€” Today & Self-Chat"
+            title="Qone — Today & Self-Chat"
             className="hover:opacity-90 transition-opacity cursor-pointer"
           >
             <QuantumClawMark size={36} />
@@ -1437,7 +1437,7 @@ export default function Q1App() {
           <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E5E7EB] flex items-center justify-between text-xs shrink-0">
             <div className="flex items-center gap-2 text-[#6B7280]">
               <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span>Preview mode â€” WhatsApp is not linked yet.</span>
+              <span>Preview mode — WhatsApp is not linked yet.</span>
             </div>
             <button
               type="button"
@@ -1541,7 +1541,7 @@ export default function Q1App() {
                       <div className="text-center px-3">
                         <Loader2 className="w-5 h-5 animate-spin text-[#6B7280] mx-auto mb-2" />
                         <p className="text-xs text-[#6B7280]">
-                          Waiting for WhatsApp QR from local workerâ€¦
+                          Waiting for WhatsApp QR from local worker…
                         </p>
                         <button
                           type="button"
@@ -1627,7 +1627,7 @@ export default function Q1App() {
                     className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Sparkles className={`w-3 h-3 ${extractingMatters ? 'animate-spin' : ''}`} />
-                    {extractingMatters ? 'Scanningâ€¦' : 'Refresh'}
+                    {extractingMatters ? 'Scanning…' : 'Refresh'}
                   </button>
                 </div>
 
@@ -1703,7 +1703,7 @@ export default function Q1App() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13px] font-semibold text-[#111827] truncate flex items-center gap-1.5">
                             Qone
-                            <span className="text-[10px] text-[#9CA3AF]">ðŸ“Œ</span>
+                            <span className="text-[10px] text-[#9CA3AF]">📌</span>
                           </span>
                           <span className="text-[11px] text-[#9CA3AF] shrink-0">
                             {formatShortTime(selfChat.lastTimestamp)}
@@ -1826,7 +1826,7 @@ export default function Q1App() {
                             <span className="text-[10px] shrink-0 flex items-center gap-1">
                               {matter.dueLabel && (
                                 <span className="font-medium text-amber-700">
-                                  {matter.dueLabel} Â·
+                                  {matter.dueLabel} ·
                                 </span>
                               )}
                               <span className="text-[#9CA3AF]">
@@ -2037,7 +2037,7 @@ export default function Q1App() {
                             handleSendReply(selectedChat, replyText, () => setReplyText(''));
                           }
                         }}
-                        placeholder={`Reply to ${selectedChat.name} on WhatsAppâ€¦`}
+                        placeholder={`Reply to ${selectedChat.name} on WhatsApp…`}
                         className="flex-1 resize-none rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] px-3.5 py-2.5 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                       />
                       <button
@@ -2209,8 +2209,8 @@ export default function Q1App() {
                     onChange={(e) => setAssistantInput(e.target.value)}
                     placeholder={
                       selectedChat
-                        ? `Ask about ${selectedChat.name}â€¦`
-                        : 'Ask Qone anythingâ€¦'
+                        ? `Ask about ${selectedChat.name}…`
+                        : 'Ask Qone anything…'
                     }
                     className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                   />
@@ -2256,7 +2256,7 @@ export default function Q1App() {
                     type="text"
                     value={inboxQuery}
                     onChange={(e) => setInboxQuery(e.target.value)}
-                    placeholder="Search chatsâ€¦"
+                    placeholder="Search chats…"
                     className="w-full h-9 pl-8 pr-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
                   />
                 </div>
@@ -2471,7 +2471,7 @@ export default function Q1App() {
                       type="text"
                       value={inboxReply}
                       onChange={(e) => setInboxReply(e.target.value)}
-                      placeholder={`Message ${selectedInboxChat.name}â€¦`}
+                      placeholder={`Message ${selectedInboxChat.name}…`}
                       className="flex-1 h-10 px-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-sm focus:bg-white focus:outline-none focus:border-[#111827]"
                     />
                     <button
@@ -2531,7 +2531,7 @@ export default function Q1App() {
                         }`}
                       />
                       <span className="text-xs font-medium text-[#111827] truncate">
-                        {triageLabel(selectedInboxChat.triage)} Â· {selectedInboxChat.name}
+                        {triageLabel(selectedInboxChat.triage)} · {selectedInboxChat.name}
                       </span>
                     </div>
                     <p className="text-[11px] text-[#6B7280] mt-1 line-clamp-2">
@@ -2589,7 +2589,7 @@ export default function Q1App() {
                   type="text"
                   value={assistantInput}
                   onChange={(e) => setAssistantInput(e.target.value)}
-                  placeholder="Tell Qone what to doâ€¦"
+                  placeholder="Tell Qone what to do…"
                   className="flex-1 h-9 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-xs focus:bg-white focus:outline-none focus:border-[#111827]"
                 />
                 <button
@@ -2667,7 +2667,7 @@ export default function Q1App() {
                           })
                         }
                         onRunNow={async () => {
-                          showToast(`Running ${m.title}â€¦`, 'neutral');
+                          showToast(`Running ${m.title}…`, 'neutral');
                           await fetch('/api/agent', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -2713,7 +2713,7 @@ export default function Q1App() {
                           mutateWorkspace({ action: 'update_mission', id: m.id, status: 'paused' })
                         }
                         onRunNow={async () => {
-                          showToast(`Running ${m.title}â€¦`, 'neutral');
+                          showToast(`Running ${m.title}…`, 'neutral');
                           await fetch('/api/agent', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -3164,7 +3164,7 @@ export default function Q1App() {
                               </span>
                             </td>
                             <td className="px-4 py-3 font-mono text-[#6B7280]">
-                              {g.token.slice(0, 10)}â€¢â€¢â€¢â€¢â€¢â€¢
+                              {g.token.slice(0, 10)}••••••
                             </td>
                             <td className="px-4 py-3 text-[#6B7280]">
                               {formatDateLabel(g.createdAt)}
@@ -3285,7 +3285,7 @@ export default function Q1App() {
                         onChange={(e) =>
                           setSettingsDraft((p) => ({ ...p, personalInstructions: e.target.value }))
                         }
-                        placeholder="Describe your writing style, sign-off preferences, VIP clients, and prioritiesâ€¦"
+                        placeholder="Describe your writing style, sign-off preferences, VIP clients, and priorities…"
                         className="w-full rounded-xl border border-[#E5E7EB] p-3 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#111827]"
                       />
                     </div>
@@ -3295,7 +3295,7 @@ export default function Q1App() {
                       disabled={savingSettings}
                       className="h-9 px-4 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-50 cursor-pointer"
                     >
-                      {savingSettings ? 'Savingâ€¦' : 'Save changes'}
+                      {savingSettings ? 'Saving…' : 'Save changes'}
                     </button>
                   </form>
                 )}
@@ -3374,7 +3374,7 @@ export default function Q1App() {
                               onChange={(e) =>
                                 setVaultForm((p) => ({ ...p, password: e.target.value }))
                               }
-                              placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
+                              placeholder="••••••••"
                               className="w-full h-9 pl-3 pr-9 rounded-lg border border-[#E5E7EB] text-xs focus:outline-none focus:border-[#111827]"
                               required
                             />
@@ -3423,7 +3423,7 @@ export default function Q1App() {
                                 </span>
                               </div>
                               <p className="text-xs text-[#6B7280] mt-0.5 truncate">
-                                {v.origin} Â· {v.username} Â· {v.passwordMasked}
+                                {v.origin} · {v.username} · {v.passwordMasked}
                               </p>
                             </div>
                             <button
@@ -3576,7 +3576,7 @@ export default function Q1App() {
                             onChange={(e) => setBlockChatSelect(e.target.value)}
                             className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
                           >
-                            <option value="">Select a chat to blockâ€¦</option>
+                            <option value="">Select a chat to block…</option>
                             {chats
                               .filter((c) => c.permission !== 'blocked')
                               .map((c) => (
@@ -3767,7 +3767,7 @@ export default function Q1App() {
                           onChange={(e) =>
                             setNewSkillForm((p) => ({ ...p, instructions: e.target.value }))
                           }
-                          placeholder="Instructions for Q1â€¦"
+                          placeholder="Instructions for Q1…"
                           className="w-full rounded-lg border border-[#E5E7EB] bg-white p-3 text-xs"
                         />
                         <div className="flex justify-end gap-2">
@@ -4008,7 +4008,7 @@ export default function Q1App() {
                           onClick={handleResetWorkspace}
                           className="h-9 px-4 rounded-lg bg-[#DC2626] text-white text-xs font-medium hover:bg-red-700 disabled:opacity-40 cursor-pointer"
                         >
-                          {resettingWorkspace ? 'Resettingâ€¦' : 'Reset workspace'}
+                          {resettingWorkspace ? 'Resetting…' : 'Reset workspace'}
                         </button>
                       </div>
                     </div>
@@ -4050,7 +4050,7 @@ export default function Q1App() {
                 rows={3}
                 value={newMission.goal}
                 onChange={(e) => setNewMission((p) => ({ ...p, goal: e.target.value }))}
-                placeholder="Goal & escalation rulesâ€¦"
+                placeholder="Goal & escalation rules…"
                 className="w-full rounded-lg border border-[#E5E7EB] p-3 text-xs"
                 required
               />
@@ -4207,7 +4207,7 @@ export default function Q1App() {
                 rows={3}
                 value={newAuto.prompt}
                 onChange={(e) => setNewAuto((p) => ({ ...p, prompt: e.target.value }))}
-                placeholder="Instructions to execute on scheduleâ€¦"
+                placeholder="Instructions to execute on schedule…"
                 className="w-full rounded-lg border border-[#E5E7EB] p-3 text-xs"
               />
             </div>
@@ -4271,7 +4271,7 @@ function MissionCard({
             {mission.status.replace('_', ' ')}
           </span>
           {mission.targetName && (
-            <span className="text-[11px] text-[#6B7280]">Â· {mission.targetName}</span>
+            <span className="text-[11px] text-[#6B7280]">· {mission.targetName}</span>
           )}
         </div>
         <p className="text-xs text-[#6B7280] leading-relaxed">{mission.goal}</p>
