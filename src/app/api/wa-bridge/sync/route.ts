@@ -217,6 +217,8 @@ export async function POST(req: NextRequest) {
   }
 
   workspace.chats = Array.from(existingById.values())
+    // Purge empty ghost chats (0 messages & no lastMessage) so real chats are never crowded out
+    .filter((c) => (c.messages && c.messages.length > 0) || Boolean((c.lastMessage || '').trim()))
     .sort((a, b) => {
       const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
       const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;

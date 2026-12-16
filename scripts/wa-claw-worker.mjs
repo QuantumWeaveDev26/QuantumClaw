@@ -753,11 +753,12 @@ async function flushAllChatsToApp() {
     (ws?.chats || []).filter((c) => c.permission === 'blocked').map((c) => c.id)
   );
 
-  // Sort strictly by pinned first, then newest conversationTimestamp descending (exact WhatsApp inbox order!)
+  // Filter out empty ghost chats with 0 messages & no conversationTimestamp so they never crowd out real chats!
   const sorted = Array.from(chatsByJid.values())
     .filter((rec) => {
       if (isIgnorableJid(rec.jid)) return false;
       if (blockedSet.has(rec.id)) return false;
+      if (rec.messages.size === 0 && !rec.conversationTimestamp) return false;
       return true;
     })
     .sort((a, b) => {
@@ -765,6 +766,9 @@ async function flushAllChatsToApp() {
       const bSelf = isSelfJid(b.jid) ? 1 : 0;
       if (aSelf !== bSelf) return bSelf - aSelf;
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      const aHasMsg = a.messages.size > 0 ? 1 : 0;
+      const bHasMsg = b.messages.size > 0 ? 1 : 0;
+      if (aHasMsg !== bHasMsg) return bHasMsg - aHasMsg;
       return (b.conversationTimestamp || 0) - (a.conversationTimestamp || 0);
     });
 
@@ -775,7 +779,7 @@ async function flushAllChatsToApp() {
     const latest = msgs[msgs.length - 1];
     const fallbackTs = rec.conversationTimestamp
       ? new Date(rec.conversationTimestamp * 1000).toISOString()
-      : new Date().toISOString();
+      : '1970-01-01T00:00:00.000Z';
     return {
       id: rec.id,
       name: resolveChatName(rec.jid, rec.name),
