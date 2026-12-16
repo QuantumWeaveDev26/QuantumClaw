@@ -4,7 +4,8 @@ import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
 
-const MEDIA_DIR = path.join(process.cwd(), 'data', 'media');
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+const MEDIA_DIR = path.join(DATA_DIR, 'media');
 
 const MIME_MAP: Record<string, string> = {
   '.jpg': 'image/jpeg',

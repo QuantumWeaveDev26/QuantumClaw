@@ -19,11 +19,14 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV DATA_DIR=/data
 ENV PORT=8080
+ENV HOSTNAME="0.0.0.0"
+ENV NODE_OPTIONS="--dns-result-order=ipv4first --no-network-family-autoselection"
 
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/data/skills-catalog.json ./data/skills-catalog.json
 
 RUN mkdir -p /data && sed -i 's/\r$//' /app/scripts/start-container.sh && chmod +x /app/scripts/start-container.sh
 
