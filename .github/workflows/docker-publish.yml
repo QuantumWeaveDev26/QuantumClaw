@@ -1,4 +1,4 @@
-name: Build and Publish QuantumClaw Docker Image
+name: Build and Publish Qone Docker Image
 
 on:
   push:
@@ -24,5 +24,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/quantumclaw:latest
-            ghcr.io/${{ github.repository_owner }}/quantumclaw:${{ github.sha }}
+            ghcr.io/naveen-145119/qone:latest
+            ghcr.io/naveen-145119/qone:${{ github.sha }}
