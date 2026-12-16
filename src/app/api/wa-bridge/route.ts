@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getRequestUserId } from '@/lib/tenants';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,12 +14,13 @@ const ALLOWED_POST_ACTIONS = new Set([
   'run-briefing-now',
 ]);
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const userId = getRequestUserId(req);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
 
   try {
-    const res = await fetch(`${WORKER_BASE_URL}/status`, {
+    const res = await fetch(`${WORKER_BASE_URL}/status?userId=${encodeURIComponent(userId)}`, {
       cache: 'no-store',
       signal: controller.signal,
     });
@@ -64,7 +66,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const forwardPayload: Record<string, unknown> = { ...body };
+  const userId = getRequestUserId(req);
+  const forwardPayload: Record<string, unknown> = { ...body, userId };
   delete forwardPayload.action;
   delete forwardPayload.endpoint;
 

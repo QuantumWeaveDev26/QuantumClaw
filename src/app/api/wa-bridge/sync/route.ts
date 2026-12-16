@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
+import { getRequestUserId } from '@/lib/tenants';
 import { ClawChat, TriageBucket } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -92,9 +93,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Invalid JSON body' }, { status: 400 });
   }
 
+  const userId = getRequestUserId(req);
   const incoming = Array.isArray(payload.chats) ? payload.chats : [];
   const incomingContacts = Array.isArray(payload.contacts) ? payload.contacts : [];
-  const workspace = getWorkspace();
+  const workspace = getWorkspace(userId);
 
   // Merge full WhatsApp saved address-book contacts so Qone knows EVERY saved number on your phone!
   const contactByPhone = new Map<string, string>();
@@ -276,7 +278,7 @@ export async function POST(req: NextRequest) {
     })
     .slice(0, 1000);
 
-  saveWorkspace(workspace);
+  saveWorkspace(workspace, userId);
 
   const counts = {
     needs_you: workspace.chats.filter((c) => c.permission !== 'blocked' && c.triage === 'needs_you').length,

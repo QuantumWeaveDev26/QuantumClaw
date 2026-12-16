@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
+import { getRequestUserId } from '@/lib/tenants';
 import { ApprovalDraft, ClawMatter, TriageBucket } from '@/lib/types';
 import {
   formatPerisclawDraftCard,
@@ -14,7 +15,8 @@ const PROMO_SENDER_REGEX =
 
 export async function POST(req: NextRequest) {
   const skipNotify = req.nextUrl.searchParams.get('notify') === '0';
-  const workspace = getWorkspace();
+  const userId = getRequestUserId(req);
+  const workspace = getWorkspace(userId);
   const openaiKey = process.env.OPENAI_API_KEY || workspace.settings.openaiApiKey || '';
 
   // Pick top 22 active real human / work chats (ignore promo/OTP bots & blocked chats)
@@ -203,7 +205,7 @@ Rules:
   }
 
   workspace.matters = matters;
-  saveWorkspace(workspace);
+  saveWorkspace(workspace, userId);
 
   return NextResponse.json({
     ok: true,

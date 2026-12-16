@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
+import { getRequestUserId } from '@/lib/tenants';
 import { runQuantumClawAgent } from '@/lib/agent-brain';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const state = getWorkspace();
+    const userId = getRequestUserId(req);
+    const state = getWorkspace(userId);
     return NextResponse.json({
       ok: true,
       history: state.agentHistory,
@@ -32,7 +34,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'Prompt is required.' }, { status: 400 });
     }
 
-    const state = getWorkspace();
+    const userId = getRequestUserId(req);
+    const state = getWorkspace(userId);
     const userTime = new Date().toISOString();
 
     const result = await runQuantumClawAgent({
@@ -40,6 +43,7 @@ export async function POST(req: NextRequest) {
       senderName: body.senderName,
       senderPhone: body.senderPhone,
       source: body.source || 'web_agent',
+      userId,
       state,
     });
 
@@ -52,7 +56,7 @@ export async function POST(req: NextRequest) {
       state.agentHistory = state.agentHistory.slice(-50);
     }
 
-    saveWorkspace(state);
+    saveWorkspace(state, userId);
 
     return NextResponse.json({
       ok: true,

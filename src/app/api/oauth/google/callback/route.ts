@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace } from '@/lib/store';
+import { sanitizeUserId } from '@/lib/tenants';
 import { exchangeGoogleAuthCode, getGoogleOAuthConfig } from '@/lib/google-workspace';
 import { sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const state = getWorkspace();
+  const userId = sanitizeUserId(req.nextUrl.searchParams.get('state') || 'owner');
+  const state = getWorkspace(userId);
   const { baseUrl } = getGoogleOAuthConfig(state, req.nextUrl.origin);
   const code = req.nextUrl.searchParams.get('code');
   const oauthError = req.nextUrl.searchParams.get('error');
@@ -17,7 +19,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const result = await exchangeGoogleAuthCode(state, code, baseUrl);
+  const result = await exchangeGoogleAuthCode(state, code, baseUrl, userId);
 
   if (!result.ok) {
     return NextResponse.redirect(

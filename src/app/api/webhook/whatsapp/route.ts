@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
+import { findUserByPhone } from '@/lib/tenants';
 import { runQuantumClawAgent } from '@/lib/agent-brain';
 import {
   downloadMetaCloudMedia,
@@ -86,12 +87,13 @@ export async function POST(req: NextRequest) {
   }
 
   const entries = Array.isArray(payload.entry) ? payload.entry : [];
-  const state = getWorkspace();
-  const ownerPhone = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
-  const baseUrl = (process.env.PUBLIC_BASE_URL || state.settings.publicBaseUrl || 'https://qone.agentarjun.tech').replace(
-    /\/+$/,
-    ''
-  );
+  const defaultState = getWorkspace('owner');
+  const ownerPhone = (defaultState.settings.ownerPhone || '').replace(/[^\d]/g, '');
+  const baseUrl = (
+    process.env.PUBLIC_BASE_URL ||
+    defaultState.settings.publicBaseUrl ||
+    'https://qone.agentarjun.tech'
+  ).replace(/\/+$/, '');
 
   for (const entry of entries as Array<{
     changes?: Array<{
@@ -126,14 +128,26 @@ export async function POST(req: NextRequest) {
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
         if (!fromPhone) continue;
 
-        const authorizedPhones = new Set(
-          [ownerPhone, ...(state.settings.authorizedPhones || []).map((a) => a.phone.replace(/[^\d]/g, ''))].filter(
-            Boolean
-          )
-        );
-        const isAuthorized = Array.from(authorizedPhones).some(
-          (p) => p === fromPhone || (p.length >= 10 && fromPhone.endsWith(p.slice(-10)))
-        );
+        // Multi-tenant routing: resolve exact tenant by incoming WhatsApp phone number!
+        const matchedTenant = findUserByPhone(fromPhone);
+        let tenantId = matchedTenant?.id || 'owner';
+        let state = getWorkspace(tenantId);
+
+        let isAuthorized = Boolean(matchedTenant);
+        if (!isAuthorized) {
+          const authorizedPhones = new Set(
+            [ownerPhone, ...(defaultState.settings.authorizedPhones || []).map((a) => a.phone.replace(/[^\d]/g, ''))].filter(
+              Boolean
+            )
+          );
+          isAuthorized = Array.from(authorizedPhones).some(
+            (p) => p === fromPhone || (p.length >= 10 && fromPhone.endsWith(p.slice(-10)))
+          );
+          if (isAuthorized) {
+            tenantId = 'owner';
+            state = defaultState;
+          }
+        }
 
         // Clean welcome / onboarding reply for any new unregistered user contacting Qone (+91 91879 51540)
         if (!isAuthorized) {
@@ -189,6 +203,7 @@ export async function POST(req: NextRequest) {
 
         const result = await runQuantumClawAgent({
           state,
+          userId: tenantId,
           prompt: userTextForMemory,
           senderName: senderProfileName || state.settings.ownerName,
           senderPhone: fromPhone,
@@ -221,7 +236,7 @@ export async function POST(req: NextRequest) {
           state.agentHistory = state.agentHistory.slice(-24);
         }
 
-        saveWorkspace(state);
+        saveWorkspace(state, tenantId);
       }
     }
   }

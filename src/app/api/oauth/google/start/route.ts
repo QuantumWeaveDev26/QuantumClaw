@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace } from '@/lib/store';
+import { getRequestUserId } from '@/lib/tenants';
 import { buildGoogleOAuthConsentUrl, getGoogleOAuthConfig } from '@/lib/google-workspace';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const state = getWorkspace();
+  const userId = getRequestUserId(req);
+  const state = getWorkspace(userId);
   const origin = req.nextUrl.origin;
-  const consentUrl = buildGoogleOAuthConsentUrl(state, origin);
+  const consentUrl = buildGoogleOAuthConsentUrl(state, origin, userId);
 
   if (!consentUrl) {
     const { redirectUri } = getGoogleOAuthConfig(state, origin);

@@ -34,7 +34,11 @@ export function buildGoogleConnectUrl(state: ClawWorkspace, requestOrigin?: stri
   return `${baseUrl}/api/oauth/google/start`;
 }
 
-export function buildGoogleOAuthConsentUrl(state: ClawWorkspace, requestOrigin?: string): string | null {
+export function buildGoogleOAuthConsentUrl(
+  state: ClawWorkspace,
+  requestOrigin?: string,
+  userId = 'owner'
+): string | null {
   const { clientId, redirectUri } = getGoogleOAuthConfig(state, requestOrigin);
   if (!clientId) return null;
 
@@ -46,6 +50,7 @@ export function buildGoogleOAuthConsentUrl(state: ClawWorkspace, requestOrigin?:
     access_type: 'offline',
     prompt: 'consent',
     include_granted_scopes: 'true',
+    state: userId,
   });
 
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -54,7 +59,8 @@ export function buildGoogleOAuthConsentUrl(state: ClawWorkspace, requestOrigin?:
 export async function exchangeGoogleAuthCode(
   state: ClawWorkspace,
   code: string,
-  requestOrigin?: string
+  requestOrigin?: string,
+  userId = 'owner'
 ): Promise<{ ok: boolean; email?: string; error?: string }> {
   const { clientId, clientSecret, redirectUri } = getGoogleOAuthConfig(state, requestOrigin);
   if (!clientId || !clientSecret) {
@@ -123,7 +129,7 @@ export async function exchangeGoogleAuthCode(
     }
   }
 
-  saveWorkspace(state);
+  saveWorkspace(state, userId);
   return { ok: true, email };
 }
 

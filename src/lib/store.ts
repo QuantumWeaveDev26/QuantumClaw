@@ -237,11 +237,35 @@ export function createInitialWorkspace(): ClawWorkspace {
   };
 }
 
-export function getWorkspace(): ClawWorkspace {
+function getWorkspacePathForUser(userId = 'owner'): string {
+  const clean = String(userId || 'owner').trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'owner';
+  if (clean === 'owner') return STATE_PATH;
+  const tenantDir = path.join(DATA_DIR, 'tenants', clean);
+  fs.mkdirSync(tenantDir, { recursive: true });
+  return path.join(tenantDir, 'workspace.json');
+}
+
+export function listAllTenantIds(): string[] {
+  const ids = new Set<string>(['owner']);
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (fs.existsSync(STATE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(STATE_PATH, 'utf-8')) as Partial<ClawWorkspace>;
+    const tenantsRoot = path.join(DATA_DIR, 'tenants');
+    if (fs.existsSync(tenantsRoot)) {
+      for (const entry of fs.readdirSync(tenantsRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) ids.add(entry.name);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return Array.from(ids);
+}
+
+export function getWorkspace(userId = 'owner'): ClawWorkspace {
+  const targetPath = getWorkspacePathForUser(userId);
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    if (fs.existsSync(targetPath)) {
+      const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf-8')) as Partial<ClawWorkspace>;
       const base = createInitialWorkspace();
       const mergedSettings = {
         ...base.settings,
@@ -255,6 +279,8 @@ export function getWorkspace(): ClawWorkspace {
         ...parsed,
         settings: mergedSettings,
         chats: Array.isArray(parsed.chats) ? parsed.chats : base.chats,
+        contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
+        reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,
         missions: Array.isArray(parsed.missions) ? parsed.missions : base.missions,
         automations: Array.isArray(parsed.automations) ? parsed.automations : base.automations,
@@ -276,18 +302,27 @@ export function getWorkspace(): ClawWorkspace {
     // fall through to fresh workspace
   }
   const initial = createInitialWorkspace();
-  saveWorkspace(initial);
+  if (userId !== 'owner') {
+    initial.settings.orgId = `org_${userId}`;
+    initial.settings.ownerName = 'Qone User';
+    initial.settings.ownerPhone = '';
+    initial.settings.authorizedPhones = [];
+    initial.wiki = [];
+    initial.missions = [];
+  }
+  saveWorkspace(initial, userId);
   return initial;
 }
 
-export function saveWorkspace(state: ClawWorkspace): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+export function saveWorkspace(state: ClawWorkspace, userId = 'owner'): void {
+  const targetPath = getWorkspacePathForUser(userId);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   state.updatedAt = new Date().toISOString();
-  fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), 'utf-8');
+  fs.writeFileSync(targetPath, JSON.stringify(state, null, 2), 'utf-8');
 }
 
-export function resetWorkspace(): ClawWorkspace {
+export function resetWorkspace(userId = 'owner'): ClawWorkspace {
   const fresh = createInitialWorkspace();
-  saveWorkspace(fresh);
+  saveWorkspace(fresh, userId);
   return fresh;
 }

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
+import { getRequestUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
 import { sendGmailMessage } from '@/lib/google-workspace';
 import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
@@ -42,11 +43,13 @@ function buildWorkspaceStats(state: ClawWorkspace) {
   };
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const workspace = getWorkspace();
+    const userId = getRequestUserId(req);
+    const workspace = getWorkspace(userId);
     return NextResponse.json({
       ok: true,
+      userId,
       workspace,
       stats: buildWorkspaceStats(workspace),
     });
@@ -58,9 +61,10 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const userId = getRequestUserId(req);
     const body = (await req.json()) as Record<string, unknown>;
     const action = typeof body.action === 'string' ? body.action : '';
-    const state = getWorkspace();
+    const state = getWorkspace(userId);
     const now = new Date().toISOString();
 
     switch (action) {
@@ -94,7 +98,7 @@ export async function POST(req: NextRequest) {
             await sendMetaCloudProactive(nextPhone, welcome).catch(() => {});
           }
         }
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -116,7 +120,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
         }
         chat.permission = permission;
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           chat,
@@ -142,7 +146,7 @@ export async function POST(req: NextRequest) {
         if (typeof body.commitmentNote === 'string') {
           chat.commitmentNote = body.commitmentNote.trim() || undefined;
         }
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           chat,
@@ -192,7 +196,7 @@ export async function POST(req: NextRequest) {
           createdAt: now,
         };
         state.wiki.unshift(entry);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           entry,
@@ -204,7 +208,7 @@ export async function POST(req: NextRequest) {
       case 'delete_wiki': {
         const id = String(body.id || '');
         state.wiki = state.wiki.filter((w) => w.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -239,7 +243,7 @@ export async function POST(req: NextRequest) {
           createdAt: now,
         };
         state.missions.unshift(mission);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           mission,
@@ -271,7 +275,7 @@ export async function POST(req: NextRequest) {
           mission.log.push({ time: now, note: raw.logNote.trim() });
           mission.lastActionAt = now;
         }
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           mission,
@@ -283,7 +287,7 @@ export async function POST(req: NextRequest) {
       case 'delete_mission': {
         const id = String(body.id || '');
         state.missions = state.missions.filter((m) => m.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -330,7 +334,7 @@ export async function POST(req: NextRequest) {
           state.automations.unshift(automation);
         }
 
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           automation,
@@ -350,7 +354,7 @@ export async function POST(req: NextRequest) {
         }
         automation.active =
           typeof body.active === 'boolean' ? body.active : !automation.active;
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           automation,
@@ -362,7 +366,7 @@ export async function POST(req: NextRequest) {
       case 'delete_automation': {
         const id = String(body.id || '');
         state.automations = state.automations.filter((a) => a.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -395,7 +399,7 @@ export async function POST(req: NextRequest) {
           draft.status = 'rejected';
           draft.resolvedAt = now;
           draft.error = undefined;
-          saveWorkspace(state);
+          saveWorkspace(state, userId);
           return NextResponse.json({
             ok: true,
             draft,
@@ -424,7 +428,7 @@ export async function POST(req: NextRequest) {
                   subject: draft.subject || 'Message from Qone',
                   body: draft.message,
                 })
-              : await dispatchWhatsAppSend(draft.targetPhone, draft.message);
+              : await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
           draft.resolvedAt = now;
           if (sendResult.ok) {
             draft.status = 'approved_sent';
@@ -433,7 +437,7 @@ export async function POST(req: NextRequest) {
             draft.status = 'failed';
             draft.error = sendResult.error;
           }
-          saveWorkspace(state);
+          saveWorkspace(state, userId);
           return NextResponse.json({
             ok: sendResult.ok,
             draft,
@@ -479,7 +483,7 @@ export async function POST(req: NextRequest) {
           createdAt: now,
         };
         state.vaultLogins.unshift(login);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           login,
@@ -491,7 +495,7 @@ export async function POST(req: NextRequest) {
       case 'delete_vault_login': {
         const id = String(body.id || '');
         state.vaultLogins = state.vaultLogins.filter((v) => v.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -507,7 +511,7 @@ export async function POST(req: NextRequest) {
         }
         app.connected = typeof body.connected === 'boolean' ? body.connected : !app.connected;
         app.connectedAt = app.connected ? now : undefined;
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           app,
@@ -541,7 +545,7 @@ export async function POST(req: NextRequest) {
           connectedAt: now,
         };
         state.connectedApps.push(app);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           app,
@@ -553,7 +557,7 @@ export async function POST(req: NextRequest) {
       case 'delete_app': {
         const id = String(body.id || '');
         state.connectedApps = state.connectedApps.filter((a) => a.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -580,7 +584,7 @@ export async function POST(req: NextRequest) {
           createdAt: now,
         };
         state.mcpClients.unshift(client);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           client,
@@ -592,7 +596,7 @@ export async function POST(req: NextRequest) {
       case 'revoke_mcp_client': {
         const id = String(body.id || '');
         state.mcpClients = state.mcpClients.filter((c) => c.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -632,7 +636,7 @@ export async function POST(req: NextRequest) {
           state.assistantSkills.unshift(skill);
         }
 
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           skill,
@@ -652,7 +656,7 @@ export async function POST(req: NextRequest) {
         }
         skill.enabled = typeof body.enabled === 'boolean' ? body.enabled : !skill.enabled;
         skill.updatedAt = now;
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           skill,
@@ -664,7 +668,7 @@ export async function POST(req: NextRequest) {
       case 'delete_assistant_skill': {
         const id = String(body.id || '');
         state.assistantSkills = state.assistantSkills.filter((s) => s.id !== id);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -682,7 +686,7 @@ export async function POST(req: NextRequest) {
         state.settings.hardRules = body.hardRules
           .map((r) => String(r).trim())
           .filter(Boolean);
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           hardRules: state.settings.hardRules,
@@ -697,7 +701,7 @@ export async function POST(req: NextRequest) {
         state.matters = (state.matters || []).map((m) =>
           m.id === matterId ? { ...m, done } : m
         );
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           workspace: state,
@@ -712,7 +716,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
         }
         chat.taskDone = typeof body.done === 'boolean' ? body.done : !chat.taskDone;
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           chat,
@@ -731,7 +735,7 @@ export async function POST(req: NextRequest) {
           typeof body.snoozedUntil === 'string' && body.snoozedUntil.trim()
             ? body.snoozedUntil.trim()
             : undefined;
-        saveWorkspace(state);
+        saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
           chat,
@@ -747,7 +751,7 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
-        const fresh = resetWorkspace();
+        const fresh = resetWorkspace(userId);
         return NextResponse.json({
           ok: true,
           workspace: fresh,

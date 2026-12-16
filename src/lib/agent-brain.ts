@@ -164,7 +164,8 @@ export interface SendDispatchResult {
 
 export async function dispatchWhatsAppSend(
   phone: string,
-  message: string
+  message: string,
+  userId = 'owner'
 ): Promise<SendDispatchResult> {
   const digits = phone.replace(/\D/g, '');
   if (!digits) {
@@ -177,7 +178,7 @@ export async function dispatchWhatsAppSend(
     const res = await fetch(WORKER_SEND_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: digits, message }),
+      body: JSON.stringify({ userId, phone: digits, message }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -1661,6 +1662,7 @@ export interface RunAgentParams {
   senderName?: string;
   senderPhone?: string;
   source?: 'self_chat' | 'mission' | 'automation' | 'web_agent';
+  userId?: string;
   state: ClawWorkspace;
 }
 
@@ -1676,7 +1678,7 @@ export interface RunAgentResult {
 }
 
 export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAgentResult> {
-  const { state, source = 'web_agent' } = params;
+  const { state, source = 'web_agent', userId = 'owner' } = params;
   const prefix = (state.settings.commandPrefix || '/Qone').trim();
 
   let cleanPrompt = (params.prompt || '').trim();
@@ -1753,7 +1755,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
             subject: draft.subject || 'Message from Qone',
             body: draft.message,
           })
-        : await dispatchWhatsAppSend(draft.targetPhone, draft.message);
+        : await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
     draft.resolvedAt = now;
     if (sendRes.ok) {
       draft.status = 'approved_sent';
@@ -2344,7 +2346,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     state.approvals.unshift(draft);
 
     if (!state.settings.approvalFirstMode && targetPhone) {
-      const sendRes = await dispatchWhatsAppSend(targetPhone, messageBody);
+      const sendRes = await dispatchWhatsAppSend(targetPhone, messageBody, userId);
       draft.resolvedAt = now;
       if (sendRes.ok) {
         draft.status = 'approved_sent';
@@ -2595,7 +2597,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
           // Respect per-chat Autonomous Mode ("send to <Name> without drafts") if explicitly enabled by owner
           if (matchedChat?.sendsWithoutAsking) {
-            const sendRes = await dispatchWhatsAppSend(digits, draft.message);
+            const sendRes = await dispatchWhatsAppSend(digits, draft.message, userId);
             draft.resolvedAt = now;
             if (sendRes.ok) {
               draft.status = 'approved_sent';
