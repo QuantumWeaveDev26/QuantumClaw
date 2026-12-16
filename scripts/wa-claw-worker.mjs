@@ -53,8 +53,11 @@ let qrCapturedAt = null;
 let lastSyncAt = null;
 let lastActivityAt = null;
 let lastError = null;
+let lastDisconnectCode = null;
 let reconnectTimer = null;
 let resetting = false;
+let connecting = false;
+let consecutiveCloseCount = 0;
 
 const stats = {
   messagesHandled: 0,
@@ -992,6 +995,13 @@ async function handleSelfChatCommand(waMsg, info) {
 }
 
 async function sendDirectMessage(phone, message) {
+  // If Baileys is mid-reconnect (booting), wait up to 10 seconds for the WebSocket to come back online
+  if ((!sock || !waLoggedIn) && waState === 'booting') {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && (!sock || !waLoggedIn)) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
   if (!sock || !waLoggedIn) throw new Error('WhatsApp is not connected yet');
   let cleanPhone = normalizePhone(phone);
   if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
@@ -1007,13 +1017,29 @@ async function sendDirectMessage(phone, message) {
 }
 
 async function connectBaileys() {
-  if (resetting) return;
+  if (resetting || connecting) return;
+  connecting = true;
   try {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    // Strictly tear down any previous socket so two sockets NEVER fight over the same session
+    if (sock) {
+      try {
+        sock.ev.removeAllListeners();
+        sock.end(undefined);
+      } catch {
+        // ignore
+      }
+      sock = null;
+    }
+
     waState = 'booting';
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
 
-    sock = makeWASocket({
+    const currentSock = makeWASocket({
       version,
       auth: state,
       logger,
@@ -1021,11 +1047,17 @@ async function connectBaileys() {
       syncFullHistory: true,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
+      keepAliveIntervalMs: 25000,
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
+      retryRequestDelayMs: 2000,
     });
+    sock = currentSock;
 
-    sock.ev.on('creds.update', saveCreds);
+    currentSock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', async (update) => {
+    currentSock.ev.on('connection.update', async (update) => {
+      if (sock !== currentSock) return; // ignore stale socket events
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -1048,8 +1080,10 @@ async function connectBaileys() {
         currentQrString = null;
         currentQrPng = null;
         lastError = null;
+        lastDisconnectCode = null;
+        consecutiveCloseCount = 0;
         lastActivityAt = new Date().toISOString();
-        log(`Connected to WhatsApp natively as ${sock?.user?.id || 'linked device'}!`);
+        log(`Connected to WhatsApp natively as ${currentSock?.user?.id || 'linked device'}!`);
 
         // Resolve group subjects & cache real DPs locally for all chats
         fetchGroupSubjectsInBackground().catch(() => {});
@@ -1064,24 +1098,32 @@ async function connectBaileys() {
 
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const shouldReconnect = statusCode !== DisconnectReason.loggedOut && !resetting;
+        lastDisconnectCode = statusCode ?? null;
+        const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
+        const isReplaced = statusCode === DisconnectReason.connectionReplaced || statusCode === 440;
+        const shouldReconnect = !isLoggedOut && !resetting;
         waLoggedIn = false;
         waState = shouldReconnect ? 'booting' : 'qr_ready';
-        log(`Connection closed (code=${statusCode}). Reconnecting=${shouldReconnect}`);
+        consecutiveCloseCount++;
+        log(`Connection closed (code=${statusCode}, consecutive=${consecutiveCloseCount}). Reconnecting=${shouldReconnect}`);
 
-        if (statusCode === DisconnectReason.loggedOut) {
+        if (isLoggedOut) {
           // Clear stale auth so a fresh QR is generated immediately
           fs.rmSync(AUTH_DIR, { recursive: true, force: true });
           fs.mkdirSync(AUTH_DIR, { recursive: true });
           if (!resetting) {
-            setTimeout(() => connectBaileys(), 1500);
+            setTimeout(() => connectBaileys(), 2000);
           }
         } else if (shouldReconnect) {
+          const delayMs = isReplaced
+            ? Math.min(30000, 8000 * consecutiveCloseCount)
+            : Math.min(15000, 3000 * Math.min(consecutiveCloseCount, 5));
           if (reconnectTimer) clearTimeout(reconnectTimer);
           reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
             stats.watchdogRecoveries++;
             connectBaileys();
-          }, 3000);
+          }, delayMs);
         }
       }
     });
@@ -1211,6 +1253,8 @@ async function connectBaileys() {
     lastError = err?.message || String(err);
     waState = 'error';
     log(`Baileys connect error: ${lastError}`);
+  } finally {
+    connecting = false;
   }
 }
 
@@ -1296,6 +1340,7 @@ const server = http.createServer(async (req, res) => {
         lastActivityAt,
         qrCapturedAt,
         lastError,
+        lastDisconnectCode,
         stats,
         syncProgress,
       });
