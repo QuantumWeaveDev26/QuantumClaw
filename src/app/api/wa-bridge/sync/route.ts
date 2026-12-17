@@ -26,6 +26,7 @@ interface IncomingChatPayload {
   name?: string;
   phone?: string;
   isGroup?: boolean;
+  archived?: boolean;
   avatarUrl?: string;
   participants?: string[];
   lastMessage?: string;
@@ -138,8 +139,22 @@ export async function POST(req: NextRequest) {
     if (/^\d{14,}$/.test(id)) continue;
     const existing = existingById.get(id);
 
-    // Respect per-chat Privacy Firewall: never ingest messages for blocked chats
+    // Respect per-chat Privacy Firewall & Archived Chats: never read or ingest blocked or archived chats
     if (existing?.permission === 'blocked') {
+      skippedBlocked++;
+      continue;
+    }
+    if (raw.archived === true) {
+      if (existing) {
+        existing.archived = true;
+        existing.triage = 'later';
+        existing.messages = [];
+        existing.lastMessage = '';
+      }
+      skippedBlocked++;
+      continue;
+    }
+    if (existing?.archived && raw.archived !== false) {
       skippedBlocked++;
       continue;
     }
@@ -223,6 +238,7 @@ export async function POST(req: NextRequest) {
       name,
       phone,
       isGroup,
+      archived: false,
       permission: existing?.permission || 'read_write',
       triage,
       commitmentNote: commitmentNote || existing?.commitmentNote,
@@ -359,8 +375,8 @@ export async function POST(req: NextRequest) {
   }
 
   workspace.chats = Array.from(existingById.values())
-    // Purge empty ghost chats (0 messages & no lastMessage) so real chats are never crowded out
-    .filter((c) => (c.messages && c.messages.length > 0) || Boolean((c.lastMessage || '').trim()))
+    // Purge archived chats and empty ghost chats so archived chats are never read by Qone
+    .filter((c) => !c.archived && ((c.messages && c.messages.length > 0) || Boolean((c.lastMessage || '').trim())))
     .sort((a, b) => {
       const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
       const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;

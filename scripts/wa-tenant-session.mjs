@@ -122,6 +122,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
   const contactsByJid = new Map();
   const lidToPnJid = new Map();
   const chatsByJid = new Map();
+  const archivedJids = new Set();
   const groupNamesByJid = new Map();
   const groupParticipantsByJid = new Map();
 
@@ -403,6 +404,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         avatarUrl: extra.avatarUrl || '',
         conversationTimestamp: Number(extra.conversationTimestamp || 0),
         pinned: Boolean(extra.pinned),
+        archived: Boolean(extra.archived) || archivedJids.has(jid),
         messages: new Map(),
       };
       chatsByJid.set(jid, rec);
@@ -417,6 +419,11 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         rec.conversationTimestamp = Number(extra.conversationTimestamp);
       }
       if (extra.pinned) rec.pinned = true;
+      if (typeof extra.archived === 'boolean') {
+        rec.archived = extra.archived;
+        if (extra.archived) archivedJids.add(jid);
+        else archivedJids.delete(jid);
+      }
     }
     return rec;
   }
@@ -426,6 +433,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     if (!rawJid || isIgnorableJid(rawJid)) return null;
     const jid = canonicalJid(rawJid, waMsg?.key?.remoteJidAlt);
     if (!jid || isIgnorableJid(jid)) return null;
+    if (archivedJids.has(jid) || chatsByJid.get(jid)?.archived) return null;
 
     const info = extractMessageInfo(waMsg);
     if (!info) return null;
@@ -529,6 +537,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
       .filter((rec) => {
         if (isIgnorableJid(rec.jid)) return false;
         if (blockedSet.has(rec.id)) return false;
+        if (rec.archived || archivedJids.has(rec.jid)) return false;
         if (rec.messages.size === 0 && !rec.conversationTimestamp) return false;
         return true;
       })
@@ -873,10 +882,13 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         for (const ch of chats || []) {
           if (!ch?.id || isIgnorableJid(ch.id)) continue;
           const resolvedId = canonicalJid(ch.id, ch.pnJid || '');
+          const isArch = Boolean(ch.archived);
+          if (isArch) archivedJids.add(resolvedId);
           ensureChatRecord(resolvedId, {
             name: ch.name || '',
             conversationTimestamp: Number(ch.conversationTimestamp || 0),
             pinned: Boolean(ch.pinned),
+            archived: isArch,
           });
         }
 
@@ -905,13 +917,42 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         for (const ch of chats || []) {
           if (!ch?.id || isIgnorableJid(ch.id)) continue;
           const resolvedId = canonicalJid(ch.id, ch.pnJid || '');
+          const isArch = Boolean(ch.archived);
+          if (isArch) archivedJids.add(resolvedId);
           ensureChatRecord(resolvedId, {
             name: ch.name || '',
             conversationTimestamp: Number(ch.conversationTimestamp || 0),
             pinned: Boolean(ch.pinned),
+            archived: isArch,
           });
         }
         scheduleFlushToApp(2000);
+      });
+
+      currentSock.ev.on('chats.update', (updates) => {
+        let changed = false;
+        for (const ch of updates || []) {
+          if (!ch?.id || isIgnorableJid(ch.id)) continue;
+          if (typeof ch.archived === 'boolean') {
+            const resolvedId = canonicalJid(ch.id);
+            if (ch.archived) archivedJids.add(resolvedId);
+            else archivedJids.delete(resolvedId);
+            const rec = chatsByJid.get(resolvedId);
+            if (rec) {
+              rec.archived = ch.archived;
+              if (ch.archived) rec.messages.clear();
+            }
+            fetchJson(`${appBaseUrl}/api/wa-bridge/sync`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-qone-user-id': userId },
+              body: JSON.stringify({
+                chats: [{ id: chatIdFromJid(resolvedId), archived: ch.archived }],
+              }),
+            }).catch(() => {});
+            changed = true;
+          }
+        }
+        if (changed) scheduleFlushToApp(1200);
       });
 
       // React 📎 on ANY message in ANY chat -> automatically save to Personal Wiki!
@@ -1021,6 +1062,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
       chatsByJid.clear();
       contactsByJid.clear();
       lidToPnJid.clear();
+      archivedJids.clear();
       try {
         if (fs.existsSync(contactsCachePath)) fs.unlinkSync(contactsCachePath);
       } catch {

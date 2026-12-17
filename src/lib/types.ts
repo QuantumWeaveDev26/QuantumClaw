@@ -9,6 +9,7 @@ export interface ClawChat {
   phone: string;
   isGroup: boolean;
   permission: ChatPermission;
+  archived?: boolean;
   sendsWithoutAsking?: boolean;
   triage: TriageBucket;
   snoozedUntil?: string;

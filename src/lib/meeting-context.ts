@@ -135,7 +135,7 @@ export async function buildProposalPdfFromContext(
     .slice(0, 4);
 
   const matchedChat = state.chats.find(
-    (c) => c.permission !== 'blocked' && c.name.toLowerCase().includes(clientLower)
+    (c) => c.permission !== 'blocked' && !c.archived && c.name.toLowerCase().includes(clientLower)
   );
   const recentChatMsgs = (matchedChat?.messages || [])
     .slice(-15)

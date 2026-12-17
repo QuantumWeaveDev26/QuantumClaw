@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
   // Pick top 22 active real human / work chats (ignore promo/OTP bots & blocked chats)
   const candidates = workspace.chats
     .filter((c) => {
-      if (c.permission === 'blocked') return false;
+      if (c.permission === 'blocked' || c.archived) return false;
       if (c.name.toLowerCase().includes('(you)')) return false;
       if (c.name.toLowerCase() === 'perisclaw') return false;
       if (PROMO_SENDER_REGEX.test(c.name)) return false;

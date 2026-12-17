@@ -171,7 +171,7 @@ async function callN8nMultiAgentRouter(params: {
     }
   }
   for (const c of params.state.chats
-    .filter((ch) => ch.permission !== 'blocked' && !ch.isGroup && !isQoneSelfBotOrOwner(params.state, ch.phone || ''))
+    .filter((ch) => ch.permission !== 'blocked' && !ch.archived && !ch.isGroup && !isQoneSelfBotOrOwner(params.state, ch.phone || ''))
     .slice(0, 15)) {
     if (!contactMap.has(c.id)) {
       contactMap.set(c.id, { name: c.name, phone: c.phone || '', isGroup: false });
@@ -308,7 +308,7 @@ function findMatchingChats(state: ClawWorkspace, target: string): ClawChat[] {
 
   const scored: Array<{ chat: ClawChat; score: number }> = [];
   for (const c of state.chats) {
-    if (c.permission === 'blocked') continue;
+    if (c.permission === 'blocked' || c.archived) continue;
     if (isQoneSelfBotOrOwner(state, c.phone || '')) continue;
     const nameLower = c.name.toLowerCase();
     const phoneDigits = normalizeDigits(c.phone || '');
@@ -355,7 +355,7 @@ function findMatchingChat(state: ClawWorkspace, target: string): ClawChat | unde
 }
 
 export function buildCommitmentRadar(state: ClawWorkspace): string {
-  const activeChats = state.chats.filter((c) => c.permission !== 'blocked');
+  const activeChats = state.chats.filter((c) => c.permission !== 'blocked' && !c.archived);
   const needsYou = activeChats.filter((c) => c.triage === 'needs_you');
   const waiting = activeChats.filter((c) => c.triage === 'waiting');
   const later = activeChats.filter((c) => c.triage === 'later');
@@ -402,7 +402,7 @@ export function buildCommitmentRadar(state: ClawWorkspace): string {
 }
 
 export function buildMorningBriefing(state: ClawWorkspace): string {
-  const activeChats = state.chats.filter((c) => c.permission !== 'blocked');
+  const activeChats = state.chats.filter((c) => c.permission !== 'blocked' && !c.archived);
   const needsYou = activeChats.filter((c) => c.triage === 'needs_you');
   const waiting = activeChats.filter((c) => c.triage === 'waiting');
   const later = activeChats.filter((c) => c.triage === 'later');
@@ -498,7 +498,7 @@ function searchChats(state: ClawWorkspace, query: string): ClawChat[] {
   if (terms.length === 0) return [];
 
   return state.chats
-    .filter((c) => c.permission !== 'blocked')
+    .filter((c) => c.permission !== 'blocked' && !c.archived)
     .filter((c) => {
       const hay = `${c.name} ${c.phone} ${c.commitmentNote || ''} ${c.lastMessage}`.toLowerCase();
       return terms.some((t) => hay.includes(t));
@@ -532,7 +532,7 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
   contextBlock: string;
   matchedChats: Array<{ chat: ClawChat; matchedMessages: ClawChat['messages'] }>;
 } {
-  const allowedChats = state.chats.filter((c) => c.permission !== 'blocked');
+  const allowedChats = state.chats.filter((c) => c.permission !== 'blocked' && !c.archived);
   if (allowedChats.length === 0) {
     return { contextBlock: 'WHATSAPP_HISTORY: (no chats synced yet)', matchedChats: [] };
   }
@@ -699,7 +699,7 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
 
 function buildWorkspaceContext(state: ClawWorkspace): string {
   const needsYou = state.chats
-    .filter((c) => c.permission !== 'blocked' && c.triage === 'needs_you')
+    .filter((c) => c.permission !== 'blocked' && !c.archived && c.triage === 'needs_you')
     .slice(0, 10)
     .map(
       (c) =>
@@ -708,7 +708,7 @@ function buildWorkspaceContext(state: ClawWorkspace): string {
     .join('\n');
 
   const waiting = state.chats
-    .filter((c) => c.permission !== 'blocked' && c.triage === 'waiting')
+    .filter((c) => c.permission !== 'blocked' && !c.archived && c.triage === 'waiting')
     .slice(0, 10)
     .map(
       (c) =>

@@ -9,7 +9,7 @@ export function buildOwnerWritingVoice(state: ClawWorkspace): string {
   const sentGroup: string[] = [];
 
   for (const chat of state.chats || []) {
-    if (chat.permission === 'blocked') continue;
+    if (chat.permission === 'blocked' || chat.archived) continue;
     if (chat.name.toLowerCase().includes('(you)')) continue;
     for (const m of chat.messages || []) {
       if (m.direction !== 'outbound') continue;
