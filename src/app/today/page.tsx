@@ -698,10 +698,10 @@ export default function Q1App() {
   const hardRules = useMemo(() => workspace?.settings?.hardRules ?? [], [workspace]);
   const agentHistory = useMemo(() => workspace?.agentHistory ?? [], [workspace]);
 
-  // Visible chats for Today
+  // Visible chats for Today (strictly excludes blocked, archived, and promotional/automated messages)
   const todayChats = useMemo(() => {
     return chats
-      .filter((c) => c.permission !== 'blocked')
+      .filter((c) => c.permission !== 'blocked' && !c.archived && !c.isPromotional)
       .filter((c) => (todayStatus === 'done' ? Boolean(c.taskDone) : !c.taskDone))
       .filter((c) => (todayFilter === 'needs_you' ? c.triage === 'needs_you' : true));
   }, [chats, todayStatus, todayFilter]);
@@ -749,10 +749,12 @@ export default function Q1App() {
     assistantEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [agentHistory.length]);
 
-  // Inbox filtered chats
+  // Inbox filtered chats (hides promotional/automated spam unless explicitly searched)
   const filteredInboxChats = useMemo(() => {
     const q = inboxQuery.trim().toLowerCase();
     return chats.filter((c) => {
+      if (c.archived) return false;
+      if (!q && c.isPromotional) return false;
       if (inboxPermFilter !== 'all' && c.permission !== inboxPermFilter) return false;
       if (!q) return true;
       return (

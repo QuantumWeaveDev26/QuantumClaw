@@ -7,11 +7,9 @@ import {
   isMetaCloudConfigured,
   sendMetaCloudProactive,
 } from '@/lib/meta-cloud-wa';
+import { isPromotionalChat } from '@/lib/promo-filter';
 
 export const dynamic = 'force-dynamic';
-
-const PROMO_SENDER_REGEX =
-  /jiomart|flipkart|amazon|swiggy|zomato|zepto|instamart|blinkit|bigbasket|plum|be10x|spotify|redbus|myjio|bajaj|star health|maggi|mygov|reserve bank|navi finserv|jio home/i;
 
 export async function POST(req: NextRequest) {
   const skipNotify = req.nextUrl.searchParams.get('notify') === '0';
@@ -19,13 +17,11 @@ export async function POST(req: NextRequest) {
   const workspace = getWorkspace(userId);
   const openaiKey = process.env.OPENAI_API_KEY || workspace.settings.openaiApiKey || '';
 
-  // Pick top 22 active real human / work chats (ignore promo/OTP bots & blocked chats)
+  // Pick top 22 active real human / work chats (strictly ignore ALL promotional/OTP/automated bots & blocked/archived chats)
   const candidates = workspace.chats
     .filter((c) => {
       if (c.permission === 'blocked' || c.archived) return false;
-      if (c.name.toLowerCase().includes('(you)')) return false;
-      if (c.name.toLowerCase() === 'perisclaw') return false;
-      if (PROMO_SENDER_REGEX.test(c.name)) return false;
+      if (isPromotionalChat(c, workspace.settings.ownerPhone)) return false;
       return (c.messages || []).length > 0;
     })
     .slice(0, 22);
@@ -199,6 +195,16 @@ Rules:
       if (res.ok) {
         draft.metaMessageId = res.messageId;
         draft.notifiedAt = new Date().toISOString();
+        // Record in agentHistory so follow-up draft edits ("ask him for 30 rupees instead") always know who it's for!
+        if (!Array.isArray(workspace.agentHistory)) workspace.agentHistory = [];
+        workspace.agentHistory.push({
+          role: 'assistant',
+          text: `Draft for ${draft.targetName} (+${draft.targetPhone}) — ${draft.reason}: "${draft.message}"`,
+          time: new Date().toISOString(),
+        });
+        if (workspace.agentHistory.length > 24) {
+          workspace.agentHistory = workspace.agentHistory.slice(-24);
+        }
         pushedToQone++;
       }
     }

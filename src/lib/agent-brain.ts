@@ -9,6 +9,7 @@ import {
   WikiEntry,
 } from './types';
 import { buildOwnerWritingVoice } from './writing-voice';
+import { isPromotionalChat } from './promo-filter';
 import {
   appendGoogleSheetRow,
   buildGoogleConnectUrl,
@@ -150,9 +151,18 @@ async function callN8nMultiAgentRouter(params: {
   const nowIst = `${todayIst}T${istTime24}+05:30`;
   const writingVoice = buildOwnerWritingVoice(params.state);
 
-  // Pass top matching contacts (plus top 15 recent 1-to-1 contacts), NEVER including Qone's own bot number
-  const historyBlock = buildConversationHistoryBlock(params.state);
-  const searchSource = `${params.prompt} ${historyBlock.slice(-400)}`;
+  // Include the active pending draft (within last 60 mins) directly in conversationHistory AND as structured pendingDraft
+  // so edits like "ask him to send a quotation for 30 rupees per piece" ALWAYS preserve the exact recipient!
+  const recentPendingDraft = (params.state.approvals || []).find(
+    (a) => a.status === 'pending' && Date.now() - Date.parse(a.createdAt || '0') < 60 * 60 * 1000
+  );
+  const pendingDraftBanner = recentPendingDraft
+    ? `[ACTIVE PENDING DRAFT awaiting approval/edit]\nRecipient: ${recentPendingDraft.targetName}${recentPendingDraft.targetPhone ? ` (+${recentPendingDraft.targetPhone})` : ''}${recentPendingDraft.targetEmail ? ` (${recentPendingDraft.targetEmail})` : ''}\nChannel: ${recentPendingDraft.channel || 'whatsapp'}\nCurrent Draft Message: "${recentPendingDraft.message}"\nReason: ${recentPendingDraft.reason || ''}`
+    : '';
+  const historyBlock = [buildConversationHistoryBlock(params.state), pendingDraftBanner]
+    .filter(Boolean)
+    .join('\n\n');
+  const searchSource = `${params.prompt} ${recentPendingDraft?.targetName || ''} ${historyBlock.slice(-400)}`;
   const words = searchSource
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .split(/\s+/)
@@ -201,6 +211,17 @@ async function callN8nMultiAgentRouter(params: {
         todayIst,
         nowIst,
         writingVoice,
+        pendingDraft: recentPendingDraft
+          ? {
+              id: recentPendingDraft.id,
+              channel: recentPendingDraft.channel || 'whatsapp',
+              targetName: recentPendingDraft.targetName,
+              targetPhone: recentPendingDraft.targetPhone,
+              targetEmail: recentPendingDraft.targetEmail || '',
+              message: recentPendingDraft.message,
+              reason: recentPendingDraft.reason || '',
+            }
+          : null,
         conversationHistory: historyBlock,
         whatsappHistory: params.whatsappHistory,
         workspaceContext: params.workspaceContext,
@@ -366,7 +387,9 @@ function findMatchingChat(state: ClawWorkspace, target: string): ClawChat | unde
 }
 
 export function buildCommitmentRadar(state: ClawWorkspace): string {
-  const activeChats = state.chats.filter((c) => c.permission !== 'blocked' && !c.archived);
+  const activeChats = state.chats.filter(
+    (c) => c.permission !== 'blocked' && !c.archived && !isPromotionalChat(c, state.settings.ownerPhone)
+  );
   const needsYou = activeChats.filter((c) => c.triage === 'needs_you');
   const waiting = activeChats.filter((c) => c.triage === 'waiting');
   const later = activeChats.filter((c) => c.triage === 'later');
@@ -413,7 +436,9 @@ export function buildCommitmentRadar(state: ClawWorkspace): string {
 }
 
 export function buildMorningBriefing(state: ClawWorkspace): string {
-  const activeChats = state.chats.filter((c) => c.permission !== 'blocked' && !c.archived);
+  const activeChats = state.chats.filter(
+    (c) => c.permission !== 'blocked' && !c.archived && !isPromotionalChat(c, state.settings.ownerPhone)
+  );
   const needsYou = activeChats.filter((c) => c.triage === 'needs_you');
   const waiting = activeChats.filter((c) => c.triage === 'waiting');
   const later = activeChats.filter((c) => c.triage === 'later');
@@ -647,6 +672,10 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
     }
 
     if (score > 0) {
+      // Skip promotional / automated chats unless the user explicitly asked for that brand by name
+      if (!nameMatched && isPromotionalChat(chat, state.settings.ownerPhone)) {
+        continue;
+      }
       scored.push({
         chat,
         score,
@@ -667,16 +696,19 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
   const maxChats = wantsToday ? 15 : 8;
   const top = scored.slice(0, maxChats);
 
-  // If no specific match, still give the LLM the 8 most recently active chats with their recent messages
+  // If no specific match, still give the LLM the 8 most recently active non-promotional chats
   const selected =
     top.length > 0
       ? top
-      : allowedChats.slice(0, 8).map((chat) => ({
-          chat,
-          score: 1,
-          nameMatched: false,
-          matchedMessages: (chat.messages || []).slice(-12),
-        }));
+      : allowedChats
+          .filter((c) => !isPromotionalChat(c, state.settings.ownerPhone))
+          .slice(0, 8)
+          .map((chat) => ({
+            chat,
+            score: 1,
+            nameMatched: false,
+            matchedMessages: (chat.messages || []).slice(-12),
+          }));
 
   const sections: string[] = [
     `WHATSAPP_MESSAGE_HISTORY (Today IST is ${todayStr}. Total synced chats: ${allowedChats.length}, showing ${selected.length} most relevant threads with exact original IST dates & times):`,
@@ -710,7 +742,13 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
 
 function buildWorkspaceContext(state: ClawWorkspace): string {
   const needsYou = state.chats
-    .filter((c) => c.permission !== 'blocked' && !c.archived && c.triage === 'needs_you')
+    .filter(
+      (c) =>
+        c.permission !== 'blocked' &&
+        !c.archived &&
+        !isPromotionalChat(c, state.settings.ownerPhone) &&
+        c.triage === 'needs_you'
+    )
     .slice(0, 10)
     .map(
       (c) =>
@@ -719,7 +757,13 @@ function buildWorkspaceContext(state: ClawWorkspace): string {
     .join('\n');
 
   const waiting = state.chats
-    .filter((c) => c.permission !== 'blocked' && !c.archived && c.triage === 'waiting')
+    .filter(
+      (c) =>
+        c.permission !== 'blocked' &&
+        !c.archived &&
+        !isPromotionalChat(c, state.settings.ownerPhone) &&
+        c.triage === 'waiting'
+    )
     .slice(0, 10)
     .map(
       (c) =>
@@ -2536,6 +2580,141 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     }
   }
 
+  const latestPendingForRevision = (state.approvals || []).find(
+    (a) => a.status === 'pending' && Date.now() - Date.parse(a.createdAt || '0') < 60 * 60 * 1000
+  );
+
+  // Helper to rewrite the currently active pending draft for the EXACT SAME recipient (never re-asking "which contact?!")
+  async function reviseActivePendingDraft(
+    draft: ApprovalDraft,
+    editInstruction: string
+  ): Promise<RunAgentResult | null> {
+    const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+    if (!apiKey) return null;
+
+    const targetChat = state.chats.find(
+      (c) =>
+        !c.archived &&
+        ((draft.targetPhone && normalizeDigits(c.phone || '').endsWith(normalizeDigits(draft.targetPhone).slice(-10))) ||
+          c.name.toLowerCase() === draft.targetName.toLowerCase())
+    );
+    const recentMsgs = (targetChat?.messages || [])
+      .slice(-8)
+      .map((m) => `${m.direction === 'outbound' ? 'You' : draft.targetName}: ${m.body}`)
+      .join('\n');
+    const voice = buildOwnerWritingVoice(state);
+
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          temperature: 0.25,
+          max_tokens: 220,
+          messages: [
+            {
+              role: 'system',
+              content: `You are ${state.settings.ownerName}'s WhatsApp executive assistant.
+The user wants to REVISE their current pending draft to *${draft.targetName}*.
+Write ONE polished, natural, ready-to-send SECOND-PERSON message addressed directly to ${draft.targetName} applying the user's requested change.
+Match the owner's writing voice:
+${voice}
+Return ONLY the final revised message text (no quotes, no preamble, no explanation).`,
+            },
+            {
+              role: 'user',
+              content: [
+                `Recipient: ${draft.targetName}`,
+                `Original Pending Draft: "${draft.message}"`,
+                draft.reason ? `Context: ${draft.reason}` : '',
+                recentMsgs ? `Recent chat with ${draft.targetName}:\n${recentMsgs}` : '',
+                `Owner's Edit Instruction: "${editInstruction}"`,
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
+            },
+          ],
+        }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const revisedMessage = (data.choices?.[0]?.message?.content || '').trim().replace(/^["']|["']$/g, '');
+      if (!revisedMessage) return null;
+
+      // Mark previous pending draft superseded and create the updated draft for the exact same recipient
+      draft.status = 'rejected';
+      draft.resolvedAt = now;
+
+      const updatedDraft: ApprovalDraft = {
+        ...draft,
+        id: `rev-${Date.now()}`,
+        message: revisedMessage,
+        reason: `Revised draft for ${draft.targetName} (${editInstruction.slice(0, 80)})`,
+        status: 'pending',
+        createdAt: now,
+        resolvedAt: undefined,
+        metaMessageId: undefined,
+        notifiedAt: undefined,
+      };
+      state.approvals.unshift(updatedDraft);
+
+      const targetLabel =
+        updatedDraft.channel === 'email' && updatedDraft.targetEmail
+          ? `${updatedDraft.targetName} (${updatedDraft.targetEmail})`
+          : `${updatedDraft.targetName} (+${updatedDraft.targetPhone})`;
+
+      return {
+        reply: `Updated draft for *${targetLabel}*:\n> ${revisedMessage}\n\n_React 👍 or reply *send* to deliver, or tell me any other edit._`,
+        provider: 'openai',
+        createdApproval: updatedDraft,
+        mutated: true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // 1a-rev. Natural-language edit of an active pending draft ("ask him to send a quotation for 30 rupees per piece", "change it to...", "make it...")
+  if (latestPendingForRevision) {
+    const looksLikeDraftEdit =
+      /^(?:ask|tell|say|write|reply|send|change|edit|modify|update|rephrase|rewrite|make|replace|instead|no[,\s]|actually[,\s]|can\s+you\s+(?:change|edit|ask|tell|make)|please\s+(?:change|edit|ask|tell|make))/i.test(
+        cleanPrompt
+      ) &&
+      (/\b(him|her|them|it|this|that|draft|message|instead|change|edit|modify|update|rephrase|rewrite|make\s+it|quotation|quote|price|rs\.?|rupees?|₹|per\s+piece)\b/i.test(
+        cleanPrompt
+      ) ||
+        /^no[,\s]/i.test(cleanPrompt));
+
+    // Only treat as revision of the active draft if the user did NOT explicitly name a DIFFERENT contact
+    if (looksLikeDraftEdit) {
+      const promptWords = cleanPrompt
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !STOP_WORDS.has(w.toLowerCase()));
+      const currentTargetLower = latestPendingForRevision.targetName.toLowerCase();
+      const namedDifferentContact = promptWords.some((w) => {
+        const wl = w.toLowerCase();
+        if (currentTargetLower.includes(wl)) return false;
+        return state.chats.some(
+          (c) =>
+            !c.archived &&
+            !c.isGroup &&
+            c.name.toLowerCase() !== currentTargetLower &&
+            c.name
+              .toLowerCase()
+              .split(/[^a-z0-9]+/)
+              .some((part) => part.length >= 4 && part === wl)
+        );
+      });
+
+      if (!namedDifferentContact) {
+        const revResult = await reviseActivePendingDraft(latestPendingForRevision, cleanPrompt);
+        if (revResult) return revResult;
+      }
+    }
+  }
+
   // 1b. WhatsApp-Native Google Workspace Connect Link (`connect google / gmail / sheets / calendar / drive`)
   if (/^(?:connect|link)\s+(?:my\s+)?(?:google(?:\s+(?:account|workspace|sheets|calendar|drive))?|gmail|sheets?|calendar|drive)\b/i.test(cleanPrompt)) {
     const connectUrl = buildGoogleConnectUrl(state);
@@ -3757,6 +3936,16 @@ Keep it crisp and WhatsApp-friendly.`,
     if (n8nRes) {
       if (n8nRes.agent === 'draft_message') {
         if (n8nRes.action === 'clarify' || !n8nRes.message) {
+          // Safety net: if n8n asked "which contact?" while a recent pending draft is active and the user used him/her/it/edit phrasing, revise THAT draft!
+          if (
+            latestPendingForRevision &&
+            /\b(him|her|them|it|this|that|draft|edit|change|instead|update|modify|rephrase|quotation|quote|price|rupees?|rs\.?|₹)\b/i.test(
+              cleanPrompt
+            )
+          ) {
+            const revResult = await reviseActivePendingDraft(latestPendingForRevision, cleanPrompt);
+            if (revResult) return revResult;
+          }
           return {
             reply:
               n8nRes.reply ||

@@ -10,6 +10,7 @@ export interface ClawChat {
   isGroup: boolean;
   permission: ChatPermission;
   archived?: boolean;
+  isPromotional?: boolean;
   sendsWithoutAsking?: boolean;
   triage: TriageBucket;
   snoozedUntil?: string;

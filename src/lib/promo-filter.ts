@@ -1,0 +1,107 @@
+import { ClawChat } from './types';
+
+/**
+ * Comprehensive Promotional, Marketing, Transactional & Automated WhatsApp Bot Filter.
+ * Used across WhatsApp sync, Today Matters, Briefings, Proactive Auto-Drafts, and Reminders
+ * so commercial/promo blasts NEVER clutter your Today view or trigger notifications.
+ */
+
+const PROMO_BRAND_NAME_REGEX =
+  /\b(zomato|swiggy|instamart|blinkit|zepto|bigbasket|dunzo|licious|flipkart|amazon|myntra|nykaa|ajio|meesho|snapdeal|jiomart|tatacliq|croma|reliance\s+digital|lenskart|plum|mamaearth|boat|noise|makemytrip|goibibo|yatra|cleartrip|redbus|irctc|indigo|air\s+india|akasa|vistara|uber|ola|rapido|bookmyshow|district|pvr|inox|paytm|phonepe|gpay|google\s+pay|cred|razorpay|cashfree|navi\s+finserv|bajaj\s+finserv|bajaj|hdfc|icici|sbi|axis\s+bank|kotak|idfc|indusind|yes\s+bank|rbl|hsbc|citi|reserve\s+bank|rbi|mygov|uidai|epfo|airtel|jio|myjio|jio\s+home|vi\s+|vodafone|bsnl|act\s+fibernet|hathway|tata\s+play|star\s+health|policybazaar|acko|digit|lic\s|groww|zerodha|upstox|angel\s+one|kite|coin|naukri|shine|internshala|unacademy|byju|vedantu|scaler|upgrad|physicswallah|coursera|udemy|be10x|growthschool|outskill|spotify|netflix|hotstar|prime\s+video|sony\s+liv|zee5|apollo|1mg|pharmeasy|netmeds|practo|cult\.?fit|urban\s+company|dominos|domino'?s|kfc|mcdonald|pizza\s+hut|burger\s+king|starbucks|maggi|nestle|justdial|indiamart|sulekha|magicbricks|99acres|nobroker|housing\.com|olx|cars24|spinny|bluedart|delhivery|dtdc|shiprocket|ekart|xpressbees|ecom\s+express|hostinger|godaddy|shopify|canva|adobe|wix|perisclaw|qone|whatsapp|meta\s+ai)\b/i;
+
+const PROMO_MESSAGE_BODY_REGEX =
+  /\b(unsubscribe|opt[\s-]?out|reply\s+["']?stop["']?|stop\s+to\s+opt|promotional|limited[\s-]?time\s+offer|offer\s+valid|offer\s+ends|flat\s+\d+%\s*off|up\s*to\s+\d+%\s*off|save\s+\d+%|discount\s+code|coupon\s+code|promo\s+code|use\s+code\b|cashback|free\s+delivery|shop\s+now|order\s+now|book\s+now|buy\s+now|claim\s+now|grab\s+now|grab\s+your|register\s+now|enroll\s+now|enrol\s+now|free\s+webinar|live\s+webinar|masterclass|workshop\s+for\s+just|flash\s+sale|mega\s+sale|festive\s+sale|clearance\s+sale|deal\s+of\s+the\s+day|exclusive\s+offer|special\s+offer|pre[\s-]?approved\s+loan|instant\s+loan|personal\s+loan|loan\s+terms|credit\s+card\s+offer|zero\s+cost\s+emi|refer\s*&\s*earn|refer\s+and\s+earn|abhi\s+refer\s+karein|refer\s+karein|congratulations!\s+you|one[\s-]?time\s+password|\botp\b|verification\s+code|do\s+not\s+share\s+this\s+code|a\/c\s+xx|credited\s+(?:with|by|to)|debited\s+(?:with|by|from)|available\s+bal(?:ance)?|order\s+#\d+|order\s+id\s*:|awb\s*(?:no|#|:)|out\s+for\s+delivery|delivered\s+successfully|track\s+your\s+(?:order|shipment)|bill\s+is\s+generated|plan\s+expiring|recharge\s+now|t&c\s+apply|terms\s+(&|and)\s+conditions\s+apply|don'?t\s+miss\s+out|last\s+chance|spots?\s+filling\s+fast|seats?\s+filling\s+fast|hurry\s+up|automated\s+message|this\s+is\s+an\s+auto[\s-]?generated|do\s+not\s+reply|no[\s-]?reply|new\s+lead\s+arrived|reminder\s+digest)\b/i;
+
+const PROMO_EMOJI_BLAST_REGEX = /[🎉🔥💥🚀🎁💸📢⚡🤑✨🎯🛍️🏷️]/g;
+
+/**
+ * Returns true if a single message / sender is promotional, marketing, OTP, or automated system noise.
+ */
+export function isPromotionalOrAutomatedMessage(params: {
+  chatName?: string;
+  phone?: string;
+  body?: string;
+  isGroup?: boolean;
+  ownerPhone?: string;
+  hasOwnerReplied?: boolean;
+}): boolean {
+  const name = (params.chatName || '').trim();
+  const body = (params.body || '').trim();
+  const phone = (params.phone || '').replace(/\D/g, '');
+  const ownerDigits = (params.ownerPhone || '').replace(/\D/g, '');
+
+  // Self / bot chats are never treated as "needs_you" inbox items
+  if (name.toLowerCase().includes('(you)')) return true;
+  if (phone.endsWith('9187951540')) return true;
+  if (ownerDigits.length >= 10 && phone.endsWith(ownerDigits.slice(-10))) return true;
+
+  // 1. Known brand / bank / courier / edtech / food / ecommerce automated sender
+  if (name && PROMO_BRAND_NAME_REGEX.test(name)) {
+    return true;
+  }
+
+  // 2. Explicit promotional / marketing / OTP / transactional template text
+  if (body && PROMO_MESSAGE_BODY_REGEX.test(body)) {
+    return true;
+  }
+
+  // 3. Unsolicited marketing blast heuristic (long emoji-heavy message with link where owner never replied)
+  if (!params.isGroup && !params.hasOwnerReplied && body.length >= 120) {
+    const emojiMatches = body.match(PROMO_EMOJI_BLAST_REGEX) || [];
+    const hasLink = /https?:\/\/|wa\.me|bit\.ly|tinyurl/i.test(body);
+    if (emojiMatches.length >= 3 && hasLink) {
+      return true;
+    }
+    // Unsaved phone number sending long promotional template with multiple emojis
+    const looksUnsavedPhone = /^\+?[\d\s\-()∙•·*]{7,}$/.test(name) || !name;
+    if (looksUnsavedPhone && emojiMatches.length >= 2 && (hasLink || /\b(offer|free|rs\.?|₹|inr|join|click|link|discount|sale|webinar)\b/i.test(body))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Evaluates an entire synced chat to decide if it is promotional/automated.
+ * Note: If the owner actively replied back-and-forth in a human chat (e.g. discussing an order with a colleague),
+ * we respect real human conversations unless the sender itself is a known brand bot or the latest inbound is promo/OTP.
+ */
+export function isPromotionalChat(chat: ClawChat, ownerPhone?: string): boolean {
+  if (chat.isPromotional) return true;
+  const msgs = chat.messages || [];
+  const hasOwnerReplied = msgs.some((m) => m.direction === 'outbound');
+  const latestBody = chat.lastMessage || msgs[msgs.length - 1]?.body || '';
+
+  // Known brand bots are always promotional/automated
+  if (PROMO_BRAND_NAME_REGEX.test(chat.name || '')) return true;
+
+  // If latest message is inbound and matches promo/OTP/blast patterns, filter it
+  if (chat.lastDirection === 'inbound') {
+    if (
+      isPromotionalOrAutomatedMessage({
+        chatName: chat.name,
+        phone: chat.phone,
+        body: latestBody,
+        isGroup: chat.isGroup,
+        ownerPhone,
+        hasOwnerReplied,
+      })
+    ) {
+      return true;
+    }
+  }
+
+  // Check if all recent messages (last 3) are 1-way inbound promo blasts with zero owner replies
+  if (!hasOwnerReplied && !chat.isGroup && msgs.length > 0) {
+    const recentBodies = msgs
+      .slice(-3)
+      .map((m) => m.body || '')
+      .join(' ');
+    if (PROMO_MESSAGE_BODY_REGEX.test(recentBodies)) {
+      return true;
+    }
+  }
+
+  return false;
+}

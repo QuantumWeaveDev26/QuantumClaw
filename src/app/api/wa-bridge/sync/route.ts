@@ -9,6 +9,7 @@ import {
 } from '@/lib/meta-cloud-wa';
 import { appendGoogleSheetRow, searchGoogleDriveFiles } from '@/lib/google-workspace';
 import { buildOwnerWritingVoice } from '@/lib/writing-voice';
+import { isPromotionalChat, isPromotionalOrAutomatedMessage } from '@/lib/promo-filter';
 
 export const dynamic = 'force-dynamic';
 
@@ -236,7 +237,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const { triage, commitmentNote } = classifyTriage(lastDirection, lastMessage);
+    const hasOwnerReplied = mergedMessages.some((m) => m.direction === 'outbound');
+    const ownerPhoneDigits = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
+    const isPromo =
+      isPromotionalOrAutomatedMessage({
+        chatName: name,
+        phone,
+        body: lastMessage,
+        isGroup,
+        ownerPhone: ownerPhoneDigits,
+        hasOwnerReplied,
+      }) ||
+      (existing?.isPromotional === true && !hasOwnerReplied);
+
+    const classified = classifyTriage(lastDirection, lastMessage);
+    const triage: TriageBucket = isPromo ? 'later' : classified.triage;
+    const commitmentNote = isPromo ? undefined : classified.commitmentNote;
 
     const updatedChat: ClawChat = {
       id,
@@ -244,9 +260,10 @@ export async function POST(req: NextRequest) {
       phone,
       isGroup,
       archived: false,
+      isPromotional: isPromo,
       permission: existing?.permission || 'read_write',
       triage,
-      commitmentNote: commitmentNote || existing?.commitmentNote,
+      commitmentNote: commitmentNote || (isPromo ? undefined : existing?.commitmentNote),
       lastMessage,
       lastDirection,
       lastTimestamp,
@@ -277,7 +294,7 @@ export async function POST(req: NextRequest) {
       newLastTs > prevLastTs &&
       Date.now() - newLastTs < 10 * 60 * 1000;
 
-    if (isFreshInbound) {
+    if (isFreshInbound && !isPromo) {
       const ownerPhone = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
 
       // 1. Auto-Wake Active Missions the instant the target contact replies!
@@ -439,6 +456,16 @@ export async function POST(req: NextRequest) {
                 draft.metaMessageId = sent.messageId;
                 draft.notifiedAt = new Date().toISOString();
                 workspace.approvals.unshift(draft);
+                // Persist into agentHistory so follow-up edits ("ask him to quote 30 rupees instead") ALWAYS retain recipient context!
+                if (!Array.isArray(workspace.agentHistory)) workspace.agentHistory = [];
+                workspace.agentHistory.push({
+                  role: 'assistant',
+                  text: `Suggested reply draft for ${name} (+${draft.targetPhone}) in response to "${lastMessage.slice(0, 120)}": "${suggestedReply}"`,
+                  time: new Date().toISOString(),
+                });
+                if (workspace.agentHistory.length > 24) {
+                  workspace.agentHistory = workspace.agentHistory.slice(-24);
+                }
               }
             }
           }
@@ -462,11 +489,16 @@ export async function POST(req: NextRequest) {
     syncedCount++;
   }
 
-  // Backfill real saved contact names onto ALL existing chats that still have masked "+91∙∙∙∙∙∙∙∙XX" names!
+  // Backfill real saved contact names & promotional flags across ALL existing chats
+  const ownerDigitsFinal = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
   for (const chat of existingById.values()) {
     if (!chat.isGroup && chat.phone && isMaskedOrPhoneName(chat.name)) {
       const saved = contactByPhone.get(chat.phone.replace(/[^\d]/g, ''));
       if (saved) chat.name = saved;
+    }
+    if (isPromotionalChat(chat, ownerDigitsFinal)) {
+      chat.isPromotional = true;
+      chat.triage = 'later';
     }
   }
 

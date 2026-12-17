@@ -172,6 +172,13 @@ export async function POST(req: NextRequest) {
       if (sent.ok) {
         draft.metaMessageId = sent.messageId;
         draft.notifiedAt = nowIso;
+        if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+        state.agentHistory.push({
+          role: 'assistant',
+          text: `Mission draft for ${draft.targetName} (+${draft.targetPhone}): "${draft.message}"`,
+          time: nowIso,
+        });
+        if (state.agentHistory.length > 24) state.agentHistory = state.agentHistory.slice(-24);
         actions.push(`${userId}:mission_draft:${mission.title}`);
       }
 
@@ -350,6 +357,13 @@ export async function POST(req: NextRequest) {
       if (sent.ok) {
         draft.metaMessageId = sent.messageId;
         draft.notifiedAt = nowIso;
+        if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+        state.agentHistory.push({
+          role: 'assistant',
+          text: `Pending draft for ${draft.targetName} (+${draft.targetPhone}): "${draft.message}"`,
+          time: nowIso,
+        });
+        if (state.agentHistory.length > 24) state.agentHistory = state.agentHistory.slice(-24);
         actions.push(`${userId}:draft_alert:${draft.targetName}`);
         mutated = true;
       }
