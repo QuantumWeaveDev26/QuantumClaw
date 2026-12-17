@@ -9,6 +9,7 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.file',
   'https://www.googleapis.com/auth/contacts',
 ];
 
@@ -120,8 +121,8 @@ export async function exchangeGoogleAuthCode(
 
   state.settings.googleOAuth = tokens;
 
-  // Mark all 4 Google apps as connected in the workspace
-  const googleIds = new Set(['app-gmail', 'app-gcal', 'app-gdrive', 'app-gsheets']);
+  // Mark all 5 Google apps (Gmail, Calendar, Drive, Sheets, Contacts) as connected in the workspace
+  const googleIds = new Set(['app-gmail', 'app-gcal', 'app-gdrive', 'app-gsheets', 'app-gcontacts']);
   for (const app of state.connectedApps) {
     if (googleIds.has(app.id)) {
       app.connected = true;
@@ -542,4 +543,136 @@ export async function createGoogleContact(
     };
   }
   return { ok: true, resourceName: data.resourceName };
+}
+
+export async function appendGoogleSheetRow(
+  state: ClawWorkspace,
+  spreadsheetId: string,
+  values: string[],
+  range = 'A1'
+): Promise<{ ok: boolean; updatedRange?: string; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${auth.accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ values: [values] }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    updates?: { updatedRange?: string };
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    return { ok: false, error: data.error?.message || `Sheets append HTTP ${res.status}` };
+  }
+  return { ok: true, updatedRange: data.updates?.updatedRange };
+}
+
+export async function uploadFileToGoogleDrive(
+  state: ClawWorkspace,
+  params: { fileName: string; mimeType: string; buffer: Buffer }
+): Promise<{ ok: boolean; id?: string; webViewLink?: string; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const boundary = `qone_drive_${Date.now()}`;
+  const metadata = JSON.stringify({ name: params.fileName, mimeType: params.mimeType });
+  const headerPart = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${params.mimeType}\r\n\r\n`,
+    'utf-8'
+  );
+  const footerPart = Buffer.from(`\r\n--${boundary}--`, 'utf-8');
+  const body = Buffer.concat([headerPart, params.buffer, footerPart]);
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    id?: string;
+    webViewLink?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    return { ok: false, error: data.error?.message || `Drive upload HTTP ${res.status}` };
+  }
+  return { ok: true, id: data.id, webViewLink: data.webViewLink };
+}
+
+export async function fetchUnreadImportantEmails(
+  state: ClawWorkspace,
+  maxResults = 5
+) {
+  return listGmailMessages(
+    state,
+    'is:unread in:inbox -category:promotions -category:social -category:updates -from:noreply',
+    maxResults
+  );
+}
+
+export async function listUpcomingMeetingsSoon(
+  state: ClawWorkspace,
+  withinMinutes = 20
+): Promise<{
+  ok: boolean;
+  events?: Array<CalendarEventItem & { attendees?: string[]; meetLink?: string }>;
+  error?: string;
+}> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const now = Date.now();
+  const timeMin = new Date(now).toISOString();
+  const timeMax = new Date(now + withinMinutes * 60_000).toISOString();
+  const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=5&timeMin=${encodeURIComponent(
+    timeMin
+  )}&timeMax=${encodeURIComponent(timeMax)}`;
+
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${auth.accessToken}` },
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    items?: Array<{
+      id: string;
+      summary?: string;
+      start?: { dateTime?: string; date?: string };
+      end?: { dateTime?: string; date?: string };
+      location?: string;
+      htmlLink?: string;
+      hangoutLink?: string;
+      attendees?: Array<{ email?: string; displayName?: string }>;
+    }>;
+    error?: { message?: string };
+  };
+  if (!res.ok) return { ok: false, error: data.error?.message || `Calendar HTTP ${res.status}` };
+
+  return {
+    ok: true,
+    events: (data.items || [])
+      .filter((e) => e.start?.dateTime)
+      .map((e) => ({
+        id: e.id,
+        summary: e.summary || '(Untitled meeting)',
+        start: e.start?.dateTime || '',
+        end: e.end?.dateTime || '',
+        location: e.location,
+        htmlLink: e.htmlLink,
+        meetLink: e.hangoutLink,
+        attendees: (e.attendees || []).map((a) => a.displayName || a.email || '').filter(Boolean),
+      })),
+  };
 }

@@ -50,12 +50,15 @@ export interface ClawMatter {
 
 export interface ApprovalDraft {
   id: string;
-  channel?: 'whatsapp' | 'email';
+  channel?: 'whatsapp' | 'email' | 'whatsapp_batch';
   targetPhone: string;
+  targetPhones?: { name: string; phone: string }[];
   targetEmail?: string;
   subject?: string;
   targetName: string;
   message: string;
+  attachmentPath?: string;
+  attachmentName?: string;
   reason: string;
   source: 'self_chat' | 'mission' | 'automation' | 'web_agent';
   status: 'pending' | 'approved_sent' | 'rejected' | 'failed';
@@ -73,9 +76,11 @@ export interface ClawMission {
   targetName: string;
   targetPhone: string;
   deadlineIst: string;
-  status: 'active' | 'waiting_reply' | 'completed' | 'escalated' | 'paused';
+  endDateIso?: string;
+  status: 'active' | 'waiting_reply' | 'completed' | 'escalated' | 'paused' | 'archived';
   requireApproval: boolean;
   checkInIntervalHours: number;
+  nudgeCount?: number;
   lastActionAt?: string;
   nextCheckAt?: string;
   log: { time: string; note: string }[];
@@ -196,6 +201,7 @@ export interface ClawReminder {
   kind: 'self_reminder' | 'scheduled_whatsapp';
   dueAtIso: string;
   dueLabelIst: string;
+  repeatMinutes?: number;
   targetName?: string;
   targetPhone?: string;
   message: string;
@@ -205,12 +211,64 @@ export interface ClawReminder {
   error?: string;
 }
 
+export interface WatchRule {
+  id: string;
+  name: string;
+  triggerType: 'keyword' | 'sender' | 'media_document' | 'any_inbound';
+  matchValue: string;
+  actionType: 'alert_owner' | 'save_to_wiki' | 'log_to_sheet' | 'auto_draft';
+  actionConfig?: {
+    sheetName?: string;
+    note?: string;
+    replyHint?: string;
+  };
+  active: boolean;
+  triggerCount: number;
+  lastTriggeredAt?: string;
+  createdAt: string;
+}
+
+export interface MeetingCommitment {
+  owner: string;
+  task: string;
+  deadline?: string;
+  delegated?: boolean;
+  missionId?: string;
+}
+
+export interface MeetingContextEntry {
+  id: string;
+  title: string;
+  source: 'gmeet' | 'whatsapp_call' | 'phone_call' | 'in_person' | 'voice_note';
+  clientName?: string;
+  participants: string[];
+  transcript: string;
+  summary: string;
+  commitments: MeetingCommitment[];
+  createdAt: string;
+}
+
+export interface UsageMetrics {
+  dateIst: string;
+  turnsToday: number;
+  dailyLimit: number;
+  byFeature: Record<string, number>;
+  last7Days: { dateIst: string; turns: number }[];
+}
+
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
   contacts?: { name: string; phone: string }[];
   matters?: ClawMatter[];
   reminders?: ClawReminder[];
+  watchRules?: WatchRule[];
+  meetingContexts?: MeetingContextEntry[];
+  chatNotes?: Record<string, string>;
+  usage?: UsageMetrics;
+  lastBriefItems?: { index: number; chatId: string; chatName: string; title: string }[];
+  lastGmailIntakeAt?: string;
+  briefedCalendarEventIds?: string[];
   approvals: ApprovalDraft[];
   missions: ClawMission[];
   automations: ClawAutomation[];

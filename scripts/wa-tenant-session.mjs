@@ -617,7 +617,17 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     return { ok: res.ok, syncedCount: payloadChats.length, totalMessages: totalMsgs, result: res.data };
   }
 
-  async function sendDirectMessage(phone, message) {
+  function resolveTargetJid(phoneOrJid) {
+    const raw = String(phoneOrJid || '').trim();
+    if (raw.includes('@')) return raw;
+    if (raw.startsWith('group-')) return `${raw.slice(6)}@g.us`;
+    let cleanPhone = normalizePhone(raw);
+    if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
+    if (!cleanPhone) throw new Error('Valid phone number or group ID is required');
+    return `${cleanPhone}@s.whatsapp.net`;
+  }
+
+  async function waitForConnection() {
     if ((!sock || !waLoggedIn) && waState === 'booting') {
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline && (!sock || !waLoggedIn)) {
@@ -625,17 +635,99 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
       }
     }
     if (!sock || !waLoggedIn) throw new Error('WhatsApp is not connected yet');
-    let cleanPhone = normalizePhone(phone);
-    if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
-    const text = String(message || '').trim();
-    if (!cleanPhone) throw new Error('Valid phone number is required');
-    if (!text) throw new Error('Message text is required');
+  }
 
-    const jid = `${cleanPhone}@s.whatsapp.net`;
+  async function sendDirectMessage(phone, message) {
+    await waitForConnection();
+    const text = String(message || '').trim();
+    if (!text) throw new Error('Message text is required');
+    const jid = resolveTargetJid(phone);
     await sock.sendMessage(jid, { text });
     lastActivityAt = new Date().toISOString();
-    log(`Sent WhatsApp message to ${cleanPhone} (${text.length} chars).`);
-    return { ok: true, phone: cleanPhone, sentAt: lastActivityAt };
+    log(`Sent WhatsApp message to ${jid} (${text.length} chars).`);
+    return { ok: true, target: jid, sentAt: lastActivityAt };
+  }
+
+  async function sendDocumentMessage(phone, { base64, fileName, mimetype, caption }) {
+    await waitForConnection();
+    if (!base64) throw new Error('Document base64 content is required');
+    const jid = resolveTargetJid(phone);
+    const buffer = Buffer.from(base64, 'base64');
+    await sock.sendMessage(jid, {
+      document: buffer,
+      fileName: fileName || 'Qone-Document.pdf',
+      mimetype: mimetype || 'application/pdf',
+      caption: caption || '',
+    });
+    lastActivityAt = new Date().toISOString();
+    log(`Sent WhatsApp document "${fileName}" to ${jid} (${buffer.length} bytes).`);
+    return { ok: true, target: jid, fileName, sentAt: lastActivityAt };
+  }
+
+  async function sendPollMessage(phone, { name, values, selectableCount = 1 }) {
+    await waitForConnection();
+    const jid = resolveTargetJid(phone);
+    const cleanValues = (Array.isArray(values) ? values : []).map((v) => String(v).trim()).filter(Boolean).slice(0, 12);
+    if (!name || cleanValues.length < 2) throw new Error('Poll requires a question and at least 2 options');
+    await sock.sendMessage(jid, {
+      poll: {
+        name: String(name).trim(),
+        values: cleanValues,
+        selectableCount: Math.max(1, Number(selectableCount) || 1),
+      },
+    });
+    lastActivityAt = new Date().toISOString();
+    log(`Sent WhatsApp poll "${name}" to ${jid}.`);
+    return { ok: true, target: jid, name, options: cleanValues };
+  }
+
+  async function sendLocationMessage(phone, { latitude, longitude, name, address }) {
+    await waitForConnection();
+    const jid = resolveTargetJid(phone);
+    await sock.sendMessage(jid, {
+      location: {
+        degreesLatitude: Number(latitude),
+        degreesLongitude: Number(longitude),
+        name: name || '',
+        address: address || '',
+      },
+    });
+    lastActivityAt = new Date().toISOString();
+    log(`Sent WhatsApp location pin to ${jid}.`);
+    return { ok: true, target: jid };
+  }
+
+  async function performChatAction(phoneOrJid, action) {
+    await waitForConnection();
+    const jid = resolveTargetJid(phoneOrJid);
+    if (action === 'pin') await sock.chatModify({ pin: true }, jid);
+    else if (action === 'unpin') await sock.chatModify({ pin: false }, jid);
+    else if (action === 'mute') await sock.chatModify({ mute: 8 * 60 * 60 * 1000 }, jid);
+    else if (action === 'unmute') await sock.chatModify({ mute: null }, jid);
+    else if (action === 'archive') await sock.chatModify({ archive: true, lastMessages: [] }, jid);
+    else if (action === 'unarchive') await sock.chatModify({ archive: false, lastMessages: [] }, jid);
+    else if (action === 'mark_read') await sock.chatModify({ markRead: true, lastMessages: [] }, jid);
+    else if (action === 'mark_unread') await sock.chatModify({ markRead: false, lastMessages: [] }, jid);
+    else throw new Error(`Unsupported chat action: ${action}`);
+    lastActivityAt = new Date().toISOString();
+    log(`Chat action "${action}" applied on ${jid}.`);
+    return { ok: true, target: jid, action };
+  }
+
+  async function sendBatchMessages(targets, message) {
+    await waitForConnection();
+    const results = [];
+    for (const t of (Array.isArray(targets) ? targets : []).slice(0, 30)) {
+      try {
+        const phone = typeof t === 'string' ? t : t.phone;
+        const r = await sendDirectMessage(phone, message);
+        results.push({ phone, ok: true, target: r.target });
+        await new Promise((res) => setTimeout(res, 1200));
+      } catch (err) {
+        results.push({ phone: typeof t === 'string' ? t : t.phone, ok: false, error: err?.message || String(err) });
+      }
+    }
+    return { ok: true, sentCount: results.filter((r) => r.ok).length, total: results.length, results };
   }
 
   async function connect() {
@@ -822,8 +914,77 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         scheduleFlushToApp(2000);
       });
 
-      currentSock.ev.on('messages.upsert', async ({ messages }) => {
-        for (const waMsg of messages || []) ingestWhatsAppMessage(waMsg);
+      // React 📎 on ANY message in ANY chat -> automatically save to Personal Wiki!
+      currentSock.ev.on('messages.reaction', async (reactions) => {
+        for (const item of reactions || []) {
+          try {
+            const emoji = String(item?.reaction?.text || '').trim();
+            if (emoji !== '📎') continue;
+            const rawJid = item?.key?.remoteJid;
+            const targetMsgId = item?.key?.id;
+            if (!rawJid || !targetMsgId) continue;
+            const jid = canonicalJid(rawJid);
+            const chat = chatsByJid.get(jid);
+            const origMsg = chat?.messages?.get(targetMsgId);
+            if (!origMsg?.body) continue;
+            await fetchJson(`${appBaseUrl}/api/wa-bridge/reaction`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-qone-user-id': userId,
+              },
+              body: JSON.stringify({
+                emoji,
+                chatId: chat.id,
+                chatName: resolveChatName(jid, chat.name),
+                messageBody: origMsg.body,
+                senderName: origMsg.direction === 'outbound' ? 'You' : origMsg.senderName || chat.name,
+                timestamp: origMsg.timestamp,
+              }),
+            });
+          } catch {
+            // non-fatal
+          }
+        }
+      });
+
+      currentSock.ev.on('messages.upsert', async ({ messages, type }) => {
+        for (const waMsg of messages || []) {
+          const res = ingestWhatsAppMessage(waMsg);
+          if (!res) continue;
+
+          // In-chat `/qone <instruction>` command from owner in ANY DM or group!
+          if (
+            waMsg?.key?.fromMe &&
+            (type === 'notify' || type === 'append') &&
+            /^\/qone\s+/i.test(res.info.body)
+          ) {
+            const promptText = res.info.body.replace(/^\/qone\s+/i, '').trim();
+            const rawJid = waMsg.key.remoteJid;
+            const jid = canonicalJid(rawJid, waMsg.key.remoteJidAlt);
+            const chatName = resolveChatName(jid, res.rec?.name || '');
+            if (promptText && sock && waLoggedIn) {
+              fetchJson(`${appBaseUrl}/api/agent`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-qone-user-id': userId,
+                },
+                body: JSON.stringify({
+                  message: `[Context: Chat with ${chatName}] ${promptText}`,
+                  source: 'self_chat',
+                }),
+              })
+                .then(async (agentRes) => {
+                  const reply = agentRes.data?.reply;
+                  if (reply && sock && waLoggedIn) {
+                    await sock.sendMessage(rawJid, { text: `⚡ Qone: ${reply}` });
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
         scheduleFlushToApp(800);
       });
     } catch (err) {
@@ -904,6 +1065,11 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     resetSession,
     flushAllChatsToApp,
     sendDirectMessage,
+    sendDocumentMessage,
+    sendPollMessage,
+    sendLocationMessage,
+    performChatAction,
+    sendBatchMessages,
     getStatus,
     getQrPng,
   };

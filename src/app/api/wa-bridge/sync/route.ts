@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
 import { ClawChat, TriageBucket } from '@/lib/types';
+import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
+import { appendGoogleSheetRow, searchGoogleDriveFiles } from '@/lib/google-workspace';
 
 export const dynamic = 'force-dynamic';
 
@@ -244,6 +246,95 @@ export async function POST(req: NextRequest) {
     };
 
     existingById.set(id, updatedChat);
+
+    // Detect brand-new inbound message (newer than existing lastTimestamp) for Auto-Wake Missions & Watch-and-Act Rules!
+    const prevLastTs = existing?.lastTimestamp ? Date.parse(existing.lastTimestamp) : 0;
+    const newLastTs = lastTimestamp ? Date.parse(lastTimestamp) : 0;
+    const isFreshInbound =
+      lastDirection === 'inbound' &&
+      Boolean(lastMessage) &&
+      newLastTs > prevLastTs &&
+      Date.now() - newLastTs < 10 * 60 * 1000;
+
+    if (isFreshInbound) {
+      const ownerPhone = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
+
+      // 1. Auto-Wake Active Missions the instant the target contact replies!
+      for (const mission of workspace.missions || []) {
+        if (mission.status !== 'active' && mission.status !== 'waiting_reply') continue;
+        const mPhone = (mission.targetPhone || '').replace(/[^\d]/g, '');
+        const phoneMatch = mPhone.length >= 10 && phone.endsWith(mPhone.slice(-10));
+        const nameMatch = mission.targetName && name.toLowerCase().includes(mission.targetName.toLowerCase());
+        if (phoneMatch || nameMatch) {
+          mission.status = 'waiting_reply';
+          mission.lastActionAt = new Date().toISOString();
+          mission.log = mission.log || [];
+          mission.log.push({
+            time: new Date().toISOString(),
+            note: `Auto-woke on reply from ${name}: "${lastMessage.slice(0, 120)}"`,
+          });
+          if (ownerPhone && isMetaCloudConfigured()) {
+            await sendMetaCloudProactive(
+              ownerPhone,
+              `⚡ *Mission Update — ${mission.title}*\n*${name}* just replied:\n> ${lastMessage.slice(0, 260)}\n\nReply to tell me how to respond or say *"mark mission done"*.`
+            ).catch(() => {});
+          }
+        }
+      }
+
+      // 2. Evaluate Watch-and-Act Event Rules
+      const lowerMsg = lastMessage.toLowerCase();
+      const lowerName = name.toLowerCase();
+      for (const rule of workspace.watchRules || []) {
+        if (!rule.active) continue;
+        const val = (rule.matchValue || '').toLowerCase();
+        const matched =
+          rule.triggerType === 'any_inbound' ||
+          (rule.triggerType === 'keyword' && val && lowerMsg.includes(val)) ||
+          (rule.triggerType === 'sender' && val && lowerName.includes(val)) ||
+          (rule.triggerType === 'media_document' &&
+            (lowerMsg.includes('[document:') || lowerMsg.includes('.pdf') || (val && lowerMsg.includes(val))));
+        if (!matched) continue;
+
+        rule.triggerCount = (rule.triggerCount || 0) + 1;
+        rule.lastTriggeredAt = new Date().toISOString();
+
+        if (rule.actionType === 'save_to_wiki') {
+          workspace.wiki.unshift({
+            id: `wiki-rule-${Date.now()}`,
+            title: `[Rule: ${rule.name}] ${name}`,
+            category: 'Note',
+            content: `[${name}] ${lastMessage}`,
+            tags: ['watch-rule', rule.name.toLowerCase().slice(0, 20)],
+            createdAt: new Date().toISOString(),
+          });
+        } else if (rule.actionType === 'log_to_sheet' && rule.actionConfig?.sheetName) {
+          const found = await searchGoogleDriveFiles(
+            workspace,
+            rule.actionConfig.sheetName,
+            'application/vnd.google-apps.spreadsheet',
+            1
+          ).catch(() => ({ ok: false, files: [] }));
+          const sheet = found.files?.[0];
+          if (sheet) {
+            await appendGoogleSheetRow(workspace, sheet.id, [
+              new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+              name,
+              phone || id,
+              lastMessage.slice(0, 300),
+              rule.name,
+            ]).catch(() => {});
+          }
+        }
+
+        if (ownerPhone && isMetaCloudConfigured()) {
+          await sendMetaCloudProactive(
+            ownerPhone,
+            `👁️ *Watch Rule Triggered: ${rule.name}*\n• From: *${name}*\n• Message: "${lastMessage.slice(0, 220)}"\n• Action: ${rule.actionType.replace('_', ' ')}`
+          ).catch(() => {});
+        }
+      }
+    }
 
     // If a resolved phone-numbered 1-to-1 chat arrives with the exact same name as an older `lid-*` chat,
     // remove the duplicate `lid-*` entry so each person appears once cleanly.

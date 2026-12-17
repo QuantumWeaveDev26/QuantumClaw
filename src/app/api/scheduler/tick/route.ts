@@ -7,6 +7,10 @@ import {
   isMetaCloudConfigured,
   sendMetaCloudProactive,
 } from '@/lib/meta-cloud-wa';
+import {
+  fetchUnreadImportantEmails,
+  listUpcomingMeetingsSoon,
+} from '@/lib/google-workspace';
 import { ApprovalDraft } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -104,13 +108,24 @@ export async function POST(req: NextRequest) {
       if (forceBriefing) break;
     }
 
-    // 2. Check due Missions and stage Draft Cards -> push ONLY to tenant owner via Qone (+91 91879 51540)
+    // 2. Smart Escalating Missions (auto-archive past endDate, escalate after 2+ unanswered nudges)
     for (const mission of state.missions || []) {
       if (mission.status !== 'active' && mission.status !== 'waiting_reply') continue;
+      if (mission.endDateIso && nowMs > Date.parse(mission.endDateIso)) {
+        mission.status = 'archived';
+        mission.log = mission.log || [];
+        mission.log.push({ time: nowIso, note: 'Mission reached end date and was auto-archived.' });
+        mutated = true;
+        continue;
+      }
+
       const targetPhone = (mission.targetPhone || '').replace(/[^\d]/g, '');
       if (!targetPhone) continue;
 
-      const intervalMs = Math.max(1, Number(mission.checkInIntervalHours || 24)) * 60 * 60 * 1000;
+      const nudges = mission.nudgeCount || 0;
+      const baseHours = Math.max(1, Number(mission.checkInIntervalHours || 24));
+      const spacingHours = nudges === 0 ? baseHours : nudges === 1 ? baseHours * 1.5 : baseHours * 2;
+      const intervalMs = spacingHours * 60 * 60 * 1000;
       const nextDueMs = mission.nextCheckAt
         ? Date.parse(mission.nextCheckAt)
         : mission.lastActionAt
@@ -119,6 +134,20 @@ export async function POST(req: NextRequest) {
 
       if (Number.isNaN(nextDueMs) || nowMs < nextDueMs) continue;
 
+      if (nudges >= 2) {
+        mission.status = 'escalated';
+        mission.lastActionAt = nowIso;
+        mission.log = mission.log || [];
+        mission.log.push({ time: nowIso, note: 'Escalated to owner after 2 unanswered nudges.' });
+        await sendMetaCloudProactive(
+          ownerPhone,
+          `⚠️ *Mission Escalation — ${mission.title}*\n*${mission.targetName}* hasn't replied after ${nudges} follow-ups.\n\nWant me to try another angle, message someone else, or mark this mission done?`
+        ).catch(() => {});
+        actions.push(`${userId}:mission_escalated:${mission.title}`);
+        mutated = true;
+        continue;
+      }
+
       const draftText = `Hi ${mission.targetName || 'there'}, quick follow-up regarding "${mission.title}". Could you please share an update?`;
       const draft: ApprovalDraft = {
         id: `mission-${mission.id}-${Date.now()}`,
@@ -126,7 +155,7 @@ export async function POST(req: NextRequest) {
         targetPhone,
         targetName: mission.targetName || targetPhone,
         message: draftText,
-        reason: `Mission due: ${mission.title} (${mission.goal})`,
+        reason: `Mission nudge #${nudges + 1}: ${mission.title} (${mission.goal})`,
         source: 'mission',
         status: 'pending',
         createdAt: nowIso,
@@ -143,25 +172,34 @@ export async function POST(req: NextRequest) {
       }
 
       state.approvals.unshift(draft);
+      mission.nudgeCount = nudges + 1;
       mission.lastActionAt = nowIso;
       mission.nextCheckAt = new Date(nowMs + intervalMs).toISOString();
       mission.log = mission.log || [];
-      mission.log.push({ time: nowIso, note: 'Staged follow-up draft and sent to owner via Qone.' });
+      mission.log.push({ time: nowIso, note: `Staged nudge #${mission.nudgeCount} draft and sent to owner via Qone.` });
       mutated = true;
     }
 
-    // 2b. Fire any due one-off Reminders & Scheduled WhatsApp Messages
+    // 2b. Fire any due one-off OR repeating Reminders & Scheduled WhatsApp Messages
     for (const rem of state.reminders || []) {
       if (rem.status !== 'scheduled') continue;
       const dueMs = Date.parse(rem.dueAtIso || '');
       if (Number.isNaN(dueMs) || nowMs < dueMs) continue;
 
       if (rem.kind === 'self_reminder') {
-        const text = `🔔 *Qone Reminder* (${rem.dueLabelIst || ist.timeStr + ' IST'})\n\n${rem.message}`;
+        const repeatNote = rem.repeatMinutes
+          ? `\n_(Repeating every ${rem.repeatMinutes} min — reply *stop reminder* when done)_`
+          : '';
+        const text = `🔔 *Qone Reminder* (${rem.dueLabelIst || ist.timeStr + ' IST'})\n\n${rem.message}${repeatNote}`;
         const sent = await sendMetaCloudProactive(ownerPhone, text).catch(() => ({ ok: false }));
         if (sent.ok) {
-          rem.status = 'sent';
-          rem.sentAt = nowIso;
+          if (rem.repeatMinutes && rem.repeatMinutes >= 5) {
+            rem.dueAtIso = new Date(nowMs + rem.repeatMinutes * 60_000).toISOString();
+            rem.sentAt = nowIso;
+          } else {
+            rem.status = 'sent';
+            rem.sentAt = nowIso;
+          }
           actions.push(`${userId}:reminder:${rem.id}`);
           mutated = true;
         }
@@ -183,6 +221,58 @@ export async function POST(req: NextRequest) {
           ).catch(() => {});
         }
         mutated = true;
+      }
+    }
+
+    // 2c. Pre-Call Google Meet Briefings (15-20 min before upcoming Calendar meetings)
+    if (state.settings.googleOAuth?.accessToken) {
+      const soon = await listUpcomingMeetingsSoon(state, 18).catch(() => ({ ok: false, events: [] }));
+      if (soon.ok && soon.events && soon.events.length > 0) {
+        if (!Array.isArray(state.briefedCalendarEventIds)) state.briefedCalendarEventIds = [];
+        for (const ev of soon.events) {
+          if (state.briefedCalendarEventIds.includes(ev.id)) continue;
+          state.briefedCalendarEventIds.push(ev.id);
+          if (state.briefedCalendarEventIds.length > 50) {
+            state.briefedCalendarEventIds = state.briefedCalendarEventIds.slice(-50);
+          }
+          const lines = [
+            `📅 *Pre-Call Brief (Starting Soon):* *${ev.summary}*`,
+            ev.attendees && ev.attendees.length > 0 ? `• Attendees: ${ev.attendees.join(', ')}` : '',
+            ev.meetLink ? `• Google Meet: ${ev.meetLink}` : '',
+          ].filter(Boolean);
+          await sendMetaCloudProactive(ownerPhone, lines.join('\n')).catch(() => {});
+          actions.push(`${userId}:precall_brief:${ev.id}`);
+          mutated = true;
+        }
+      }
+
+      // 2d. 15-Minute Gmail Intake into /today Matters (skips promotions/social/spam)
+      const lastIntakeMs = state.lastGmailIntakeAt ? Date.parse(state.lastGmailIntakeAt) : 0;
+      if (nowMs - lastIntakeMs >= 15 * 60_000) {
+        state.lastGmailIntakeAt = nowIso;
+        mutated = true;
+        const gmailRes = await fetchUnreadImportantEmails(state, 4).catch(() => ({
+          ok: false,
+          messages: [],
+        }));
+        if (gmailRes.ok && gmailRes.messages && gmailRes.messages.length > 0) {
+          if (!Array.isArray(state.matters)) state.matters = [];
+          for (const em of gmailRes.messages) {
+            const matterId = `gmail-${em.id}`;
+            if (state.matters.some((m) => m.id === matterId)) continue;
+            state.matters.unshift({
+              id: matterId,
+              title: `Email: ${em.subject.slice(0, 52)}`,
+              summary: `${em.from} — ${em.snippet.slice(0, 110)}`,
+              chatId: matterId,
+              chatName: `Gmail (${em.from.split('<')[0].trim().slice(0, 28)})`,
+              bucket: 'needs_you',
+              dueLabel: 'Email',
+              updatedAt: nowIso,
+            });
+          }
+          state.matters = state.matters.slice(0, 40);
+        }
       }
     }
 

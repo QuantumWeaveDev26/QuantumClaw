@@ -125,6 +125,36 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
 
+    if (method === 'POST' && pathname === '/send-document') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.sendDocumentMessage(body.phone, body);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/send-poll') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.sendPollMessage(body.phone, body);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/send-location') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.sendLocationMessage(body.phone, body);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/chat-action') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.performChatAction(body.phone || body.chatId, body.action);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/send-batch') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.sendBatchMessages(body.targets, body.message);
+      return sendJson(res, 200, result);
+    }
+
     if (method === 'POST' && (pathname === '/sync-chats' || pathname === '/sync-chat')) {
       const sess = getOrCreateSession(userId, true);
       const result = await sess.flushAllChatsToApp();

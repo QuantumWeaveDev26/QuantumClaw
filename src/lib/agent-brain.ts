@@ -1,13 +1,16 @@
+import fs from 'fs';
 import {
   ApprovalDraft,
   ClawChat,
   ClawMission,
   ClawReminder,
   ClawWorkspace,
+  WatchRule,
   WikiEntry,
 } from './types';
 import { buildOwnerWritingVoice } from './writing-voice';
 import {
+  appendGoogleSheetRow,
   buildGoogleConnectUrl,
   createCalendarEvent,
   createGoogleContact,
@@ -19,10 +22,58 @@ import {
   sendGmailMessage,
 } from './google-workspace';
 import { uploadAndSendMetaCloudMedia } from './meta-cloud-wa';
+import { generateBrandedPdfBuffer, saveGeneratedPdf } from './asset-generator';
+import {
+  buildProposalPdfFromContext,
+  delegateCommitmentsToTeam,
+  ingestMeetingContext,
+} from './meeting-context';
 
-const WORKER_SEND_URL = process.env.WA_WORKER_URL
-  ? `${process.env.WA_WORKER_URL.replace(/\/+$/, '')}/send-direct`
-  : 'http://127.0.0.1:3011/send-direct';
+const WORKER_BASE = (process.env.WA_WORKER_URL || 'http://127.0.0.1:3011').replace(/\/+$/, '');
+const WORKER_SEND_URL = `${WORKER_BASE}/send-direct`;
+
+async function callWorkerEndpoint(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${WORKER_BASE}/${endpoint.replace(/^\/+/, '')}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: String(data.error || `Worker HTTP ${res.status}`) };
+    }
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Worker unreachable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function recordUsageTurn(state: ClawWorkspace, feature: string) {
+  const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (!state.usage) {
+    state.usage = { dateIst: todayIst, turnsToday: 0, dailyLimit: 500, byFeature: {}, last7Days: [] };
+  }
+  if (state.usage.dateIst !== todayIst) {
+    state.usage.last7Days = [
+      ...(state.usage.last7Days || []),
+      { dateIst: state.usage.dateIst, turns: state.usage.turnsToday },
+    ].slice(-7);
+    state.usage.dateIst = todayIst;
+    state.usage.turnsToday = 0;
+  }
+  state.usage.turnsToday++;
+  state.usage.byFeature[feature] = (state.usage.byFeature[feature] || 0) + 1;
+}
 
 const DEFAULT_N8N_ROUTER_URL = 'https://n8n.srv1871828.hstgr.cloud/webhook/qone-router';
 const QONE_BOT_PHONES = new Set([
@@ -681,6 +732,23 @@ function buildWorkspaceContext(state: ClawWorkspace): string {
     .map((a) => `- id=${a.id} to=${a.targetName} (${a.targetPhone}): "${a.message}"`)
     .join('\n');
 
+  const meetingContexts = (state.meetingContexts || [])
+    .slice(0, 6)
+    .map(
+      (c) =>
+        `- [${c.source}] ${c.title}${c.clientName ? ` (Client: ${c.clientName})` : ''}: ${c.summary}${
+          c.commitments.length > 0
+            ? ` | Commitments: ${c.commitments.map((cm) => `${cm.owner}: ${cm.task} (${cm.deadline || 'TBD'})`).join('; ')}`
+            : ''
+        }`
+    )
+    .join('\n');
+
+  const chatNotesBlock = Object.entries(state.chatNotes || {})
+    .slice(0, 12)
+    .map(([chat, note]) => `- ${chat}: ${note}`)
+    .join('\n');
+
   return [
     `OWNER: ${state.settings.ownerName} (${state.settings.ownerPhone})`,
     `TIMEZONE: ${state.settings.timezone || 'Asia/Kolkata'}`,
@@ -694,6 +762,8 @@ function buildWorkspaceContext(state: ClawWorkspace): string {
     `WAITING_CHATS:\n${waiting || '(none)'}`,
     `PENDING_APPROVALS:\n${pendingApprovals || '(none)'}`,
     `MISSIONS:\n${missions || '(none)'}`,
+    `MEETING_AND_CALL_CONTEXTS:\n${meetingContexts || '(none)'}`,
+    `CHAT_PRIVATE_NOTES:\n${chatNotesBlock || '(none)'}`,
     `PERSONAL_WIKI:\n${wiki || '(none)'}`,
   ].join('\n\n');
 }
@@ -905,6 +975,67 @@ const AGENT_TOOLS = [
           },
         },
         required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'append_google_sheet_row',
+      description: 'Append a new row of values to a Google Sheet by its name (great for expense logs, leads, and trackers).',
+      parameters: {
+        type: 'object',
+        properties: {
+          sheetName: { type: 'string', description: 'Name or partial name of the Google Sheet.' },
+          values: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Ordered cell values for the new row.',
+          },
+        },
+        required: ['sheetName', 'values'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_and_send_pdf_report',
+      description:
+        'Generate a branded PDF report, brief, receipt, or summary table and deliver it directly into the owner’s WhatsApp chat as a PDF document.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Report title.' },
+          subtitle: { type: 'string', description: 'Short subtitle.' },
+          bullets: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Key bullet points or findings.',
+          },
+          summary: { type: 'string', description: 'Executive summary paragraph.' },
+        },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_whatsapp_poll',
+      description: 'Send a native tap-to-vote WhatsApp poll to a contact or group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone.' },
+          question: { type: 'string', description: 'Poll question.' },
+          options: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '2 to 10 poll options.',
+          },
+        },
+        required: ['targetNameOrPhone', 'question', 'options'],
       },
     },
   },
@@ -1271,6 +1402,78 @@ async function executeAgentTool(
           mutated: false,
         };
       }
+    }
+
+    case 'append_google_sheet_row': {
+      const sheetName = String(args.sheetName || '').trim();
+      const values = Array.isArray(args.values) ? args.values.map((v) => String(v)) : [];
+      const searchRes = await searchGoogleDriveFiles(
+        state,
+        sheetName,
+        'application/vnd.google-apps.spreadsheet',
+        3
+      );
+      if (!searchRes.ok) {
+        return {
+          output: JSON.stringify({ ok: false, error: searchRes.error, connectUrl: buildGoogleConnectUrl(state) }),
+          mutated: false,
+        };
+      }
+      const sheet = searchRes.files?.[0];
+      if (!sheet) {
+        return { output: JSON.stringify({ ok: false, error: `No sheet found matching "${sheetName}".` }), mutated: false };
+      }
+      const res = await appendGoogleSheetRow(state, sheet.id, values);
+      return { output: JSON.stringify({ ...res, sheetName: sheet.name, url: sheet.webViewLink }), mutated: false };
+    }
+
+    case 'create_and_send_pdf_report': {
+      const title = String(args.title || 'Qone Executive Report').trim();
+      const subtitle = String(args.subtitle || `Generated by ${state.settings.brandName}`).trim();
+      const summary = String(args.summary || '').trim();
+      const bullets = Array.isArray(args.bullets) ? args.bullets.map((b) => String(b)) : [];
+      const ownerPhone = normalizeDigits(state.settings.ownerPhone || '');
+      const pdfBuf = generateBrandedPdfBuffer({
+        brandName: `${state.settings.brandName} • BrandMint AI`,
+        title,
+        subtitle,
+        sections: [
+          ...(summary ? [{ heading: 'Executive Summary', paragraphs: [summary] }] : []),
+          ...(bullets.length > 0 ? [{ heading: 'Key Points', bullets }] : []),
+        ],
+      });
+      const fileName = `${title.replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 36)}-${Date.now().toString().slice(-4)}.pdf`;
+      saveGeneratedPdf(fileName, pdfBuf);
+      if (ownerPhone) {
+        const sent = await uploadAndSendMetaCloudMedia({
+          toPhone: ownerPhone,
+          buffer: pdfBuf,
+          mimeType: 'application/pdf',
+          fileName,
+          mediaType: 'document',
+          caption: title,
+        });
+        return { output: JSON.stringify({ ...sent, fileName }), mutated: false };
+      }
+      return { output: JSON.stringify({ ok: true, fileName }), mutated: false };
+    }
+
+    case 'send_whatsapp_poll': {
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const question = String(args.question || '').trim();
+      const options = Array.isArray(args.options) ? args.options.map((o) => String(o)) : [];
+      const matched = findMatchingChat(state, rawTarget);
+      const targetId = matched?.isGroup ? matched.id : normalizeWhatsAppPhone(matched?.phone || rawTarget);
+      if (!targetId) {
+        return { output: JSON.stringify({ ok: false, error: `Could not find chat "${rawTarget}".` }), mutated: false };
+      }
+      const res = await callWorkerEndpoint('send-poll', {
+        userId: 'owner',
+        phone: targetId,
+        name: question,
+        values: options,
+      });
+      return { output: JSON.stringify(res), mutated: false };
     }
 
     case 'draft_whatsapp_for_approval': {
@@ -1689,6 +1892,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   const lower = cleanPrompt.toLowerCase();
   const now = new Date().toISOString();
   const hasOpenAiKey = Boolean((process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim());
+  recordUsageTurn(state, source === 'automation' ? 'automations' : 'chat_replies');
 
   // 0. Perisclaw-style 1-step-at-a-time Welcome Interview in WhatsApp Self-Chat
   if (
@@ -1748,14 +1952,38 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       };
     }
 
-    const sendRes =
-      draft.channel === 'email' && draft.targetEmail
-        ? await sendGmailMessage(state, {
-            to: draft.targetEmail,
-            subject: draft.subject || 'Message from Qone',
-            body: draft.message,
-          })
-        : await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
+    let sendRes: SendDispatchResult;
+    if (draft.channel === 'email' && draft.targetEmail) {
+      sendRes = await sendGmailMessage(state, {
+        to: draft.targetEmail,
+        subject: draft.subject || 'Message from Qone',
+        body: draft.message,
+      });
+    } else if (draft.channel === 'whatsapp_batch' && Array.isArray(draft.targetPhones) && draft.targetPhones.length > 0) {
+      const batchRes = await callWorkerEndpoint(
+        'send-batch',
+        { userId, targets: draft.targetPhones, message: draft.message },
+        60000
+      );
+      sendRes = { ok: batchRes.ok, error: batchRes.error };
+    } else if (draft.attachmentPath && fs.existsSync(draft.attachmentPath)) {
+      const base64 = fs.readFileSync(draft.attachmentPath).toString('base64');
+      const docRes = await callWorkerEndpoint(
+        'send-document',
+        {
+          userId,
+          phone: draft.targetPhone,
+          base64,
+          fileName: draft.attachmentName || 'Proposal.pdf',
+          mimetype: 'application/pdf',
+          caption: draft.message,
+        },
+        30000
+      );
+      sendRes = { ok: docRes.ok, error: docRes.error };
+    } else {
+      sendRes = await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
+    }
     draft.resolvedAt = now;
     if (sendRes.ok) {
       draft.status = 'approved_sent';
@@ -2151,6 +2379,330 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
+  // 2g. One-Word Kill Switch ("pause everything" / "resume sending")
+  if (/^(pause\s+everything|stop\s+all\s+sends?|pause\s+sends?)$/i.test(cleanPrompt)) {
+    state.settings.globalSendPolicy = 'never';
+    return {
+      reply: '🛑 *All Outbound Sends Paused.* Qone will keep reading & briefing you, and will NOT send anything to anyone until you say *"resume sending"*.',
+      provider: 'local',
+      mutated: true,
+    };
+  }
+  if (/^(resume\s+sending|unpause|resume\s+everything)$/i.test(cleanPrompt)) {
+    state.settings.globalSendPolicy = 'ask_first';
+    return {
+      reply: '✅ *Outbound Sending Resumed* (Approval-First guardrail ON).',
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  // 2h. Stop Repeating Reminders / Mark Mission Done / Quick Brief Close ("2 done", "drop 3")
+  if (/^(stop\s+reminders?|cancel\s+reminders?)$/i.test(cleanPrompt)) {
+    let cancelled = 0;
+    for (const r of state.reminders || []) {
+      if (r.status === 'scheduled' && r.repeatMinutes) {
+        r.status = 'cancelled';
+        cancelled++;
+      }
+    }
+    return {
+      reply: cancelled > 0 ? `✅ Stopped ${cancelled} repeating reminder(s).` : 'No active repeating reminders right now.',
+      provider: 'local',
+      mutated: cancelled > 0,
+    };
+  }
+
+  if (/^(mark\s+mission\s+done|mission\s+done|complete\s+mission)$/i.test(cleanPrompt)) {
+    const m = (state.missions || []).find((x) => x.status === 'active' || x.status === 'waiting_reply' || x.status === 'escalated');
+    if (!m) return { reply: 'No active missions right now.', provider: 'local', mutated: false };
+    m.status = 'completed';
+    m.log.push({ time: now, note: 'Marked completed by owner.' });
+    return { reply: `✅ Mission completed: *${m.title}*`, provider: 'local', mutated: true };
+  }
+
+  const quickCloseMatch = cleanPrompt.match(/^(?:(\d+)\s+done|drop\s+(\d+)|done\s+(\d+))$/i);
+  if (quickCloseMatch) {
+    const num = Number(quickCloseMatch[1] || quickCloseMatch[2] || quickCloseMatch[3]);
+    const matters = (state.matters || []).filter((m) => !m.done);
+    const targetMatter = matters[num - 1];
+    if (targetMatter) {
+      targetMatter.done = true;
+      targetMatter.bucket = 'later';
+      return {
+        reply: `✅ Closed item #${num}: *${targetMatter.title}* (${targetMatter.chatName}).`,
+        provider: 'local',
+        mutated: true,
+      };
+    }
+  }
+
+  // 2i. AI Usage Dashboard Stats right inside WhatsApp ("usage", "show my usage")
+  if (/^(?:show\s+my\s+|my\s+)?usage$/i.test(cleanPrompt)) {
+    const u = state.usage || { dateIst: 'today', turnsToday: 1, dailyLimit: 500, byFeature: {}, last7Days: [] };
+    const pct = Math.min(100, Math.round((u.turnsToday / Math.max(1, u.dailyLimit)) * 100));
+    const breakdown = Object.entries(u.byFeature || {})
+      .map(([k, v]) => `• ${k}: ${v}`)
+      .join('\n');
+    return {
+      reply: [
+        `📊 *Qone AI Usage (${u.dateIst} IST)*`,
+        `• Today: *${u.turnsToday} / ${u.dailyLimit}* turns (${pct}%)`,
+        breakdown ? `\n*By Feature:*\n${breakdown}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  // 2j. Per-Chat Private Notes ("remember for <Chat>: <convention>")
+  const chatNoteMatch = cleanPrompt.match(/^remember\s+for\s+(.+?)\s*[:\-]\s*(.+)$/i);
+  if (chatNoteMatch) {
+    const targetChat = chatNoteMatch[1].trim();
+    const noteText = chatNoteMatch[2].trim();
+    const matched = findMatchingChat(state, targetChat);
+    const key = matched?.name || targetChat;
+    if (!state.chatNotes) state.chatNotes = {};
+    state.chatNotes[key] = noteText;
+    return {
+      reply: `📝 Saved private convention for *${key}*:\n"${noteText}"\n_(I will follow this automatically in future drafts & summaries for ${key}.)_`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  // 2k. Mid-Task Skill Authoring ("teach skill: <Name> — <Instructions>" / "forget skill <Name>")
+  const teachSkillMatch = cleanPrompt.match(/^(?:teach\s+skill|new\s+skill|save\s+skill)\s*[:\-]\s*(.+)$/i);
+  if (teachSkillMatch) {
+    const raw = teachSkillMatch[1].trim();
+    const parts = raw.split(/\s+[—\-]\s+|:\s+/);
+    const skillName = parts.length > 1 ? parts[0].trim() : raw.slice(0, 40);
+    const instructions = parts.length > 1 ? parts.slice(1).join(' — ').trim() : raw;
+    const existing = state.assistantSkills.find((s) => s.name.toLowerCase() === skillName.toLowerCase());
+    if (existing) {
+      existing.instructions = instructions;
+      existing.enabled = true;
+      existing.updatedAt = now;
+    } else {
+      state.assistantSkills.unshift({
+        id: `skill-${Date.now()}`,
+        name: skillName,
+        type: 'custom',
+        description: instructions.slice(0, 120),
+        instructions,
+        enabled: true,
+        updatedAt: now,
+      });
+    }
+    return {
+      reply: `🧠 *Skill Learned & Activated:* *${skillName}*\n• Procedure: ${instructions}`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  const forgetSkillMatch = cleanPrompt.match(/^forget\s+skill\s+(.+)$/i);
+  if (forgetSkillMatch) {
+    const target = forgetSkillMatch[1].trim().toLowerCase();
+    const before = state.assistantSkills.length;
+    state.assistantSkills = state.assistantSkills.filter((s) => !s.name.toLowerCase().includes(target));
+    return {
+      reply:
+        state.assistantSkills.length < before
+          ? `🗑️ Forgot custom skill matching *${forgetSkillMatch[1].trim()}*.`
+          : `No skill found matching *${forgetSkillMatch[1].trim()}*.`,
+      provider: 'local',
+      mutated: state.assistantSkills.length < before,
+    };
+  }
+
+  // 2l. Watch-and-Act Event Rules ("when <keyword/pdf> arrives, <alert me / save to wiki / log to sheet X>" & "list rules")
+  if (/^(?:list|show|my)\s+(?:watch\s+)?rules$/i.test(cleanPrompt)) {
+    const rules = state.watchRules || [];
+    if (rules.length === 0) {
+      return {
+        reply: 'No Watch-and-Act rules yet. Try: *"When an invoice PDF arrives, save to wiki"* or *"When urgent arrives, alert me"*.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    return {
+      reply: [
+        `👁️ *Active Watch-and-Act Rules (${rules.length}):*`,
+        ...rules.map((r) => `• *${r.name}* [${r.active ? 'ON' : 'OFF'}] — triggers on ${r.triggerType} "${r.matchValue}" → ${r.actionType} (${r.triggerCount} hits)`),
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  const watchRuleMatch = cleanPrompt.match(
+    /^(?:whenever|when)\s+(?:a|an)?\s*(.+?)\s+(?:arrives?|comes?\s+in|messages?\s+me)\s*,?\s*(.+)$/i
+  );
+  if (watchRuleMatch) {
+    const cond = watchRuleMatch[1].trim();
+    const act = watchRuleMatch[2].trim();
+    const isDoc = /\b(pdf|document|invoice|file|receipt)\b/i.test(cond);
+    const sheetMatch = act.match(/sheet\s+["']?([^"']+?)["']?$/i);
+    const actionType: WatchRule['actionType'] = sheetMatch
+      ? 'log_to_sheet'
+      : /\bwiki\b/i.test(act)
+        ? 'save_to_wiki'
+        : 'alert_owner';
+    const rule: WatchRule = {
+      id: `rule-${Date.now()}`,
+      name: `${cond.slice(0, 28)} → ${actionType.replace('_', ' ')}`,
+      triggerType: isDoc ? 'media_document' : 'keyword',
+      matchValue: isDoc ? cond.replace(/\b(pdf|document|file)\b/gi, '').trim() : cond,
+      actionType,
+      actionConfig: sheetMatch ? { sheetName: sheetMatch[1].trim() } : undefined,
+      active: true,
+      triggerCount: 0,
+      createdAt: now,
+    };
+    if (!Array.isArray(state.watchRules)) state.watchRules = [];
+    state.watchRules.unshift(rule);
+    return {
+      reply: `👁️ *Watch-and-Act Rule Active:*\n• Trigger: ${rule.triggerType} (${rule.matchValue || 'any document'})\n• Action: *${rule.actionType.replace('_', ' ')}*${rule.actionConfig?.sheetName ? ` (Sheet: ${rule.actionConfig.sheetName})` : ''}`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  // 2m. Sales AI Stack — Unified Meeting/Call Context Ingestion ("meeting notes: ...", "call notes: ...")
+  const meetingNotesMatch = cleanPrompt.match(
+    /^(?:meeting\s+notes?|call\s+notes?|gmeet\s+notes?|log\s+meeting|save\s+meeting)\s*[:\-]\s*([\s\S]+)$/i
+  );
+  if (meetingNotesMatch) {
+    recordUsageTurn(state, 'meeting_context');
+    const rawText = meetingNotesMatch[1].trim();
+    const { entry } = await ingestMeetingContext(state, {
+      rawText,
+      source: /gmeet|google\s+meet/i.test(cleanPrompt) ? 'gmeet' : 'voice_note',
+    });
+    const commitLines =
+      entry.commitments.length > 0
+        ? entry.commitments.map((c) => `• *${c.owner}*: ${c.task} _(Due: ${c.deadline || 'TBD'})_`).join('\n')
+        : '• No specific team commitments detected.';
+    return {
+      reply: [
+        `🎙️ *Meeting Context Saved:* *${entry.title}*`,
+        entry.clientName ? `• Client: *${entry.clientName}*` : '',
+        `• Summary: ${entry.summary}`,
+        '',
+        `*Extracted Commitments:*`,
+        commitLines,
+        '',
+        `Next: reply *"delegate tasks"* to assign these to your team on WhatsApp + start Missions, or *"build proposal for ${entry.clientName || 'client'}"* to generate a branded Proposal PDF!`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      provider: 'openai',
+      mutated: true,
+    };
+  }
+
+  // 2n. Sales AI Stack — Delegate Team Tasks from Latest Meeting Context
+  if (/^(?:delegate\s+tasks?|assign\s+team\s+tasks?|assign\s+commitments?)$/i.test(cleanPrompt)) {
+    const latestCtx = (state.meetingContexts || [])[0];
+    if (!latestCtx) {
+      return {
+        reply: 'No meeting contexts saved yet. Send *"meeting notes: <what was discussed and who owns what>"* first!',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const { drafts, missions, unmatched } = delegateCommitmentsToTeam(state, latestCtx);
+    const lines = [
+      `🚀 *Team Delegation Staged from "${latestCtx.title}"*`,
+      `• Staged *${drafts.length}* WhatsApp task draft(s) & created *${missions.length}* active Mission(s):`,
+      ...drafts.map((d) => `  - *${d.targetName}* (+${d.targetPhone}): "${d.message.slice(0, 90)}"`),
+    ];
+    if (unmatched.length > 0) {
+      lines.push('', `*Could not match phone number for:*`, ...unmatched.map((u) => `• ${u}`));
+    }
+    if (drafts.length > 0) {
+      lines.push('', 'Reply *send* / *👍* to approve and dispatch the latest task draft!');
+    }
+    return {
+      reply: lines.join('\n'),
+      provider: 'local',
+      createdApproval: drafts[0],
+      mutated: drafts.length > 0 || missions.length > 0,
+    };
+  }
+
+  // 2o. Sales AI Stack — Auto Proposal PDF Builder ("build proposal for <Client>")
+  const proposalMatch = cleanPrompt.match(
+    /^(?:build|create|generate|make)\s+(?:a\s+)?proposal\s+(?:pdf\s+)?for\s+(.+)$/i
+  );
+  if (proposalMatch) {
+    recordUsageTurn(state, 'proposal_pdf');
+    const clientName = proposalMatch[1].trim();
+    const res = await buildProposalPdfFromContext(state, { clientName });
+    const ownerPhone = normalizeDigits(state.settings.ownerPhone || '');
+    if (ownerPhone) {
+      await uploadAndSendMetaCloudMedia({
+        toPhone: ownerPhone,
+        buffer: res.pdfBuffer,
+        mimeType: 'application/pdf',
+        fileName: res.fileName,
+        mediaType: 'document',
+        caption: `Proposal PDF for ${clientName}`,
+      }).catch(() => {});
+    }
+
+    let createdApproval: ApprovalDraft | undefined;
+    if (res.clientPhone) {
+      const draft: ApprovalDraft = {
+        id: `prop-${Date.now()}`,
+        channel: 'whatsapp',
+        targetPhone: normalizeWhatsAppPhone(res.clientPhone),
+        targetName: clientName,
+        message: res.summaryText,
+        attachmentPath: res.filePath,
+        attachmentName: res.fileName,
+        reason: `Proposal PDF ready for ${clientName}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(draft);
+      createdApproval = draft;
+    }
+
+    return {
+      reply: createdApproval
+        ? `📄 *Proposal PDF Generated & Sent to You Above:* \`${res.fileName}\`\n\nReady to send to *${clientName}* (+${createdApproval.targetPhone}) with message:\n> ${res.summaryText}\n\n_Reply *send* or react 👍 to deliver the PDF directly to ${clientName}!_`
+        : `📄 *Proposal PDF Generated & Sent to You Above:* \`${res.fileName}\`\n\n(Tell me ${clientName}'s WhatsApp number or email if you'd like me to stage delivery to them.)`,
+      provider: 'openai',
+      createdApproval,
+      mutated: Boolean(createdApproval),
+    };
+  }
+
+  // 2p. WhatsApp Chat Hygiene ("pin/unpin/mute/unmute/archive <Chat>")
+  const hygieneMatch = cleanPrompt.match(/^(pin|unpin|mute|unmute|archive|unarchive|mark\s+read)\s+(?:chat\s+)?(.+)$/i);
+  if (hygieneMatch) {
+    const actionRaw = hygieneMatch[1].toLowerCase().replace(/\s+/, '_');
+    const targetName = hygieneMatch[2].trim();
+    const chat = findMatchingChat(state, targetName);
+    if (!chat) {
+      return { reply: `Could not find a synced chat matching *${targetName}*.`, provider: 'local', mutated: false };
+    }
+    const targetId = chat.isGroup ? chat.id : chat.phone || chat.id;
+    const res = await callWorkerEndpoint('chat-action', { userId, phone: targetId, action: actionRaw });
+    return {
+      reply: res.ok
+        ? `✅ Applied *${actionRaw.replace('_', ' ')}* on *${chat.name}*.`
+        : `Could not apply ${actionRaw} on *${chat.name}*: ${res.error}`,
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
   // 2c. Block / Unblock / Read-Only privacy commands right inside WhatsApp
   const privMatch = cleanPrompt.match(/^(block|unblock|read[\s-]?only)\s+(?:chat\s+)?(.+)$/i);
   if (privMatch) {
@@ -2427,9 +2979,9 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     .join('\n\n');
 
   // 8a. Primary Multi-Agent Orchestration via Self-Hosted n8n (https://n8n.srv1871828.hstgr.cloud/webhook/qone-router)
-  // Route Google Workspace, live Web Search, Image Gen, and Voice Note Gen to Qone's direct OpenAI tool-calling engine!
+  // Route Google Workspace, live Web Search, Image Gen, Voice Note Gen, PDF Reports, Polls, and Sheet Appends to Qone's direct OpenAI tool-calling engine!
   const isDirectToolQuery =
-    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|drive|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note)\b/i.test(
+    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|drive|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll)\b/i.test(
       cleanPrompt
     );
 
