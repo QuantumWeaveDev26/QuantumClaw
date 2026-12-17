@@ -18,6 +18,7 @@ import {
   listCalendarEvents,
   listGmailMessages,
   readGoogleSheetRows,
+  resolveDriveMimeType,
   searchGoogleDriveFiles,
   sendGmailMessage,
 } from './google-workspace';
@@ -862,13 +863,28 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'search_google_drive',
-      description: 'Search files and documents in the user’s Google Drive and return clickable links.',
+      description:
+        'List or search files, folders, Google Forms, Google Docs, Google Sheets, Google Slides, PDFs, or images in the user’s Google Drive and return clickable links. IMPORTANT: To list all folders, set fileType="folder" and leave query empty! To list all Google Forms, set fileType="form" and leave query empty!',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'File name or keyword to search in Google Drive.' },
+          query: {
+            type: 'string',
+            description:
+              'Optional file/folder name filter. Leave empty ("") when listing all folders, all forms, or recent files!',
+          },
+          fileType: {
+            type: 'string',
+            enum: ['all', 'folder', 'form', 'document', 'spreadsheet', 'presentation', 'pdf', 'image'],
+            description:
+              'Filter by Drive item type: "folder" for Drive folders, "form" for Google Forms, "document" for Google Docs, "spreadsheet" for Google Sheets, "presentation" for Google Slides, "pdf" for PDFs, "image" for images, or "all".',
+          },
+          maxResults: {
+            type: 'number',
+            description: 'Maximum items to return (default 20, max 30).',
+          },
         },
-        required: ['query'],
+        required: [],
       },
     },
   },
@@ -1236,7 +1252,9 @@ async function executeAgentTool(
 
     case 'search_google_drive': {
       const query = String(args.query || '');
-      const res = await searchGoogleDriveFiles(state, query, undefined, 8);
+      const mimeType = resolveDriveMimeType(args.fileType ? String(args.fileType) : undefined);
+      const maxResults = Math.min(30, Math.max(1, Number(args.maxResults) || 20));
+      const res = await searchGoogleDriveFiles(state, query, mimeType, maxResults);
       return {
         output: JSON.stringify(
           res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
@@ -2299,11 +2317,47 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     return { reply: lines.join('\n'), provider: 'local', mutated: false };
   }
 
-  // 1g. Live Google Drive Search (`find <query> in drive`, `search drive <query>`)
+  // 1g. Live Google Drive Listing & Search (Forms, Folders, Docs, Slides, or keyword search)
+  const driveListTypeMatch = cleanPrompt.match(
+    /^(?:list|show|get|find|check)\s+(?:all\s+)?(?:the\s+|my\s+)?(?:google\s+)?(forms?|folders?|docs?|documents?|slides?|presentations?)(?:\s+in\s+(?:my\s+)?(?:google\s+)?drive)?$/i
+  );
+  if (driveListTypeMatch) {
+    const rawType = driveListTypeMatch[1].toLowerCase();
+    const mime = resolveDriveMimeType(rawType);
+    const label = rawType.startsWith('folder')
+      ? 'Google Drive Folders'
+      : rawType.startsWith('form')
+        ? 'Google Forms'
+        : rawType.startsWith('doc')
+          ? 'Google Docs'
+          : 'Google Slides';
+    const res = await searchGoogleDriveFiles(state, '', mime, 25);
+    if (!res.ok) {
+      return {
+        reply: `${res.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const files = res.files || [];
+    if (files.length === 0) {
+      return {
+        reply: `No ${label} found in your connected Google Drive (${state.settings.googleOAuth?.email || 'linked account'}).`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const lines = [`*Your ${label} (${files.length}):*`];
+    for (const f of files) {
+      lines.push(`• *${f.name}*\n  ${f.webViewLink}`);
+    }
+    return { reply: lines.join('\n'), provider: 'local', mutated: false };
+  }
+
   const driveMatch = cleanPrompt.match(/^(?:search|find)\s+(?:google\s+)?drive\s+(?:for\s+)?(.+)$|^find\s+(?:file\s+)?(.+?)\s+in\s+(?:google\s+)?drive$/i);
   if (driveMatch) {
     const q = (driveMatch[1] || driveMatch[2] || '').trim();
-    const res = await searchGoogleDriveFiles(state, q, undefined, 8);
+    const res = await searchGoogleDriveFiles(state, q, undefined, 15);
     if (!res.ok) {
       return {
         reply: `${res.error}\n\nConnect link: ${buildGoogleConnectUrl(state)}`,
@@ -3094,7 +3148,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   // 8a. Primary Multi-Agent Orchestration via Self-Hosted n8n (https://n8n.srv1871828.hstgr.cloud/webhook/qone-router)
   // Route Google Workspace, live Web Search, Image Gen, Voice Note Gen, PDF Reports, Polls, and Sheet Appends to Qone's direct OpenAI tool-calling engine!
   const isDirectToolQuery =
-    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|drive|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll|location\s+pin|send\s+(?:a\s+)?location|mass\s+send|batch\s+send|send\s+to\s+all)\b/i.test(
+    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|gdrive|drive|google\s+forms?|google\s+docs?|google\s+slides?|folders?|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll|location\s+pin|send\s+(?:a\s+)?location|mass\s+send|batch\s+send|send\s+to\s+all)\b/i.test(
       cleanPrompt
     );
 

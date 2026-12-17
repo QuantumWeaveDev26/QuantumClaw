@@ -306,25 +306,85 @@ export interface DriveFileItem {
   webViewLink: string;
 }
 
+export function resolveDriveMimeType(fileType?: string): string | undefined {
+  const t = (fileType || '').trim().toLowerCase();
+  if (!t || t === 'all' || t === 'any' || t === 'file' || t === 'files') return undefined;
+  if (t.includes('folder') || t.includes('dir')) return 'application/vnd.google-apps.folder';
+  if (t.includes('form')) return 'application/vnd.google-apps.form';
+  if (t.includes('sheet') || t.includes('spreadsheet') || t.includes('excel'))
+    return 'application/vnd.google-apps.spreadsheet';
+  if (t.includes('doc') || t.includes('word')) return 'application/vnd.google-apps.document';
+  if (t.includes('slide') || t.includes('presentation') || t.includes('ppt'))
+    return 'application/vnd.google-apps.presentation';
+  if (t.includes('pdf')) return 'application/pdf';
+  if (t.includes('image') || t.includes('photo') || t.includes('pic')) return 'image/';
+  if (t.startsWith('application/') || t.startsWith('image/') || t.startsWith('video/')) return t;
+  return undefined;
+}
+
+const GENERIC_DRIVE_QUERY_WORDS = new Set([
+  'all',
+  'file',
+  'files',
+  'folder',
+  'folders',
+  'form',
+  'forms',
+  'google form',
+  'google forms',
+  'doc',
+  'docs',
+  'document',
+  'documents',
+  'google doc',
+  'google docs',
+  'sheet',
+  'sheets',
+  'spreadsheet',
+  'spreadsheets',
+  'slide',
+  'slides',
+  'presentation',
+  'presentations',
+  'pdf',
+  'pdfs',
+  'image',
+  'images',
+  'photo',
+  'photos',
+  'drive',
+  'my drive',
+  'google drive',
+  '*',
+]);
+
 export async function searchGoogleDriveFiles(
   state: ClawWorkspace,
   query = '',
   mimeTypeFilter?: string,
-  maxResults = 8
+  maxResults = 20
 ): Promise<{ ok: boolean; files?: DriveFileItem[]; error?: string }> {
   const auth = await getValidGoogleAccessToken(state);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
+  const cleanQuery = query.trim();
+  const inferredMime = mimeTypeFilter || (GENERIC_DRIVE_QUERY_WORDS.has(cleanQuery.toLowerCase()) ? resolveDriveMimeType(cleanQuery) : undefined);
+
   const clauses = ['trashed = false'];
-  if (mimeTypeFilter) {
-    clauses.push(`mimeType = '${mimeTypeFilter}'`);
+  if (inferredMime) {
+    if (inferredMime.endsWith('/')) {
+      clauses.push(`mimeType contains '${inferredMime}'`);
+    } else {
+      clauses.push(`mimeType = '${inferredMime}'`);
+    }
   }
-  if (query.trim()) {
-    const safe = query.trim().replace(/'/g, "\\'");
+  if (cleanQuery && !GENERIC_DRIVE_QUERY_WORDS.has(cleanQuery.toLowerCase())) {
+    const safe = cleanQuery.replace(/'/g, "\\'");
     clauses.push(`name contains '${safe}'`);
   }
 
-  const url = `https://www.googleapis.com/drive/v3/files?pageSize=${maxResults}&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,modifiedTime,webViewLink)&q=${encodeURIComponent(
+  const limit = Math.min(30, Math.max(1, maxResults));
+  const url = `https://www.googleapis.com/drive/v3/files?pageSize=${limit}&includeItemsFromAllDrives=true&supportsAllDrives=true&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,modifiedTime,webViewLink)&q=${encodeURIComponent(
     clauses.join(' and ')
   )}`;
   const res = await fetch(url, {
@@ -577,13 +637,43 @@ export async function appendGoogleSheetRow(
 
 export async function uploadFileToGoogleDrive(
   state: ClawWorkspace,
-  params: { fileName: string; mimeType: string; buffer: Buffer }
-): Promise<{ ok: boolean; id?: string; webViewLink?: string; error?: string }> {
+  params: { fileName: string; mimeType: string; buffer: Buffer; folderName?: string; folderId?: string }
+): Promise<{
+  ok: boolean;
+  id?: string;
+  name?: string;
+  folderName?: string;
+  webViewLink?: string;
+  needsReconnect?: boolean;
+  error?: string;
+}> {
   const auth = await getValidGoogleAccessToken(state);
-  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+  if (!auth.ok || !auth.accessToken) return { ok: false, needsReconnect: true, error: auth.error };
+
+  let targetFolderId = params.folderId;
+  let resolvedFolderName: string | undefined;
+  if (!targetFolderId && params.folderName?.trim()) {
+    const folderRes = await searchGoogleDriveFiles(
+      state,
+      params.folderName.trim(),
+      'application/vnd.google-apps.folder',
+      3
+    );
+    if (folderRes.ok && folderRes.files && folderRes.files.length > 0) {
+      targetFolderId = folderRes.files[0].id;
+      resolvedFolderName = folderRes.files[0].name;
+    }
+  }
 
   const boundary = `qone_drive_${Date.now()}`;
-  const metadata = JSON.stringify({ name: params.fileName, mimeType: params.mimeType });
+  const metaObj: Record<string, unknown> = {
+    name: params.fileName,
+    mimeType: params.mimeType,
+  };
+  if (targetFolderId) {
+    metaObj.parents = [targetFolderId];
+  }
+  const metadata = JSON.stringify(metaObj);
   const headerPart = Buffer.from(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${params.mimeType}\r\n\r\n`,
     'utf-8'
@@ -592,7 +682,7 @@ export async function uploadFileToGoogleDrive(
   const body = Buffer.concat([headerPart, params.buffer, footerPart]);
 
   const res = await fetch(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink',
     {
       method: 'POST',
       headers: {
@@ -604,13 +694,31 @@ export async function uploadFileToGoogleDrive(
   );
   const data = (await res.json().catch(() => ({}))) as {
     id?: string;
+    name?: string;
     webViewLink?: string;
-    error?: { message?: string };
+    error?: { message?: string; status?: string };
   };
   if (!res.ok) {
-    return { ok: false, error: data.error?.message || `Drive upload HTTP ${res.status}` };
+    const errMsg = data.error?.message || `Drive upload HTTP ${res.status}`;
+    const needsReconnect =
+      res.status === 401 ||
+      res.status === 403 ||
+      /insufficient|permission|scope|unauthorized/i.test(errMsg);
+    return {
+      ok: false,
+      needsReconnect,
+      error: needsReconnect
+        ? `Google Drive upload permission isn't enabled on your current Google login yet (${errMsg}). Tap the link below once to grant Drive upload access, then resend the file!`
+        : errMsg,
+    };
   }
-  return { ok: true, id: data.id, webViewLink: data.webViewLink };
+  return {
+    ok: true,
+    id: data.id,
+    name: data.name || params.fileName,
+    folderName: resolvedFolderName,
+    webViewLink: data.webViewLink || (data.id ? `https://drive.google.com/file/d/${data.id}/view` : undefined),
+  };
 }
 
 export async function fetchUnreadImportantEmails(
