@@ -1,1 +1,1 @@
-ghcr.io/quantumweavedev26/quantumclaw@sha256:cbae4c776284aae8c57cbde1b4a27cacdb618f0c15c565f378fd37bcfa916fba
+ghcr.io/quantumweavedev26/quantumclaw@sha256:3856c54bcba8f0a14be74bfa8965d782f23ba2f584b8a63085112535a8068ca7
