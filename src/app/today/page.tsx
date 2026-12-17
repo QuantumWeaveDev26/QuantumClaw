@@ -65,7 +65,7 @@ import type {
 } from '@/lib/types';
 
 type PrimaryTab = 'today' | 'inbox' | 'work' | 'apps' | 'mcp' | 'settings';
-type SettingsSubTab = 'personalization' | 'vault' | 'permissions' | 'skills' | 'account';
+type SettingsSubTab = 'personalization' | 'vault' | 'permissions' | 'skills' | 'usage' | 'account';
 
 interface SyncProgress {
   syncing: boolean;
@@ -1290,6 +1290,7 @@ export default function Q1App() {
     { id: 'vault', label: 'Browser Vault' },
     { id: 'permissions', label: 'Permissions' },
     { id: 'skills', label: 'Skills' },
+    { id: 'usage', label: 'Usage' },
     { id: 'account', label: 'Account' },
   ];
 
@@ -1298,7 +1299,7 @@ export default function Q1App() {
       <div className="h-screen w-screen bg-white flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm text-[#6B7280]">
           <Loader2 className="w-4 h-4 animate-spin text-[#111827]" />
-          <span>Loading Q1…</span>
+          <span>Loading Qone…</span>
         </div>
       </div>
     );
@@ -2851,6 +2852,143 @@ export default function Q1App() {
                   </div>
                 )}
               </section>
+
+              {/* Group 5: Watch-and-Act Event Rules */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                      Watch-and-Act Rules
+                    </h2>
+                    <span className="text-xs text-[#9CA3AF]">{(workspace?.watchRules || []).length}</span>
+                  </div>
+                  <span className="text-[11px] text-[#9CA3AF]">
+                    Text Qone: &quot;When an invoice PDF arrives, save to wiki&quot;
+                  </span>
+                </div>
+                {(workspace?.watchRules || []).length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#E5E7EB] p-4 text-xs text-[#6B7280]">
+                    No event-driven Watch-and-Act rules yet. Create one right from WhatsApp.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {(workspace?.watchRules || []).map((r) => (
+                      <div
+                        key={r.id}
+                        className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#111827] truncate">{r.name}</div>
+                          <div className="text-xs text-[#6B7280] mt-0.5">
+                            Trigger: <span className="font-medium">{r.triggerType}</span> ({r.matchValue || 'any'}) → Action:{' '}
+                            <span className="font-medium">{r.actionType.replace('_', ' ')}</span>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-[#F4F4F6] px-2.5 py-1 text-[11px] font-medium text-[#374151]">
+                          {r.triggerCount || 0} hits
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Group 6: Upcoming Reminders & Scheduled Messages */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                      Reminders &amp; Scheduled Sends
+                    </h2>
+                    <span className="text-xs text-[#9CA3AF]">
+                      {(workspace?.reminders || []).filter((r) => r.status === 'scheduled').length}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[#9CA3AF]">
+                    Text Qone: &quot;Remind me at 6 PM to call Pavana&quot;
+                  </span>
+                </div>
+                {(workspace?.reminders || []).filter((r) => r.status === 'scheduled').length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#E5E7EB] p-4 text-xs text-[#6B7280]">
+                    No upcoming reminders or scheduled WhatsApp messages.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {(workspace?.reminders || [])
+                      .filter((r) => r.status === 'scheduled')
+                      .map((rem) => (
+                        <div
+                          key={rem.id}
+                          className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#111827]">
+                              {rem.kind === 'scheduled_whatsapp'
+                                ? `Scheduled WhatsApp → ${rem.targetName || rem.targetPhone}`
+                                : 'Self Reminder'}
+                              {rem.repeatMinutes ? ` · Every ${rem.repeatMinutes}m` : ''}
+                            </div>
+                            <div className="text-xs text-[#4B5563] mt-0.5 truncate">{rem.message}</div>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-emerald-50 text-emerald-700 px-2.5 py-1 text-[11px] font-medium">
+                            {rem.dueLabelIst}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Group 7: Sales AI Stack — Meeting & Call Context Vault */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                      Meeting &amp; Call Context Vault
+                    </h2>
+                    <span className="text-xs text-[#9CA3AF]">{(workspace?.meetingContexts || []).length}</span>
+                  </div>
+                  <span className="text-[11px] text-[#9CA3AF]">
+                    Text Qone: &quot;meeting notes: ...&quot; → &quot;build proposal for ...&quot;
+                  </span>
+                </div>
+                {(workspace?.meetingContexts || []).length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#E5E7EB] p-4 text-xs text-[#6B7280]">
+                    No meeting/call contexts logged yet. Drop meeting notes or voice dumps into Qone on WhatsApp to auto-extract commitments &amp; proposals.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {(workspace?.meetingContexts || []).slice(0, 8).map((ctx) => (
+                      <div key={ctx.id} className="rounded-xl border border-[#E5E7EB] bg-white p-4 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-sm font-semibold text-[#111827]">
+                            {ctx.title}
+                            {ctx.clientName ? ` · ${ctx.clientName}` : ''}
+                          </div>
+                          <span className="rounded-full bg-[#F4F4F6] px-2 py-0.5 text-[10px] font-medium uppercase text-[#4B5563]">
+                            {ctx.source.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#4B5563] leading-relaxed">{ctx.summary}</p>
+                        {ctx.commitments && ctx.commitments.length > 0 && (
+                          <div className="pt-1 border-t border-[#F3F4F6] space-y-1">
+                            {ctx.commitments.map((cm, idx) => (
+                              <div key={idx} className="text-[11px] text-[#374151] flex items-center justify-between">
+                                <span>
+                                  <strong>{cm.owner}:</strong> {cm.task}
+                                </span>
+                                <span className="text-[#9CA3AF]">
+                                  {cm.delegated ? 'Delegated ✓' : cm.deadline || 'TBD'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           </div>
         )}
@@ -3231,6 +3369,90 @@ export default function Q1App() {
             <div className="flex-1 overflow-y-auto bg-white px-10 py-8">
               <div className="max-w-2xl space-y-8">
                 {/* 1. PERSONALIZATION */}
+                {settingsSubTab === 'usage' && (
+                  <div className="space-y-6">
+                    <div>
+                      <h2 className="text-lg font-semibold text-[#111827]">AI Usage &amp; Activity</h2>
+                      <p className="text-xs text-[#6B7280] mt-1">
+                        Live daily turn quota, feature breakdown, and 7-day trend for your Qone workspace.
+                      </p>
+                    </div>
+
+                    {(() => {
+                      const u = workspace?.usage || {
+                        dateIst: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+                        turnsToday: 0,
+                        dailyLimit: 500,
+                        byFeature: {},
+                        last7Days: [],
+                      };
+                      const pct = Math.min(100, Math.round((u.turnsToday / Math.max(1, u.dailyLimit)) * 100));
+                      const featureEntries = Object.entries(u.byFeature || {});
+                      const days = [...(u.last7Days || []), { dateIst: u.dateIst, turns: u.turnsToday }].slice(-7);
+                      const maxTurns = Math.max(10, ...days.map((d) => d.turns));
+
+                      return (
+                        <div className="space-y-5">
+                          <div className="rounded-xl border border-[#E5E7EB] p-5 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium text-[#6B7280]">Daily AI Quota ({u.dateIst} IST)</span>
+                              <span className="text-sm font-semibold text-[#111827]">
+                                {u.turnsToday} / {u.dailyLimit} turns ({pct}%)
+                              </span>
+                            </div>
+                            <div className="h-2.5 w-full rounded-full bg-[#F3F4F6] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-emerald-500 transition-all"
+                                style={{ width: `${Math.max(pct, u.turnsToday > 0 ? 3 : 0)}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl border border-[#E5E7EB] p-5 space-y-3">
+                            <div className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                              Last 7 Days
+                            </div>
+                            <div className="flex items-end gap-3 h-28 pt-2">
+                              {days.map((d) => (
+                                <div key={d.dateIst} className="flex-1 flex flex-col items-center gap-1.5">
+                                  <span className="text-[10px] font-medium text-[#6B7280]">{d.turns}</span>
+                                  <div className="w-full bg-[#F3F4F6] rounded-t-md h-16 flex items-end overflow-hidden">
+                                    <div
+                                      className="w-full bg-[#111827] rounded-t-md"
+                                      style={{ height: `${Math.max(8, Math.round((d.turns / maxTurns) * 100))}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[10px] text-[#9CA3AF]">{d.dateIst.slice(5)}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl border border-[#E5E7EB] p-5 space-y-3">
+                            <div className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                              By Feature
+                            </div>
+                            {featureEntries.length === 0 ? (
+                              <p className="text-xs text-[#6B7280]">No AI turns recorded yet today.</p>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-3">
+                                {featureEntries.map(([feat, count]) => (
+                                  <div key={feat} className="rounded-lg bg-[#F8F9FA] px-3.5 py-2.5 flex items-center justify-between">
+                                    <span className="text-xs font-medium text-[#374151] capitalize">
+                                      {feat.replace(/_/g, ' ')}
+                                    </span>
+                                    <span className="text-sm font-semibold text-[#111827]">{count}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 {settingsSubTab === 'personalization' && (
                   <form onSubmit={handleSavePersonalization} className="space-y-6">
                     <div>

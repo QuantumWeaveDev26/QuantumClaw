@@ -113,6 +113,7 @@ interface N8nRouterResponse {
   message?: string;
   dueAtIso?: string;
   dueLabelIst?: string;
+  repeatMinutes?: number;
   reply?: string;
 }
 
@@ -1042,6 +1043,44 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'send_whatsapp_location',
+      description: 'Send a clickable WhatsApp map location pin to a contact or group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone.' },
+          latitude: { type: 'number', description: 'Latitude in decimal degrees (e.g. 12.9716).' },
+          longitude: { type: 'number', description: 'Longitude in decimal degrees (e.g. 77.5946).' },
+          name: { type: 'string', description: 'Location title (e.g. BrandMint AI Office).' },
+          address: { type: 'string', description: 'Optional street address.' },
+        },
+        required: ['targetNameOrPhone', 'latitude', 'longitude'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_batch_whatsapp_for_approval',
+      description:
+        'Stage ONE batch approval card to send a message to multiple WhatsApp contacts at once. NEVER sends automatically — requires 1-click 👍 approval. Warns clearly if > 15 recipients.',
+      parameters: {
+        type: 'object',
+        properties: {
+          recipientNamesOrPhones: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'List of contact names or phone numbers.',
+          },
+          message: { type: 'string', description: 'Polished second-person WhatsApp message to send to the batch.' },
+        },
+        required: ['recipientNamesOrPhones', 'message'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'draft_whatsapp_for_approval',
       description:
         'Draft a WhatsApp message to a contact or phone number. ALWAYS creates an approval draft first — NEVER sends automatically. CRITICAL: Rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient (e.g. "Hi Akash, could you please schedule a meeting at 2:30 PM today?"). NEVER copy third-person instructions like "that he has to..." verbatim.',
@@ -1474,6 +1513,80 @@ async function executeAgentTool(
         values: options,
       });
       return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'send_whatsapp_location': {
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const matched = findMatchingChat(state, rawTarget);
+      const targetId = matched?.isGroup ? matched.id : normalizeWhatsAppPhone(matched?.phone || rawTarget);
+      if (!targetId) {
+        return { output: JSON.stringify({ ok: false, error: `Could not find chat "${rawTarget}".` }), mutated: false };
+      }
+      const res = await callWorkerEndpoint('send-location', {
+        userId: 'owner',
+        phone: targetId,
+        latitude: Number(args.latitude),
+        longitude: Number(args.longitude),
+        name: String(args.name || ''),
+        address: String(args.address || ''),
+      });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'draft_batch_whatsapp_for_approval': {
+      const list = Array.isArray(args.recipientNamesOrPhones)
+        ? args.recipientNamesOrPhones.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      const message = String(args.message || '').trim();
+      if (list.length === 0 || !message) {
+        return { output: JSON.stringify({ ok: false, error: 'Recipients and message are required.' }), mutated: false };
+      }
+      const resolved: { name: string; phone: string }[] = [];
+      const unresolved: string[] = [];
+      for (const item of list) {
+        const mc = findMatchingChat(state, item);
+        const saved = (state.contacts || []).find((c) => c.name.toLowerCase().includes(item.toLowerCase()));
+        const phone = normalizeWhatsAppPhone(mc?.phone || saved?.phone || item);
+        if (phone.length >= 10) {
+          resolved.push({ name: mc?.name || saved?.name || item, phone });
+        } else {
+          unresolved.push(item);
+        }
+      }
+      if (resolved.length === 0) {
+        return { output: JSON.stringify({ ok: false, error: 'Could not resolve phone numbers for any listed recipients.' }), mutated: false };
+      }
+      const warning =
+        resolved.length > 15
+          ? `⚠️ Large batch warning: ${resolved.length} recipients (>15 chats). Double-check carefully before approving.`
+          : '';
+      const draft: ApprovalDraft = {
+        id: `batch-${Date.now()}`,
+        channel: 'whatsapp_batch',
+        targetPhone: resolved[0].phone,
+        targetPhones: resolved,
+        targetName: `${resolved.length} recipients (${resolved.slice(0, 3).map((r) => r.name).join(', ')}${resolved.length > 3 ? '…' : ''})`,
+        message,
+        reason: warning || `Batch WhatsApp send to ${resolved.length} contacts`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          count: resolved.length,
+          warning,
+          unresolved,
+          recipients: resolved.map((r) => `${r.name} (+${r.phone})`),
+          message,
+          instruction: 'Present the exact recipient list, any >15 warning, and the message, and ask the user to reply "send" or react 👍 once to deliver to all.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
     }
 
     case 'draft_whatsapp_for_approval': {
@@ -2981,7 +3094,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   // 8a. Primary Multi-Agent Orchestration via Self-Hosted n8n (https://n8n.srv1871828.hstgr.cloud/webhook/qone-router)
   // Route Google Workspace, live Web Search, Image Gen, Voice Note Gen, PDF Reports, Polls, and Sheet Appends to Qone's direct OpenAI tool-calling engine!
   const isDirectToolQuery =
-    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|drive|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll)\b/i.test(
+    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|drive|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll|location\s+pin|send\s+(?:a\s+)?location|mass\s+send|batch\s+send|send\s+to\s+all)\b/i.test(
       cleanPrompt
     );
 
@@ -3015,11 +3128,16 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
               mutated: false,
             };
           }
+          const repeatMins =
+            typeof n8nRes.repeatMinutes === 'number' && n8nRes.repeatMinutes >= 5
+              ? Math.round(n8nRes.repeatMinutes)
+              : undefined;
           const reminder: ClawReminder = {
             id: `rem-${Date.now()}`,
             kind: 'self_reminder',
             dueAtIso,
             dueLabelIst,
+            repeatMinutes: repeatMins,
             message: n8nRes.message.trim(),
             status: 'scheduled',
             createdAt: now,
@@ -3029,7 +3147,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
           return {
             reply:
               n8nRes.reply ||
-              `⏰ *Reminder set* for *${dueLabelIst}*:\n"${reminder.message}"`,
+              `⏰ *Reminder set* for *${dueLabelIst}*${repeatMins ? ` (repeating every ${repeatMins} min until you say *stop reminder*)` : ''}:\n"${reminder.message}"`,
             provider: 'openai',
             mutated: true,
           };
