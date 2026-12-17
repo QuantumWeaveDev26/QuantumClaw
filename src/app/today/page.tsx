@@ -64,8 +64,10 @@ import type {
   VaultLogin,
 } from '@/lib/types';
 
+import QoneFlowPanel from '@/components/QoneFlowPanel';
+
 type PrimaryTab = 'today' | 'inbox' | 'work' | 'apps' | 'mcp' | 'settings';
-type SettingsSubTab = 'personalization' | 'vault' | 'permissions' | 'skills' | 'usage' | 'account';
+type SettingsSubTab = 'personalization' | 'vault' | 'permissions' | 'skills' | 'usage' | 'billing' | 'account';
 
 interface SyncProgress {
   syncing: boolean;
@@ -1291,6 +1293,7 @@ export default function Q1App() {
     { id: 'permissions', label: 'Permissions' },
     { id: 'skills', label: 'Skills' },
     { id: 'usage', label: 'Usage' },
+    { id: 'billing', label: 'Plans & Billing' },
     { id: 'account', label: 'Account' },
   ];
 
@@ -2939,6 +2942,17 @@ export default function Q1App() {
                 )}
               </section>
 
+              {/* Qone Flow Live Audio/Call Capture, Team Directory & External n8n Workflows */}
+              <QoneFlowPanel
+                workspace={workspace}
+                onRefresh={fetchWorkspace}
+                onMutate={async (payload, toastMsg) => {
+                  await mutateWorkspace(payload, undefined, toastMsg);
+                  await fetchWorkspace();
+                }}
+                onToast={showToast}
+              />
+
               {/* Group 7: Sales AI Stack — Meeting & Call Context Vault */}
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -4107,6 +4121,186 @@ export default function Q1App() {
                             }
                           />
                         ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 5b. PLANS, BILLING & QONE FLOW WEBHOOK */}
+                {settingsSubTab === 'billing' && (
+                  <div className="space-y-6">
+                    <div>
+                      <h2 className="text-lg font-semibold text-[#111827]">Plans, Billing &amp; Qone Flow API</h2>
+                      <p className="text-xs text-[#6B7280] mt-1">
+                        Manage your Qone subscription tier, referral rewards, autonomous toggles, and Wispr Flow / Otter external webhook key.
+                      </p>
+                    </div>
+
+                    {/* Autonomous & Voice Mode Toggles */}
+                    <div className="rounded-2xl border border-[#E5E7EB] divide-y divide-[#E5E7EB] bg-white">
+                      <div className="p-4 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-sm font-medium text-[#111827]">Proactive Auto-Draft Suggestions</div>
+                          <div className="text-xs text-[#6B7280]">
+                            Automatically push ready-to-approve 👍 reply cards on WhatsApp when real contacts ask you something.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextVal = workspace?.settings?.proactiveDraftSuggestions === false;
+                            await mutateWorkspace(
+                              { action: 'update_settings', settings: { proactiveDraftSuggestions: nextVal } },
+                              (prev) => ({
+                                ...prev,
+                                settings: { ...prev.settings, proactiveDraftSuggestions: nextVal },
+                              }),
+                              nextVal ? 'Proactive auto-drafts enabled' : 'Proactive auto-drafts paused'
+                            );
+                          }}
+                          className={`h-8 px-3 rounded-lg text-xs font-medium cursor-pointer ${
+                            workspace?.settings?.proactiveDraftSuggestions !== false
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-[#E5E7EB] text-[#6B7280]'
+                          }`}
+                        >
+                          {workspace?.settings?.proactiveDraftSuggestions !== false ? 'Enabled' : 'Paused'}
+                        </button>
+                      </div>
+
+                      <div className="p-4 flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-sm font-medium text-[#111827]">Voice-First Driving Mode</div>
+                          <div className="text-xs text-[#6B7280]">
+                            When you send a WhatsApp voice note to Qone, reply with both text and a spoken AI voice note.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextVal = !workspace?.settings?.voiceReplyMode;
+                            await mutateWorkspace(
+                              { action: 'update_settings', settings: { voiceReplyMode: nextVal } },
+                              (prev) => ({
+                                ...prev,
+                                settings: { ...prev.settings, voiceReplyMode: nextVal },
+                              }),
+                              nextVal ? 'Voice-First mode enabled' : 'Voice-First mode disabled'
+                            );
+                          }}
+                          className={`h-8 px-3 rounded-lg text-xs font-medium cursor-pointer ${
+                            workspace?.settings?.voiceReplyMode
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-[#E5E7EB] text-[#6B7280]'
+                          }`}
+                        >
+                          {workspace?.settings?.voiceReplyMode ? 'Enabled' : 'Off'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Qone Flow External Webhook (Wispr Flow / Otter / Fireflies / Tasker) */}
+                    <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-[#111827]">Qone Flow External Webhook (Wispr / Otter / Tasker)</h3>
+                          <p className="text-xs text-[#6B7280]">
+                            POST transcripts or call recordings from any external app straight into your Unified Context Vault.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await mutateWorkspace({ action: 'generate_flow_api_key' }, undefined, 'Generated new Qone Flow API Key');
+                            await fetchWorkspace();
+                          }}
+                          className="h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium cursor-pointer shrink-0"
+                        >
+                          {workspace?.settings?.qoneFlowApiKey ? 'Regenerate Key' : 'Generate API Key'}
+                        </button>
+                      </div>
+                      {workspace?.settings?.qoneFlowApiKey && (
+                        <div className="rounded-xl bg-[#F8F9FA] border border-[#E5E7EB] p-3 space-y-1.5">
+                          <div className="text-[11px] font-mono text-[#111827] break-all">
+                            POST {typeof window !== 'undefined' ? window.location.origin : 'https://qone.agentarjun.tech'}/api/context/ingest?key={workspace.settings.qoneFlowApiKey}
+                          </div>
+                          <div className="text-[11px] text-[#6B7280]">
+                            Body: <code className="font-mono">{`{"transcript": "...", "source": "gmeet", "clientName": "Acme"}`}</code>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Subscription Tiers & Referrals */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {[
+                        { id: 'starter', name: 'Starter', price: '₹999/mo', quota: '500 AI turns/day · 1 WhatsApp · Google Workspace' },
+                        { id: 'pro', name: 'Pro Founder', price: '₹2,499/mo', quota: '1,500 AI turns/day · Qone Flow · Proposals & Missions' },
+                        { id: 'agency', name: 'Agency / Team', price: '₹5,999/mo', quota: '5,000 AI turns/day · Multi-seat Team & n8n Workflows' },
+                      ].map((tier) => {
+                        const active = (workspace?.billing?.plan || 'pro') === tier.id;
+                        return (
+                          <div
+                            key={tier.id}
+                            className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 ${
+                              active ? 'border-emerald-500 bg-emerald-50/30' : 'border-[#E5E7EB] bg-white'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-sm font-semibold text-[#111827]">{tier.name}</span>
+                                {active && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                                    Active
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-lg font-bold text-[#111827] mt-1">{tier.price}</div>
+                              <p className="text-[11px] text-[#6B7280] mt-1 leading-relaxed">{tier.quota}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await mutateWorkspace(
+                                  { action: 'update_billing', plan: tier.id },
+                                  undefined,
+                                  `Switched workspace to ${tier.name}`
+                                );
+                                await fetchWorkspace();
+                              }}
+                              className={`h-8 rounded-lg text-xs font-medium cursor-pointer ${
+                                active
+                                  ? 'border border-emerald-600 text-emerald-700 bg-white'
+                                  : 'bg-[#111827] text-white'
+                              }`}
+                            >
+                              {active ? 'Current Plan' : `Select ${tier.name}`}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-sm font-medium text-[#111827]">Referral Program — Give 1 Month, Get 1 Month</div>
+                        <div className="text-xs text-[#6B7280] mt-0.5">
+                          Code: <code className="font-mono font-semibold text-[#111827]">{workspace?.billing?.referralCode || 'QONE-FOUNDER-2026'}</code> · {workspace?.billing?.referralsCount || 0} referrals · {workspace?.billing?.freeMonthsEarned || 0} free months earned
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(
+                            `Try Qone — my WhatsApp AI Chief of Staff: https://qone.agentarjun.tech/login (Referral code: ${workspace?.billing?.referralCode || 'QONE-FOUNDER-2026'})`,
+                            'ref-code',
+                            'Copied referral invite!'
+                          )
+                        }
+                        className="h-8 px-3 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Invite
+                      </button>
                     </div>
                   </div>
                 )}

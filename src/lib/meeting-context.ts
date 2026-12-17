@@ -53,6 +53,13 @@ export async function ingestMeetingContext(
   const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
   const now = new Date().toISOString();
 
+  const teamDirBlock =
+    Array.isArray(state.teamDirectory) && state.teamDirectory.length > 0
+      ? `\nKNOWN TEAM DIRECTORY (map role/skill mentions to these exact people whenever relevant):\n${state.teamDirectory
+          .map((t) => `- ${t.name} (${t.role}${t.skills?.length ? `: ${t.skills.join(', ')}` : ''})`)
+          .join('\n')}`
+      : '';
+
   const parsed = await callOpenAiJson<{
     title?: string;
     clientName?: string;
@@ -61,7 +68,7 @@ export async function ingestMeetingContext(
     commitments?: Array<{ owner?: string; task?: string; deadline?: string }>;
   }>(
     apiKey,
-    `Extract structured meeting intelligence from the user's call/meeting notes or voice transcript.
+    `Extract structured meeting intelligence from the user's call/meeting notes or voice transcript.${teamDirBlock}
 Return strict JSON:
 {
   "title": "Short 4-8 word meeting title",
@@ -69,7 +76,7 @@ Return strict JSON:
   "participants": ["Name1", "Name2"],
   "summary": "2-3 sentence crisp executive summary of what was discussed and decided",
   "commitments": [
-    { "owner": "Person responsible (e.g. Akarsh, Pavana, You)", "task": "Concrete deliverable", "deadline": "e.g. Friday 5 PM IST or TBD" }
+    { "owner": "Exact team member name from Team Directory or transcript (e.g. Akarsh, Pavana, You)", "task": "Concrete deliverable", "deadline": "e.g. Friday 5 PM IST or TBD" }
   ]
 }`,
     params.rawText
@@ -213,6 +220,14 @@ Generate a clean, persuasive client proposal in strict JSON:
   const fileName = `Proposal-${slug}-${Date.now().toString().slice(-4)}.pdf`;
   const filePath = saveGeneratedPdf(fileName, pdfBuffer);
 
+  // Try to discover client email from meeting transcripts or WhatsApp chat messages
+  const emailSourceText = [
+    ...relevantContexts.map((c) => c.transcript),
+    recentChatMsgs,
+    params.extraNotes || '',
+  ].join('\n');
+  const emailMatch = emailSourceText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+
   return {
     ok: true,
     fileName,
@@ -221,8 +236,38 @@ Generate a clean, persuasive client proposal in strict JSON:
     summaryText:
       structured?.summaryText ||
       `Hi ${cleanClient}, please find attached our tailored proposal based on our recent discussion. Let me know if you'd like to review it on a quick call!`,
+    clientEmail: emailMatch?.[0],
     clientPhone: matchedChat?.phone || undefined,
   };
+}
+
+export function formatPostMeetingActionCard(entry: MeetingContextEntry): string {
+  const sourceLabel: Record<MeetingContextEntry['source'], string> = {
+    gmeet: 'Google Meet',
+    whatsapp_call: 'WhatsApp Call',
+    phone_call: 'Phone Call',
+    in_person: 'In-Person Meeting',
+    voice_note: 'Voice Dump',
+  };
+  const commitLines =
+    entry.commitments.length > 0
+      ? entry.commitments.map((c) => `• *${c.owner}*: ${c.task} _(Due: ${c.deadline || 'TBD'})_`)
+      : ['• No specific follow-up tasks detected.'];
+
+  return [
+    `🎙️ *Qone Flow Captured (${sourceLabel[entry.source] || 'Meeting'}):* *${entry.title}*`,
+    entry.clientName ? `• *Client:* ${entry.clientName}` : '',
+    `• *Summary:* ${entry.summary}`,
+    '',
+    `*Extracted Commitments (${entry.commitments.length}):*`,
+    ...commitLines,
+    '',
+    `⚡ *1-Reply Actions:*`,
+    entry.commitments.length > 0 ? `• Reply *"delegate tasks"* → stage WhatsApp assignments + launch team Missions` : '',
+    `• Reply *"build proposal for ${entry.clientName || 'Client'}"* → generate branded PDF for WhatsApp + Gmail`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 /**
@@ -246,17 +291,25 @@ export function delegateCommitmentsToTeam(
       continue;
     }
 
+    const matchedTeam = (state.teamDirectory || []).find(
+      (t) =>
+        t.name.toLowerCase().includes(ownerLower) ||
+        ownerLower.includes(t.name.toLowerCase()) ||
+        t.role.toLowerCase().includes(ownerLower) ||
+        (t.skills || []).some((s) => ownerLower.includes(s.toLowerCase()) || c.task.toLowerCase().includes(s.toLowerCase()))
+    );
     const matchedChat = state.chats.find(
       (ch) =>
         ch.permission !== 'blocked' &&
+        !ch.archived &&
         !ch.isGroup &&
         ch.name.toLowerCase().includes(ownerLower)
     );
     const matchedSaved = (state.contacts || []).find((ct) =>
       ct.name.toLowerCase().includes(ownerLower)
     );
-    const phone = (matchedChat?.phone || matchedSaved?.phone || '').replace(/\D/g, '');
-    const targetName = matchedChat?.name || matchedSaved?.name || c.owner;
+    const phone = (matchedTeam?.phone || matchedChat?.phone || matchedSaved?.phone || '').replace(/\D/g, '');
+    const targetName = matchedTeam?.name || matchedChat?.name || matchedSaved?.name || c.owner;
 
     if (!phone || phone.length < 10) {
       unmatched.push(`${c.owner}: ${c.task}`);

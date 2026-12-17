@@ -14,19 +14,28 @@ import {
   buildGoogleConnectUrl,
   createCalendarEvent,
   createGoogleContact,
+  createGoogleDoc,
+  createGoogleDriveFolder,
+  createGoogleSheet,
   deleteCalendarEvent,
+  fetchRecentGoogleMeetTranscripts,
+  getGmailMessageDetail,
   listCalendarEvents,
+  listFilesInGoogleDriveFolder,
   listGmailMessages,
   readGoogleSheetRows,
   resolveDriveMimeType,
   searchGoogleDriveFiles,
   sendGmailMessage,
+  shareGoogleDriveFile,
+  updateCalendarEvent,
 } from './google-workspace';
 import { uploadAndSendMetaCloudMedia } from './meta-cloud-wa';
-import { generateBrandedPdfBuffer, saveGeneratedPdf } from './asset-generator';
+import { generateBrandedPdfBuffer, renderTableToPngBuffer, saveGeneratedPdf } from './asset-generator';
 import {
   buildProposalPdfFromContext,
   delegateCommitmentsToTeam,
+  formatPostMeetingActionCard,
   ingestMeetingContext,
 } from './meeting-context';
 
@@ -1097,6 +1106,180 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'create_google_drive_folder',
+      description: 'Create a new folder in the user’s Google Drive (optionally inside an existing parent folder).',
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: { type: 'string', description: 'Name of the new Google Drive folder.' },
+          parentFolderName: { type: 'string', description: 'Optional parent folder name.' },
+        },
+        required: ['folderName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_drive_folder_contents',
+      description: 'List all files and subfolders inside a specific Google Drive folder by folder name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: { type: 'string', description: 'Name or partial name of the Drive folder.' },
+        },
+        required: ['folderName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'share_google_drive_file',
+      description: 'Share a Google Drive file or folder with a specific email address.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fileNameOrId: { type: 'string', description: 'File/folder name or Drive file ID.' },
+          email: { type: 'string', description: 'Recipient email address.' },
+          role: { type: 'string', enum: ['reader', 'commenter', 'writer'], description: 'Permission role (default reader).' },
+        },
+        required: ['fileNameOrId', 'email'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_google_doc',
+      description: 'Create a brand-new Google Doc with formatted text content and return its clickable link.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Document title.' },
+          content: { type: 'string', description: 'Full text content of the Google Doc.' },
+          folderName: { type: 'string', description: 'Optional Drive folder to place the doc into.' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_google_sheet',
+      description: 'Create a brand-new Google Sheet spreadsheet with column headers and optional initial rows.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Spreadsheet title.' },
+          headers: { type: 'array', items: { type: 'string' }, description: 'Column header names.' },
+          rows: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+            description: 'Optional initial data rows.',
+          },
+        },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_full_gmail_message',
+      description: 'Read the full email body (not just snippet) of a specific Gmail message by messageId (call search_gmail first to get the ID).',
+      parameters: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: 'Gmail message ID returned by search_gmail.' },
+        },
+        required: ['messageId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'reschedule_calendar_event',
+      description: 'Reschedule or update a Google Calendar event (call list_calendar_events first to get its eventId).',
+      parameters: {
+        type: 'object',
+        properties: {
+          eventId: { type: 'string', description: 'Google Calendar event ID.' },
+          summary: { type: 'string', description: 'Optional updated meeting title.' },
+          startIso: { type: 'string', description: 'New start ISO 8601 datetime with +05:30 IST offset.' },
+          endIso: { type: 'string', description: 'Optional new end ISO 8601 datetime.' },
+        },
+        required: ['eventId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'sync_google_meet_transcripts',
+      description: 'Scan Google Drive for recent Google Meet transcripts / Gemini meeting notes and ingest them into Qone Flow Meeting Context Vault.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_table_as_image',
+      description: 'Render a structured data table (e.g., Google Sheet rows, lead pipeline, or comparison table) as a crisp PNG image and send it directly into the owner’s WhatsApp chat so it never wraps awkwardly.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Table card title.' },
+          subtitle: { type: 'string', description: 'Short subtitle.' },
+          headers: { type: 'array', items: { type: 'string' }, description: 'Column headers (up to 7).' },
+          rows: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+            description: 'Table rows (up to 20).',
+          },
+        },
+        required: ['title', 'headers', 'rows'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'trigger_n8n_workflow',
+      description: 'Trigger one of the user’s registered self-hosted n8n workflows by name and return its output.',
+      parameters: {
+        type: 'object',
+        properties: {
+          workflowName: { type: 'string', description: 'Name or partial name of the registered n8n workflow.' },
+          payload: { type: 'object', description: 'Optional JSON parameters to send to the n8n webhook.' },
+        },
+        required: ['workflowName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_whatsapp_event',
+      description: 'Send a native WhatsApp Event RSVP card (with title, date/time, and Google Meet or location link) to a contact or group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone.' },
+          name: { type: 'string', description: 'Event title.' },
+          description: { type: 'string', description: 'Optional agenda or Google Meet link.' },
+          startIso: { type: 'string', description: 'Start date/time in ISO 8601 with +05:30 IST offset.' },
+          locationName: { type: 'string', description: 'Optional location or "Google Meet".' },
+        },
+        required: ['targetNameOrPhone', 'name', 'startIso'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'draft_whatsapp_for_approval',
       description:
         'Draft a WhatsApp message to a contact or phone number. ALWAYS creates an approval draft first — NEVER sends automatically. CRITICAL: Rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient (e.g. "Hi Akash, could you please schedule a meeting at 2:30 PM today?"). NEVER copy third-person instructions like "that he has to..." verbatim.',
@@ -1607,6 +1790,209 @@ async function executeAgentTool(
       };
     }
 
+    case 'create_google_drive_folder': {
+      const res = await createGoogleDriveFolder(
+        state,
+        String(args.folderName || 'New Folder'),
+        args.parentFolderName ? String(args.parentFolderName) : undefined
+      );
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'list_drive_folder_contents': {
+      const res = await listFilesInGoogleDriveFolder(state, String(args.folderName || ''));
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'share_google_drive_file': {
+      const res = await shareGoogleDriveFile(state, {
+        fileNameOrId: String(args.fileNameOrId || ''),
+        email: String(args.email || ''),
+        role: (args.role as 'reader' | 'commenter' | 'writer') || 'reader',
+      });
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'create_google_doc': {
+      const res = await createGoogleDoc(state, {
+        title: String(args.title || 'Untitled Doc'),
+        content: String(args.content || ''),
+        folderName: args.folderName ? String(args.folderName) : undefined,
+      });
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'create_google_sheet': {
+      const headers = Array.isArray(args.headers) ? args.headers.map((h) => String(h)) : undefined;
+      const rows = Array.isArray(args.rows)
+        ? args.rows.map((r) => (Array.isArray(r) ? r.map((c) => String(c)) : [String(r)]))
+        : undefined;
+      const res = await createGoogleSheet(state, {
+        title: String(args.title || 'New Sheet'),
+        headers,
+        rows,
+      });
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'read_full_gmail_message': {
+      const res = await getGmailMessageDetail(state, String(args.messageId || ''));
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'reschedule_calendar_event': {
+      const res = await updateCalendarEvent(state, {
+        eventId: String(args.eventId || ''),
+        summary: args.summary ? String(args.summary) : undefined,
+        startIso: args.startIso ? String(args.startIso) : undefined,
+        endIso: args.endIso ? String(args.endIso) : undefined,
+      });
+      return {
+        output: JSON.stringify(res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+        mutated: false,
+      };
+    }
+
+    case 'sync_google_meet_transcripts': {
+      const res = await fetchRecentGoogleMeetTranscripts(state, state.syncedMeetDriveFileIds || []);
+      if (!res.ok) {
+        return {
+          output: JSON.stringify({ ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }),
+          mutated: false,
+        };
+      }
+      const imported: string[] = [];
+      if (!Array.isArray(state.syncedMeetDriveFileIds)) state.syncedMeetDriveFileIds = [];
+      for (const tr of res.transcripts || []) {
+        const { entry } = await ingestMeetingContext(state, {
+          rawText: tr.text,
+          source: 'gmeet',
+          titleHint: tr.name,
+        });
+        state.syncedMeetDriveFileIds.push(tr.id);
+        imported.push(`${entry.title} (${entry.commitments.length} commitments)`);
+      }
+      state.lastMeetSyncAt = now;
+      return {
+        output: JSON.stringify({
+          ok: true,
+          importedCount: imported.length,
+          imported,
+          message:
+            imported.length > 0
+              ? `Synced ${imported.length} Google Meet transcript(s) into Qone Flow.`
+              : 'No new Google Meet transcripts found in Drive since your last sync.',
+        }),
+        mutated: imported.length > 0,
+      };
+    }
+
+    case 'send_table_as_image': {
+      const title = String(args.title || 'Qone Table Report').trim();
+      const subtitle = args.subtitle ? String(args.subtitle).trim() : undefined;
+      const headers = Array.isArray(args.headers) ? args.headers.map((h) => String(h)) : [];
+      const rows = Array.isArray(args.rows)
+        ? args.rows.map((r) => (Array.isArray(r) ? r.map((c) => String(c)) : [String(r)]))
+        : [];
+      const ownerPhone = normalizeDigits(state.settings.ownerPhone || '');
+      if (!ownerPhone || headers.length === 0) {
+        return { output: JSON.stringify({ ok: false, error: 'Owner phone or table headers missing.' }), mutated: false };
+      }
+      const pngBuf = renderTableToPngBuffer({ title, subtitle, headers, rows });
+      const sent = await uploadAndSendMetaCloudMedia({
+        toPhone: ownerPhone,
+        buffer: pngBuf,
+        mimeType: 'image/png',
+        fileName: `qone-table-${Date.now()}.png`,
+        mediaType: 'image',
+        caption: title,
+      });
+      return { output: JSON.stringify(sent), mutated: false };
+    }
+
+    case 'trigger_n8n_workflow': {
+      const wfName = String(args.workflowName || '').trim().toLowerCase();
+      const wf = (state.n8nWorkflows || []).find(
+        (w) => w.active && (w.name.toLowerCase().includes(wfName) || wfName.includes(w.name.toLowerCase()))
+      );
+      if (!wf) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No active n8n workflow matched "${args.workflowName}". Register one with: add workflow: <Name> - <WebhookURL>`,
+            availableWorkflows: (state.n8nWorkflows || []).map((w) => w.name),
+          }),
+          mutated: false,
+        };
+      }
+      try {
+        const res = await fetch(wf.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            source: 'qone_whatsapp',
+            ownerName: state.settings.ownerName,
+            workflowName: wf.name,
+            ...(typeof args.payload === 'object' && args.payload ? args.payload : {}),
+          }),
+        });
+        const text = await res.text();
+        return {
+          output: JSON.stringify({
+            ok: res.ok,
+            workflow: wf.name,
+            status: res.status,
+            response: text.slice(0, 1500),
+          }),
+          mutated: false,
+        };
+      } catch (err) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to trigger n8n webhook.',
+          }),
+          mutated: false,
+        };
+      }
+    }
+
+    case 'send_whatsapp_event': {
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const matched = findMatchingChat(state, rawTarget);
+      const targetId = matched?.isGroup ? matched.id : normalizeWhatsAppPhone(matched?.phone || rawTarget);
+      if (!targetId) {
+        return { output: JSON.stringify({ ok: false, error: `Could not find chat "${rawTarget}".` }), mutated: false };
+      }
+      const res = await callWorkerEndpoint('send-event', {
+        userId: 'owner',
+        phone: targetId,
+        name: String(args.name || 'Meeting'),
+        description: String(args.description || ''),
+        startIso: String(args.startIso || ''),
+        locationName: String(args.locationName || 'Google Meet'),
+      });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
     case 'draft_whatsapp_for_approval': {
       const rawTarget = String(args.targetNameOrPhone || '').trim();
       const message = String(args.message || '').trim();
@@ -2085,10 +2471,19 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
 
     let sendRes: SendDispatchResult;
     if (draft.channel === 'email' && draft.targetEmail) {
+      const pdfAttachment =
+        draft.attachmentPath && fs.existsSync(draft.attachmentPath)
+          ? {
+              fileName: draft.attachmentName || 'Proposal.pdf',
+              mimeType: 'application/pdf',
+              buffer: fs.readFileSync(draft.attachmentPath),
+            }
+          : undefined;
       sendRes = await sendGmailMessage(state, {
         to: draft.targetEmail,
         subject: draft.subject || 'Message from Qone',
         body: draft.message,
+        attachment: pdfAttachment,
       });
     } else if (draft.channel === 'whatsapp_batch' && Array.isArray(draft.targetPhones) && draft.targetPhones.length > 0) {
       const batchRes = await callWorkerEndpoint(
@@ -2822,16 +3217,17 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     }
 
     let createdApproval: ApprovalDraft | undefined;
+    let emailApproval: ApprovalDraft | undefined;
     if (res.clientPhone) {
       const draft: ApprovalDraft = {
-        id: `prop-${Date.now()}`,
+        id: `prop-wa-${Date.now()}`,
         channel: 'whatsapp',
         targetPhone: normalizeWhatsAppPhone(res.clientPhone),
         targetName: clientName,
         message: res.summaryText,
         attachmentPath: res.filePath,
         attachmentName: res.fileName,
-        reason: `Proposal PDF ready for ${clientName}`,
+        reason: `Proposal PDF (WhatsApp) for ${clientName}`,
         source,
         status: 'pending',
         createdAt: now,
@@ -2839,15 +3235,213 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       state.approvals.unshift(draft);
       createdApproval = draft;
     }
+    if (res.clientEmail && state.settings.googleOAuth?.accessToken) {
+      const mailDraft: ApprovalDraft = {
+        id: `prop-mail-${Date.now() + 1}`,
+        channel: 'email',
+        targetPhone: '',
+        targetEmail: res.clientEmail,
+        subject: `Proposal for ${clientName} — ${state.settings.brandName}`,
+        targetName: `${clientName} (${res.clientEmail})`,
+        message: res.summaryText,
+        attachmentPath: res.filePath,
+        attachmentName: res.fileName,
+        reason: `Proposal PDF (Gmail Attachment) for ${clientName}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(mailDraft);
+      emailApproval = mailDraft;
+      if (!createdApproval) createdApproval = mailDraft;
+    }
+
+    const deliveryLines = [
+      `📄 *Proposal PDF Generated & Sent to You Above:* \`${res.fileName}\``,
+      createdApproval && createdApproval.channel === 'whatsapp'
+        ? `• *WhatsApp PDF Draft Ready:* ${clientName} (+${createdApproval.targetPhone})`
+        : '',
+      emailApproval
+        ? `• *Gmail PDF Attachment Draft Ready:* ${res.clientEmail} (Subject: ${emailApproval.subject})`
+        : '',
+      '',
+      createdApproval
+        ? `Message:\n> ${res.summaryText}\n\n_Reply *send* or react 👍 to deliver!_`
+        : `(Tell me ${clientName}'s WhatsApp number or email if you'd like me to stage delivery on WhatsApp + Gmail.)`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     return {
-      reply: createdApproval
-        ? `📄 *Proposal PDF Generated & Sent to You Above:* \`${res.fileName}\`\n\nReady to send to *${clientName}* (+${createdApproval.targetPhone}) with message:\n> ${res.summaryText}\n\n_Reply *send* or react 👍 to deliver the PDF directly to ${clientName}!_`
-        : `📄 *Proposal PDF Generated & Sent to You Above:* \`${res.fileName}\`\n\n(Tell me ${clientName}'s WhatsApp number or email if you'd like me to stage delivery to them.)`,
+      reply: deliveryLines,
       provider: 'openai',
       createdApproval,
-      mutated: Boolean(createdApproval),
+      mutated: Boolean(createdApproval || emailApproval),
     };
+  }
+
+  // 2o-extra. Voice-First Mode, Proactive Auto-Drafts Toggle, Team Directory, n8n Workflow Registry & On-Demand Meet Sync
+  if (/^(turn\s+on|enable|turn\s+off|disable)\s+voice\s+(?:reply\s+)?mode$/i.test(cleanPrompt)) {
+    const on = /^(turn\s+on|enable)/i.test(cleanPrompt);
+    state.settings.voiceReplyMode = on;
+    return {
+      reply: on
+        ? '🎙️ *Voice-First Driving Mode ON:* When you send a voice note, Qone will reply with a spoken voice note too.'
+        : '🔇 *Voice-First Driving Mode OFF:* Qone will reply in text.',
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  if (/^(turn\s+on|enable|turn\s+off|disable)\s+proactive\s+(?:auto[\s-]?)?drafts?$/i.test(cleanPrompt)) {
+    const on = /^(turn\s+on|enable)/i.test(cleanPrompt);
+    state.settings.proactiveDraftSuggestions = on;
+    return {
+      reply: on
+        ? '⚡ *Proactive Auto-Draft Suggestions ON:* When an important contact messages you and awaits a reply, Qone will automatically send you a ready-to-approve draft card here.'
+        : '⏸️ *Proactive Auto-Draft Suggestions OFF:* Qone will only draft replies when you ask.',
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  const addTeamMatch = cleanPrompt.match(
+    /^(?:add\s+team(?:\s+member)?|register\s+team(?:\s+member)?)\s*[:\-]\s*([^,\-|]+)[,\-|]\s*([^,\-|]+)(?:[,\-|]\s*(.+))?$/i
+  );
+  if (addTeamMatch) {
+    const name = addTeamMatch[1].trim();
+    const role = addTeamMatch[2].trim();
+    const rawThird = (addTeamMatch[3] || '').trim();
+    const matchedChat = findMatchingChat(state, name);
+    const savedContact = (state.contacts || []).find((c) => c.name.toLowerCase().includes(name.toLowerCase()));
+    const phone = normalizeWhatsAppPhone(rawThird || matchedChat?.phone || savedContact?.phone || '');
+    if (!Array.isArray(state.teamDirectory)) state.teamDirectory = [];
+    state.teamDirectory = state.teamDirectory.filter((t) => t.name.toLowerCase() !== name.toLowerCase());
+    state.teamDirectory.unshift({
+      id: `team-${Date.now()}`,
+      name,
+      role,
+      phone,
+      skills: role.split(/[/,&]+/).map((s) => s.trim()).filter(Boolean),
+    });
+    return {
+      reply: `👥 *Team Member Saved to Qone Flow:*\n• *${name}* — ${role}${phone ? ` (+${phone})` : ' (add phone number in /today → Work → Team)'}\n_Future meeting commitments mentioning "${role}" will auto-route to ${name}!_`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  const addWfMatch = cleanPrompt.match(
+    /^(?:add\s+(?:n8n\s+)?workflow|connect\s+(?:n8n\s+)?workflow)\s*[:\-]\s*(.+?)\s*[\-|]\s*(https?:\/\/\S+)(?:\s*[\-|]\s*(.+))?$/i
+  );
+  if (addWfMatch) {
+    const wfName = addWfMatch[1].trim();
+    const webhookUrl = addWfMatch[2].trim();
+    const desc = (addWfMatch[3] || `n8n workflow: ${wfName}`).trim();
+    if (!Array.isArray(state.n8nWorkflows)) state.n8nWorkflows = [];
+    state.n8nWorkflows = state.n8nWorkflows.filter((w) => w.name.toLowerCase() !== wfName.toLowerCase());
+    state.n8nWorkflows.unshift({
+      id: `wf-${Date.now()}`,
+      name: wfName,
+      description: desc,
+      webhookUrl,
+      active: true,
+      createdAt: now,
+    });
+    return {
+      reply: `🔌 *n8n Workflow Connected:* *${wfName}*\n• Webhook: ${webhookUrl}\n• Run it anytime by texting: *"run workflow ${wfName}"*`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  if (/^(?:list|show|my)\s+(?:n8n\s+)?workflows$/i.test(cleanPrompt)) {
+    const wfs = state.n8nWorkflows || [];
+    if (wfs.length === 0) {
+      return {
+        reply: 'No external n8n workflows registered yet. Connect any n8n webhook with:\n`add workflow: Lead Scraper - https://n8n.srv1871828.hstgr.cloud/webhook/...`',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    return {
+      reply: [
+        `🔌 *Connected n8n Workflows (${wfs.length}):*`,
+        ...wfs.map((w) => `• *${w.name}* [${w.active ? 'ON' : 'OFF'}] — ${w.description}`),
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  if (/^(?:sync|pull|import)\s+(?:my\s+)?(?:google\s+)?meet(?:\s+(?:transcripts?|notes?|recordings?))?$/i.test(cleanPrompt)) {
+    const syncRes = await fetchRecentGoogleMeetTranscripts(state, state.syncedMeetDriveFileIds || []);
+    if (!syncRes.ok) {
+      return {
+        reply: `${syncRes.error}\n\nConnect Google: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const items = syncRes.transcripts || [];
+    if (items.length === 0) {
+      return {
+        reply: '🎙️ Checked your Google Drive — no new Google Meet transcripts or Gemini meeting notes found since your last sync.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    if (!Array.isArray(state.syncedMeetDriveFileIds)) state.syncedMeetDriveFileIds = [];
+    const cards: string[] = [];
+    for (const tr of items) {
+      const { entry } = await ingestMeetingContext(state, {
+        rawText: tr.text,
+        source: 'gmeet',
+        titleHint: tr.name,
+      });
+      state.syncedMeetDriveFileIds.push(tr.id);
+      cards.push(formatPostMeetingActionCard(entry));
+    }
+    state.lastMeetSyncAt = now;
+    return {
+      reply: cards.join('\n\n---\n\n'),
+      provider: 'openai',
+      mutated: true,
+    };
+  }
+
+  const groupCatchupMatch = cleanPrompt.match(
+    /^(?:what\s+did\s+i\s+miss\s+in|catch\s+up\s+on|summarize\s+group)\s+(.+?)(\s+today)?\??$/i
+  );
+  if (groupCatchupMatch) {
+    const groupQuery = groupCatchupMatch[1].trim();
+    const matchedGroup = state.chats.find(
+      (c) =>
+        !c.archived &&
+        c.permission !== 'blocked' &&
+        c.name.toLowerCase().includes(groupQuery.toLowerCase())
+    );
+    if (matchedGroup && matchedGroup.messages.length > 0) {
+      const recentMsgs = matchedGroup.messages.slice(-25);
+      const transcript = recentMsgs
+        .map((m) => `[${formatIstTimestamp(m.timestamp)}] ${m.direction === 'outbound' ? 'You' : m.senderName || matchedGroup.name}: ${m.body}`)
+        .join('\n');
+      const llmSummary = await callConfiguredLlm(
+        state,
+        `Summarize this WhatsApp group conversation concisely for ${state.settings.ownerName}. Format with:
+*Key Decisions / Updates* (bullets)
+*Action Items / Mentions for You* (bullets with person name)
+Keep it crisp and WhatsApp-friendly.`,
+        `Group: ${matchedGroup.name}\n\n${transcript}`
+      );
+      if (llmSummary?.text) {
+        return {
+          reply: `💬 *Group Catch-Up: ${matchedGroup.name}*\n\n${llmSummary.text}`,
+          provider: llmSummary.provider,
+          mutated: false,
+        };
+      }
+    }
   }
 
   // 2p. WhatsApp Chat Hygiene ("pin/unpin/mute/unmute/archive <Chat>")
@@ -3148,7 +3742,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
   // 8a. Primary Multi-Agent Orchestration via Self-Hosted n8n (https://n8n.srv1871828.hstgr.cloud/webhook/qone-router)
   // Route Google Workspace, live Web Search, Image Gen, Voice Note Gen, PDF Reports, Polls, and Sheet Appends to Qone's direct OpenAI tool-calling engine!
   const isDirectToolQuery =
-    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|google\s+drive|gdrive|drive|google\s+forms?|google\s+docs?|google\s+slides?|folders?|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll|location\s+pin|send\s+(?:a\s+)?location|mass\s+send|batch\s+send|send\s+to\s+all)\b/i.test(
+    /\b(gmail|e?mail|inbox|google\s+sheet|spreadsheet|append\s+(?:a\s+)?row|log\s+to\s+sheet|create\s+(?:a\s+)?(?:new\s+)?(?:google\s+)?(?:sheet|doc|folder)|google\s+calendar|calendar|book\s+(?:a\s+)?meeting|cancel\s+(?:the\s+)?meeting|reschedule|google\s+drive|gdrive|drive|google\s+forms?|google\s+docs?|google\s+slides?|folders?|share\s+(?:file|folder|doc|sheet)|sync\s+meet|google\s+contact|save\s+contact|connect\s+google|search\s+(?:the\s+)?web|web\s+search|research|latest\s+news|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?(?:image|poster|graphic)|make\s+(?:an?\s+)?(?:image|poster)|generate\s+(?:a\s+)?voice\s+note|send\s+(?:me\s+)?a\s+voice\s+note|pdf\s+report|create\s+(?:a\s+)?pdf|generate\s+(?:a\s+)?pdf|table\s+(?:image|card|png)|send\s+(?:a\s+)?poll|create\s+(?:a\s+)?poll|event\s+card|whatsapp\s+event|rsvp|location\s+pin|send\s+(?:a\s+)?location|mass\s+send|batch\s+send|send\s+to\s+all|run\s+(?:my\s+)?(?:n8n\s+)?workflow|trigger\s+(?:my\s+)?(?:n8n\s+)?workflow|n8n)\b/i.test(
       cleanPrompt
     );
 

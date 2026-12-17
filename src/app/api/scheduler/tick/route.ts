@@ -8,10 +8,14 @@ import {
   sendMetaCloudProactive,
 } from '@/lib/meta-cloud-wa';
 import {
+  fetchRecentGoogleMeetTranscripts,
   fetchUnreadImportantEmails,
   listUpcomingMeetingsSoon,
 } from '@/lib/google-workspace';
+import { formatPostMeetingActionCard, ingestMeetingContext } from '@/lib/meeting-context';
 import { ApprovalDraft } from '@/lib/types';
+
+const WORKER_BASE = (process.env.WA_WORKER_URL || 'http://127.0.0.1:3011').replace(/\/+$/, '');
 
 export const dynamic = 'force-dynamic';
 
@@ -274,6 +278,66 @@ export async function POST(req: NextRequest) {
           state.matters = state.matters.slice(0, 40);
         }
       }
+      // 2e. 15-Minute Google Meet Transcript Auto-Sync into Qone Flow Meeting Context Vault!
+      const lastMeetMs = state.lastMeetSyncAt ? Date.parse(state.lastMeetSyncAt) : 0;
+      if (nowMs - lastMeetMs >= 15 * 60_000) {
+        state.lastMeetSyncAt = nowIso;
+        mutated = true;
+        const meetRes = await fetchRecentGoogleMeetTranscripts(
+          state,
+          state.syncedMeetDriveFileIds || []
+        ).catch(() => ({ ok: false, transcripts: [] }));
+        if (meetRes.ok && meetRes.transcripts && meetRes.transcripts.length > 0) {
+          if (!Array.isArray(state.syncedMeetDriveFileIds)) state.syncedMeetDriveFileIds = [];
+          for (const tr of meetRes.transcripts) {
+            const { entry } = await ingestMeetingContext(state, {
+              rawText: tr.text,
+              source: 'gmeet',
+              titleHint: tr.name,
+            });
+            state.syncedMeetDriveFileIds.push(tr.id);
+            await sendMetaCloudProactive(ownerPhone, formatPostMeetingActionCard(entry)).catch(() => {});
+            actions.push(`${userId}:meet_sync:${tr.id}`);
+          }
+          if (state.syncedMeetDriveFileIds.length > 100) {
+            state.syncedMeetDriveFileIds = state.syncedMeetDriveFileIds.slice(-100);
+          }
+        }
+      }
+    }
+
+    // 2f. Auto-Disconnect WhatsApp Recovery Alert (alerts tenant on Meta Cloud API with 1-tap QR link if session drops!)
+    try {
+      const stRes = await fetch(`${WORKER_BASE}/status?userId=${encodeURIComponent(userId)}`, {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (stRes.ok) {
+        const st = (await stRes.json()) as { waLoggedIn?: boolean; waState?: string; uptimeSec?: number };
+        const lastAlertMs = state.settings.lastDisconnectAlertAt
+          ? Date.parse(state.settings.lastDisconnectAlertAt)
+          : 0;
+        if (
+          !st.waLoggedIn &&
+          st.waState === 'qr_ready' &&
+          (st.uptimeSec || 0) > 120 &&
+          nowMs - lastAlertMs > 3 * 60 * 60_000
+        ) {
+          const baseUrl = (
+            process.env.PUBLIC_BASE_URL ||
+            state.settings.publicBaseUrl ||
+            'https://qone.agentarjun.tech'
+          ).replace(/\/+$/, '');
+          await sendMetaCloudProactive(
+            ownerPhone,
+            `⚠️ *Qone WhatsApp Session Disconnected*\nYour linked WhatsApp needs a quick 5-second QR scan so Qone can keep syncing & sending messages.\n\nReconnect here: ${baseUrl}/today`
+          ).catch(() => {});
+          state.settings.lastDisconnectAlertAt = nowIso;
+          actions.push(`${userId}:disconnect_alert`);
+          mutated = true;
+        }
+      }
+    } catch {
+      // non-fatal
     }
 
     // 3. Push any unnotified pending approval drafts to tenant owner via Qone (+91 91879 51540)

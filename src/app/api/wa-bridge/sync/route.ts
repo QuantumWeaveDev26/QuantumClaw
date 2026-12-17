@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
-import { ClawChat, TriageBucket } from '@/lib/types';
-import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
+import { ApprovalDraft, ClawChat, TriageBucket } from '@/lib/types';
+import {
+  formatPerisclawDraftCard,
+  isMetaCloudConfigured,
+  sendMetaCloudProactive,
+} from '@/lib/meta-cloud-wa';
 import { appendGoogleSheetRow, searchGoogleDriveFiles } from '@/lib/google-workspace';
+import { buildOwnerWritingVoice } from '@/lib/writing-voice';
 
 export const dynamic = 'force-dynamic';
 
@@ -348,6 +353,97 @@ export async function POST(req: NextRequest) {
             ownerPhone,
             `👁️ *Watch Rule Triggered: ${rule.name}*\n• From: *${name}*\n• Message: "${lastMessage.slice(0, 220)}"\n• Action: ${rule.actionType.replace('_', ' ')}`
           ).catch(() => {});
+        }
+      }
+
+      // 3. Proactive Smart Reply Suggestions (Perisclaw's #1 hook: auto-drafts in owner's writing voice for real 1-to-1 inbound questions!)
+      const proactiveEnabled = workspace.settings.proactiveDraftSuggestions !== false;
+      const isBotOrSpam =
+        isGroup ||
+        !phone ||
+        phone.length < 10 ||
+        phone.endsWith('9187951540') ||
+        (ownerPhone.length >= 10 && phone.endsWith(ownerPhone.slice(-10))) ||
+        /\b(otp|verification\s+code|do\s+not\s+share|credited|debited|a\/c|unsubscribe|promo|offer|zomato|swiggy|razorpay|bank|rbi)\b/i.test(
+          `${name} ${lastMessage}`
+        );
+      const looksReplyWorthy =
+        lastMessage.length >= 8 &&
+        (/\?/.test(lastMessage) ||
+          /\b(please|pls|plz|can\s+you|could\s+you|send|share|call|meet|meeting|schedule|confirm|update|when|where|price|quote|proposal|link|today|tomorrow|urgent|sir|bro)\b/i.test(
+            lastMessage
+          ));
+      const dedupeKey = `${id}:${newLastTs}`;
+      if (!Array.isArray(workspace.proactiveSuggestedChatKeys)) {
+        workspace.proactiveSuggestedChatKeys = [];
+      }
+      const alreadySuggested = workspace.proactiveSuggestedChatKeys.includes(dedupeKey);
+      const openaiKey = (process.env.OPENAI_API_KEY || workspace.settings.openaiApiKey || '').trim();
+
+      if (
+        proactiveEnabled &&
+        !isBotOrSpam &&
+        looksReplyWorthy &&
+        !alreadySuggested &&
+        ownerPhone &&
+        openaiKey &&
+        isMetaCloudConfigured()
+      ) {
+        workspace.proactiveSuggestedChatKeys.push(dedupeKey);
+        if (workspace.proactiveSuggestedChatKeys.length > 100) {
+          workspace.proactiveSuggestedChatKeys = workspace.proactiveSuggestedChatKeys.slice(-100);
+        }
+        try {
+          const voice = buildOwnerWritingVoice(workspace);
+          const recentCtx = mergedMessages
+            .slice(-6)
+            .map((m) => `${m.direction === 'outbound' ? 'You' : name}: ${m.body}`)
+            .join('\n');
+          const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
+            body: JSON.stringify({
+              model: 'gpt-4o-mini',
+              temperature: 0.3,
+              max_tokens: 140,
+              messages: [
+                {
+                  role: 'system',
+                  content: `You are ${workspace.settings.ownerName}'s WhatsApp executive assistant. Draft ONE short, natural, ready-to-send reply to the latest incoming message. Match the owner's writing voice:\n${voice}\nReturn ONLY the reply text (no quotes, no explanation).`,
+                },
+                { role: 'user', content: `Contact: ${name}\nRecent chat:\n${recentCtx}` },
+              ],
+            }),
+          });
+          if (aiRes.ok) {
+            const aiData = (await aiRes.json()) as { choices?: Array<{ message?: { content?: string } }> };
+            const suggestedReply = (aiData.choices?.[0]?.message?.content || '').trim().replace(/^["']|["']$/g, '');
+            if (suggestedReply && suggestedReply.length >= 2) {
+              const draft: ApprovalDraft = {
+                id: `auto-${Date.now()}`,
+                channel: 'whatsapp',
+                targetPhone: phone.length === 10 ? `91${phone}` : phone,
+                targetName: name,
+                message: suggestedReply,
+                reason: `Proactive suggestion for inbound: "${lastMessage.slice(0, 90)}"`,
+                source: 'automation',
+                status: 'pending',
+                createdAt: new Date().toISOString(),
+              };
+              const cardText = `💡 *Suggested Reply for ${name}*\n_They wrote:_ "${lastMessage.slice(0, 140)}"\n\n${formatPerisclawDraftCard(draft)}`;
+              const sent = await sendMetaCloudProactive(ownerPhone, cardText).catch(() => ({
+                ok: false,
+                messageId: undefined,
+              }));
+              if (sent.ok) {
+                draft.metaMessageId = sent.messageId;
+                draft.notifiedAt = new Date().toISOString();
+                workspace.approvals.unshift(draft);
+              }
+            }
+          }
+        } catch {
+          // non-fatal
         }
       }
     }

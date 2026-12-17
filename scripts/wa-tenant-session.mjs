@@ -723,6 +723,31 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     return { ok: true, target: jid, action };
   }
 
+  async function sendEventMessage(target, { name, description, startIso, locationName }) {
+    const ok = await waitForConnection(10000);
+    if (!ok || !sock) throw new Error('WhatsApp is not connected yet');
+    const jid = resolveTargetJid(target);
+    if (!jid) throw new Error('Invalid target phone or group ID');
+    const startMs = startIso && !Number.isNaN(Date.parse(startIso)) ? Date.parse(startIso) : Date.now() + 3600_000;
+    try {
+      await sock.sendMessage(jid, {
+        event: {
+          name: String(name || 'Meeting'),
+          description: String(description || 'Scheduled via Qone'),
+          startDate: new Date(startMs),
+          location: locationName ? { name: String(locationName) } : undefined,
+        },
+      });
+      return { ok: true, target: jid, nativeEvent: true };
+    } catch {
+      // Fallback formatted RSVP invite card if Baileys version rejects native event proto
+      const whenIst = new Date(startMs).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+      const fallbackText = `📅 *Event Invite: ${name || 'Meeting'}*\n• *When:* ${whenIst} IST${locationName ? `\n• *Where:* ${locationName}` : ''}${description ? `\n• *Details:* ${description}` : ''}`;
+      await sock.sendMessage(jid, { text: fallbackText });
+      return { ok: true, target: jid, nativeEvent: false };
+    }
+  }
+
   async function sendBatchMessages(targets, message) {
     await waitForConnection();
     const results = [];
@@ -1110,6 +1135,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     sendDocumentMessage,
     sendPollMessage,
     sendLocationMessage,
+    sendEventMessage,
     performChatAction,
     sendBatchMessages,
     getStatus,

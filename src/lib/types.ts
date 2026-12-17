@@ -195,6 +195,37 @@ export interface ClawSettings {
   publicBaseUrl?: string;
   googleOAuth?: GoogleOAuthTokens;
   webhookUrl?: string;
+  proactiveDraftSuggestions?: boolean;
+  voiceReplyMode?: boolean;
+  qoneFlowApiKey?: string;
+  lastDisconnectAlertAt?: string;
+}
+
+export interface TeamMemberRole {
+  id: string;
+  name: string;
+  role: string;
+  phone: string;
+  email?: string;
+  skills: string[];
+}
+
+export interface N8nWorkflowSkill {
+  id: string;
+  name: string;
+  description: string;
+  webhookUrl: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface BillingProfile {
+  plan: 'free' | 'starter' | 'pro' | 'agency';
+  status: 'active' | 'trial' | 'past_due';
+  referralCode: string;
+  referralsCount: number;
+  freeMonthsEarned: number;
+  razorpayCustomerId?: string;
 }
 
 export interface ClawReminder {
@@ -267,6 +298,12 @@ export interface ClawWorkspace {
   meetingContexts?: MeetingContextEntry[];
   chatNotes?: Record<string, string>;
   usage?: UsageMetrics;
+  teamDirectory?: TeamMemberRole[];
+  n8nWorkflows?: N8nWorkflowSkill[];
+  billing?: BillingProfile;
+  syncedMeetDriveFileIds?: string[];
+  lastMeetSyncAt?: string;
+  proactiveSuggestedChatKeys?: string[];
   lastBriefItems?: { index: number; chatId: string; chatName: string; title: string }[];
   lastGmailIntakeAt?: string;
   briefedCalendarEventIds?: string[];

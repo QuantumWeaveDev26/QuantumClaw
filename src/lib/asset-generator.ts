@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const GENERATED_DIR = path.join(DATA_DIR, 'generated');
@@ -224,4 +225,281 @@ export function saveGeneratedPdf(fileName: string, buffer: Buffer): string {
   const fullPath = path.join(GENERATED_DIR, safeName);
   fs.writeFileSync(fullPath, buffer);
   return fullPath;
+}
+
+/**
+ * Zero-dependency PDF text extractor: decompresses FlateDecode streams and extracts
+ * Tj / TJ text operators so Qone can read invoices, contracts & reports forwarded on WhatsApp.
+ */
+export function extractTextFromPdfBuffer(buffer: Buffer): string {
+  const latin = buffer.toString('latin1');
+  const chunks: string[] = [];
+
+  const extractOperators = (content: string) => {
+    // Match (text) Tj and [(text) -10 (text)] TJ
+    const tjRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([^\]]+)\]\s*TJ/g;
+    let m: RegExpExecArray | null;
+    while ((m = tjRegex.exec(content)) !== null) {
+      if (m[1]) {
+        chunks.push(
+          m[1]
+            .replace(/\\n/g, '\n')
+            .replace(/\\r/g, '')
+            .replace(/\\\(/g, '(')
+            .replace(/\\\)/g, ')')
+            .replace(/\\\\/g, '\\')
+        );
+      } else if (m[2]) {
+        const inner = m[2].match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g) || [];
+        const joined = inner
+          .map((s) =>
+            s
+              .slice(1, -1)
+              .replace(/\\n/g, '\n')
+              .replace(/\\\(/g, '(')
+              .replace(/\\\)/g, ')')
+              .replace(/\\\\/g, '\\')
+          )
+          .join('');
+        if (joined.trim()) chunks.push(joined);
+      }
+    }
+  };
+
+  // Extract from uncompressed parts
+  extractOperators(latin);
+
+  // Decompress FlateDecode streams
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let sm: RegExpExecArray | null;
+  while ((sm = streamRegex.exec(latin)) !== null) {
+    const rawStream = Buffer.from(sm[1], 'latin1');
+    try {
+      const inflated = zlib.inflateSync(rawStream).toString('latin1');
+      extractOperators(inflated);
+    } catch {
+      try {
+        const inflated = zlib.inflateRawSync(rawStream).toString('latin1');
+        extractOperators(inflated);
+      } catch {
+        // non-flate stream (image/font)
+      }
+    }
+  }
+
+  const cleaned = chunks
+    .join(' ')
+    .replace(/[^\x20-\x7E\n\t]/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return cleaned.slice(0, 14000);
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Dependency Crisp PNG Table Card Renderer (for Wide Google Sheets & Reports on WhatsApp)
+// ---------------------------------------------------------------------------
+
+const FONT_5X7: Record<string, string[]> = {
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01111', '10000', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['11111', '00100', '00100', '00100', '00100', '00100', '11111'],
+  J: ['00111', '00010', '00010', '00010', '10010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  '0': ['01110', '10011', '10101', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['01110', '10000', '11110', '10001', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
+  ',': ['00000', '00000', '00000', '00000', '00100', '00100', '01000'],
+  ':': ['00000', '00100', '00100', '00000', '00100', '00100', '00000'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '+': ['00000', '00100', '00100', '11111', '00100', '00100', '00000'],
+  '/': ['00001', '00010', '00010', '00100', '01000', '01000', '10000'],
+  '%': ['11001', '11010', '00010', '00100', '01000', '01011', '10011'],
+  '@': ['01110', '10001', '10111', '10101', '10110', '10000', '01110'],
+  '(': ['00010', '00100', '01000', '01000', '01000', '00100', '00010'],
+  ')': ['01000', '00100', '00010', '00010', '00010', '00100', '01000'],
+  '|': ['00100', '00100', '00100', '00100', '00100', '00100', '00100'],
+  '_': ['00000', '00000', '00000', '00000', '00000', '00000', '11111'],
+};
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+export function renderTableToPngBuffer(params: {
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+}): Buffer {
+  const headers = params.headers.slice(0, 7);
+  const rows = params.rows.slice(0, 20);
+  const colCount = Math.max(1, headers.length);
+  const colWidth = Math.max(135, Math.min(240, Math.floor(960 / colCount)));
+  const padX = 28;
+  const headerBannerH = 74;
+  const tableHeadH = 38;
+  const rowH = 34;
+  const footerH = 34;
+
+  const width = Math.max(640, padX * 2 + colCount * colWidth);
+  const height = headerBannerH + tableHeadH + rows.length * rowH + footerH + 24;
+
+  // RGB pixel buffer
+  const pixels = Buffer.alloc(width * height * 3, 255);
+
+  const fillRect = (x: number, y: number, w: number, h: number, r: number, g: number, b: number) => {
+    const x0 = Math.max(0, Math.floor(x));
+    const y0 = Math.max(0, Math.floor(y));
+    const x1 = Math.min(width, Math.floor(x + w));
+    const y1 = Math.min(height, Math.floor(y + h));
+    for (let py = y0; py < y1; py++) {
+      for (let px = x0; px < x1; px++) {
+        const idx = (py * width + px) * 3;
+        pixels[idx] = r;
+        pixels[idx + 1] = g;
+        pixels[idx + 2] = b;
+      }
+    }
+  };
+
+  const drawText = (
+    raw: string,
+    startX: number,
+    startY: number,
+    scale: number,
+    r: number,
+    g: number,
+    b: number,
+    maxChars: number
+  ) => {
+    const text = String(raw || '')
+      .replace(/\u20B9/g, 'INR ')
+      .toUpperCase()
+      .slice(0, maxChars);
+    let cx = startX;
+    for (const ch of text) {
+      const glyph = FONT_5X7[ch] || FONT_5X7[' '];
+      for (let gy = 0; gy < 7; gy++) {
+        for (let gx = 0; gx < 5; gx++) {
+          if (glyph[gy][gx] === '1') {
+            fillRect(cx + gx * scale, startY + gy * scale, scale, scale, r, g, b);
+          }
+        }
+      }
+      cx += 6 * scale;
+    }
+  };
+
+  // Top dark slate banner + emerald bar
+  fillRect(0, 0, width, headerBannerH, 15, 23, 42);
+  fillRect(0, headerBannerH - 4, width, 4, 16, 185, 129);
+  drawText(params.title, padX, 18, 2, 255, 255, 255, Math.floor((width - padX * 2) / 12));
+  if (params.subtitle) {
+    drawText(params.subtitle, padX, 46, 1, 148, 163, 184, Math.floor((width - padX * 2) / 6));
+  }
+
+  // Table Header row
+  const tableTop = headerBannerH + 12;
+  fillRect(padX, tableTop, colCount * colWidth, tableHeadH, 30, 41, 59);
+  const maxCellChars = Math.max(8, Math.floor((colWidth - 16) / 6));
+  headers.forEach((h, i) => {
+    drawText(h, padX + i * colWidth + 10, tableTop + 14, 1, 241, 245, 249, maxCellChars);
+  });
+
+  // Table Data rows
+  rows.forEach((row, rIdx) => {
+    const ry = tableTop + tableHeadH + rIdx * rowH;
+    const bg = rIdx % 2 === 0 ? [255, 255, 255] : [248, 250, 252];
+    fillRect(padX, ry, colCount * colWidth, rowH, bg[0], bg[1], bg[2]);
+    // Bottom border line
+    fillRect(padX, ry + rowH - 1, colCount * colWidth, 1, 226, 232, 240);
+    for (let c = 0; c < colCount; c++) {
+      drawText(row[c] || '', padX + c * colWidth + 10, ry + 13, 1, 30, 41, 59, maxCellChars);
+    }
+  });
+
+  // Footer
+  drawText(
+    `GENERATED BY QONE  |  ${rows.length} ROWS`,
+    padX,
+    height - 20,
+    1,
+    100,
+    116,
+    139,
+    Math.floor((width - padX * 2) / 6)
+  );
+
+  // Encode PNG scanlines (filter byte 0 per row)
+  const stride = width * 3;
+  const rawScanlines = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    rawScanlines[y * (stride + 1)] = 0;
+    pixels.copy(rawScanlines, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB color type
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const idat = zlib.deflateSync(rawScanlines, { level: 6 });
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  return Buffer.concat([
+    sig,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
 }

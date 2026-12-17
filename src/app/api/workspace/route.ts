@@ -15,6 +15,8 @@ import {
   ConnectedApp,
   McpClientGrant,
   McpScope,
+  N8nWorkflowSkill,
+  TeamMemberRole,
   TriageBucket,
   VaultLogin,
   WikiEntry,
@@ -742,6 +744,77 @@ export async function POST(req: NextRequest) {
           workspace: state,
           stats: buildWorkspaceStats(state),
         });
+      }
+
+      case 'save_team_member': {
+        const member = body.member as TeamMemberRole | undefined;
+        if (!member?.name?.trim()) {
+          return NextResponse.json({ ok: false, error: 'Team member name is required.' }, { status: 400 });
+        }
+        if (!Array.isArray(state.teamDirectory)) state.teamDirectory = [];
+        const id = member.id || `team-${Date.now()}`;
+        state.teamDirectory = [
+          { ...member, id, phone: (member.phone || '').replace(/\D/g, '') },
+          ...state.teamDirectory.filter((t) => t.id !== id),
+        ];
+        saveWorkspace(state, userId);
+        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+      }
+
+      case 'delete_team_member': {
+        const id = String(body.id || '');
+        state.teamDirectory = (state.teamDirectory || []).filter((t) => t.id !== id);
+        saveWorkspace(state, userId);
+        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+      }
+
+      case 'save_n8n_workflow': {
+        const wf = body.workflow as N8nWorkflowSkill | undefined;
+        if (!wf?.name?.trim() || !wf?.webhookUrl?.trim()) {
+          return NextResponse.json({ ok: false, error: 'Workflow name and webhookUrl are required.' }, { status: 400 });
+        }
+        if (!Array.isArray(state.n8nWorkflows)) state.n8nWorkflows = [];
+        const id = wf.id || `wf-${Date.now()}`;
+        state.n8nWorkflows = [
+          { ...wf, id, active: wf.active !== false, createdAt: wf.createdAt || now },
+          ...state.n8nWorkflows.filter((w) => w.id !== id),
+        ];
+        saveWorkspace(state, userId);
+        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+      }
+
+      case 'delete_n8n_workflow': {
+        const id = String(body.id || '');
+        state.n8nWorkflows = (state.n8nWorkflows || []).filter((w) => w.id !== id);
+        saveWorkspace(state, userId);
+        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+      }
+
+      case 'generate_flow_api_key': {
+        state.settings.qoneFlowApiKey = `qf_${crypto.randomBytes(18).toString('hex')}`;
+        saveWorkspace(state, userId);
+        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+      }
+
+      case 'update_billing': {
+        const plan = (body.plan as 'free' | 'starter' | 'pro' | 'agency') || 'pro';
+        if (!state.billing) {
+          state.billing = {
+            plan,
+            status: 'active',
+            referralCode: `QONE-${userId.slice(0, 5).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
+            referralsCount: 0,
+            freeMonthsEarned: 0,
+          };
+        } else {
+          state.billing.plan = plan;
+          state.billing.status = 'active';
+        }
+        if (state.usage) {
+          state.usage.dailyLimit = plan === 'agency' ? 5000 : plan === 'pro' ? 1500 : plan === 'starter' ? 500 : 100;
+        }
+        saveWorkspace(state, userId);
+        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
       }
 
       case 'reset_account': {

@@ -3,11 +3,14 @@ import { getWorkspace, saveWorkspace } from '@/lib/store';
 import { findUserByPhone } from '@/lib/tenants';
 import { runQuantumClawAgent } from '@/lib/agent-brain';
 import { buildGoogleConnectUrl, uploadFileToGoogleDrive } from '@/lib/google-workspace';
+import { extractTextFromPdfBuffer } from '@/lib/asset-generator';
+import { formatPostMeetingActionCard, ingestMeetingContext } from '@/lib/meeting-context';
 import {
   downloadMetaCloudMedia,
   formatPerisclawDraftCard,
   getMetaCloudConfig,
   sendMetaCloudWhatsAppMessage,
+  uploadAndSendMetaCloudMedia,
 } from '@/lib/meta-cloud-wa';
 
 export const dynamic = 'force-dynamic';
@@ -400,7 +403,63 @@ export async function POST(req: NextRequest) {
             continue;
           }
 
-          // Document without Drive caption — confirm receipt & offer 1-reply Drive upload
+          // Audio file forwarded as a Document (phone call recording / GMeet audio) -> ingest straight into Qone Flow!
+          const isAudioDoc =
+            mimeType.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|opus|aac|webm)$/i.test(fileName);
+          if (isAudioDoc) {
+            const transcript = await transcribeAudioBuffer(
+              downloaded.buffer,
+              mimeType,
+              process.env.SARVAM_API_KEY || state.settings.sarvamApiKey,
+              process.env.OPENAI_API_KEY || state.settings.openaiApiKey
+            );
+            if (transcript) {
+              const { entry } = await ingestMeetingContext(state, {
+                rawText: caption ? `${caption}\n\nTranscript:\n${transcript}` : transcript,
+                source: 'phone_call',
+                titleHint: fileName.replace(/\.[^.]+$/, ''),
+              });
+              saveWorkspace(state, tenantId);
+              await sendMetaCloudWhatsAppMessage(fromPhone, formatPostMeetingActionCard(entry)).catch(() => {});
+              continue;
+            }
+          }
+
+          // PDF / CSV / TXT Document AI Reader (summarize invoices, contracts, quotes, or log to Sheets!)
+          const isPdf = mimeType.includes('pdf') || /\.pdf$/i.test(fileName);
+          const isTextDoc =
+            mimeType.includes('csv') ||
+            mimeType.startsWith('text/') ||
+            /\.(csv|txt|md|json)$/i.test(fileName);
+          if (isPdf || isTextDoc) {
+            const extracted = isPdf
+              ? extractTextFromPdfBuffer(downloaded.buffer)
+              : downloaded.buffer.toString('utf-8').slice(0, 14000);
+            if (extracted.trim().length >= 20) {
+              const promptForDoc = caption
+                ? `${caption}\n\n[Document "${fileName}" extracted content]:\n${extracted}`
+                : `Summarize this document ("${fileName}") concisely in bullet points, highlighting any totals, dates, names, risks, or action items:\n\n${extracted}`;
+              const docAgentRes = await runQuantumClawAgent({
+                state,
+                userId: tenantId,
+                prompt: promptForDoc,
+                senderName: senderProfileName || state.settings.ownerName,
+                senderPhone: fromPhone,
+                source: 'self_chat',
+              });
+              const reply = `${docAgentRes.reply}\n\n_Tip: Reply "upload it to drive" anytime in the next 15 mins to save ${fileName} to Google Drive._`;
+              await sendMetaCloudWhatsAppMessage(fromPhone, reply).catch(() => {});
+              if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+              state.agentHistory.push(
+                { role: 'user', text: `[Document: ${fileName}] ${caption || 'Summarize'}`.slice(0, 600), time: new Date().toISOString() },
+                { role: 'assistant', text: reply.slice(0, 900), time: new Date().toISOString() }
+              );
+              saveWorkspace(state, tenantId);
+              continue;
+            }
+          }
+
+          // Document without Drive caption or readable text — confirm receipt & offer 1-reply Drive upload
           const docReply = `📄 Received *${fileName}* (${Math.max(1, Math.round(downloaded.buffer.length / 1024))} KB).\nReply *"upload it to drive"* (or *"upload it to drive folder <Name>"*) to save it to Google Drive!`;
           await sendMetaCloudWhatsAppMessage(fromPhone, docReply).catch(() => {});
           continue;
@@ -444,6 +503,35 @@ export async function POST(req: NextRequest) {
           if (result.createdApproval && sent.ok && sent.messageId) {
             result.createdApproval.metaMessageId = sent.messageId;
             result.createdApproval.notifiedAt = new Date().toISOString();
+          }
+
+          // Voice-First Driving Mode: if enabled (or voice note asked for voice reply), also deliver a spoken audio note!
+          const openaiKey = process.env.OPENAI_API_KEY || state.settings.openaiApiKey;
+          if (
+            isVoiceNote &&
+            openaiKey &&
+            (state.settings.voiceReplyMode || /\breply\s+(?:in|with)\s+voice\b/i.test(incomingText))
+          ) {
+            try {
+              const spokenText = outboundText.replace(/[*_`~]/g, '').slice(0, 900);
+              const ttsRes = await fetch('https://api.openai.com/v1/audio/speech', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
+                body: JSON.stringify({ model: 'tts-1', voice: 'nova', input: spokenText, response_format: 'mp3' }),
+              });
+              if (ttsRes.ok) {
+                const audioBuf = Buffer.from(await ttsRes.arrayBuffer());
+                await uploadAndSendMetaCloudMedia({
+                  toPhone: fromPhone,
+                  buffer: audioBuf,
+                  mimeType: 'audio/mpeg',
+                  fileName: `qone-reply-${Date.now()}.mp3`,
+                  mediaType: 'audio',
+                }).catch(() => {});
+              }
+            } catch {
+              // non-fatal
+            }
           }
         }
 

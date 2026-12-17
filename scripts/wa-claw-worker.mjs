@@ -143,6 +143,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
 
+    if (method === 'POST' && pathname === '/send-event') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.sendEventMessage(body.phone, body);
+      return sendJson(res, 200, result);
+    }
+
     if (method === 'POST' && pathname === '/chat-action') {
       const sess = getOrCreateSession(userId, true);
       const result = await sess.performChatAction(body.phone || body.chatId, body.action);
