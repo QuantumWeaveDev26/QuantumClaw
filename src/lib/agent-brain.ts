@@ -374,23 +374,31 @@ async function callN8nMultiAgentRouter(params: {
   const nowIst = `${todayIsoDate}T${istTime24}+05:30`;
   const writingVoice = buildOwnerWritingVoice(params.state);
 
-  // Only inject active pending draft context when the user is NOT asking a read-only question
-  // (prevents n8n's Text Classifier from misrouting "How many leads did I get today?" into draft_message!)
+  // If the user says "send him ..." / "text her ..." / "reply to them ...", resolve the exact contact discussed in the previous turn FIRST!
+  const referencedContact = resolveReferencedContactFromHistory(params.state, params.prompt);
+
+  // Only inject active pending draft context when:
+  // (a) the user is NOT asking a read-only question, AND
+  // (b) the user hasn't just switched to a DIFFERENT contact (e.g. asked about Pavana after an older Sendil draft!)
   const isReadOnly = isReadOnlyInfoQuery(params.prompt);
-  const recentPendingDraft = !isReadOnly
+  const rawPendingDraft = !isReadOnly
     ? (params.state.approvals || []).find(
         (a) => a.status === 'pending' && Date.now() - Date.parse(a.createdAt || '0') < 60 * 60 * 1000
       )
     : undefined;
+  const refMatchesDifferentContact = Boolean(
+    referencedContact &&
+      rawPendingDraft &&
+      normalizeDigits(referencedContact.phone).slice(-10) !==
+        normalizeDigits(rawPendingDraft.targetPhone || '').slice(-10)
+  );
+  const recentPendingDraft = refMatchesDifferentContact ? undefined : rawPendingDraft;
   const pendingDraftBanner = recentPendingDraft
     ? `[ACTIVE PENDING DRAFT awaiting approval/edit]\nRecipient: ${recentPendingDraft.targetName}${recentPendingDraft.targetPhone ? ` (+${recentPendingDraft.targetPhone})` : ''}${recentPendingDraft.targetEmail ? ` (${recentPendingDraft.targetEmail})` : ''}\nChannel: ${recentPendingDraft.channel || 'whatsapp'}\nCurrent Draft Message: "${recentPendingDraft.message}"\nReason: ${recentPendingDraft.reason || ''}`
     : '';
   const historyBlock = [buildConversationHistoryBlock(params.state), pendingDraftBanner]
     .filter(Boolean)
     .join('\n\n');
-
-  // If the user says "send him ..." / "text her ..." / "reply to them ...", resolve the exact contact discussed in the previous turn FIRST!
-  const referencedContact = resolveReferencedContactFromHistory(params.state, params.prompt);
 
   const contactMap = new Map<string, { name: string; phone: string; isGroup: boolean }>();
   if (referencedContact) {
@@ -970,8 +978,9 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
       nameMatched = true;
     }
 
-    // Search across EVERY message in this chat
+    // Search across EVERY message in this chat (cap total body hit bonus so a body mention NEVER outranks a real contact name match!)
     const hitMessages: ClawChat['messages'] = [];
+    let bodyScoreAdded = 0;
     for (const m of chat.messages || []) {
       const bodyLower = (m.body || '').toLowerCase();
       let msgHits = 0;
@@ -981,14 +990,21 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
         }
       }
       if (msgHits > 0) {
-        score += Math.min(24, msgHits * 6);
+        if (bodyScoreAdded < 30) {
+          const add = Math.min(30 - bodyScoreAdded, msgHits * 6);
+          score += add;
+          bodyScoreAdded += add;
+        }
         hitMessages.push(m);
       } else if (wantsToday || wantsYesterday) {
         const d = new Date(m.timestamp);
         if (!Number.isNaN(d.getTime())) {
           const msgDay = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
           if ((wantsToday && msgDay === todayStr) || (wantsYesterday && msgDay === yesterdayStr)) {
-            score += 6;
+            if (bodyScoreAdded < 18) {
+              score += 6;
+              bodyScoreAdded += 6;
+            }
             hitMessages.push(m);
           }
         }
@@ -1012,6 +1028,11 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
   scored.sort((a, b) => {
     if (wantsToday && !a.nameMatched && !b.nameMatched) {
       return Date.parse(b.chat.lastTimestamp || '0') - Date.parse(a.chat.lastTimestamp || '0');
+    }
+    // Contact NAME matches (e.g. "Pavana Office") ALWAYS rank above unrelated chats that only mention the name in text!
+    if (a.nameMatched !== b.nameMatched) return a.nameMatched ? -1 : 1;
+    if (a.nameMatched && b.nameMatched && a.chat.isGroup !== b.chat.isGroup) {
+      return a.chat.isGroup ? 1 : -1;
     }
     if (b.score !== a.score) return b.score - a.score;
     return Date.parse(b.chat.lastTimestamp || '0') - Date.parse(a.chat.lastTimestamp || '0');
@@ -3022,15 +3043,34 @@ Return ONLY the final revised message text (no quotes, no preamble, no explanati
   }
 
   // 1a-rev. Natural-language edit of an active pending draft ("ask him to send a quotation for 30 rupees per piece", "change it to...", "make it...")
-  if (latestPendingForRevision && !isReadOnlyInfoQuery(cleanPrompt)) {
+  // CRITICAL: Only revise `latestPendingForRevision` if the user has NOT moved on to a DIFFERENT contact in the immediately previous turn!
+  const referencedContactFromPrevTurn = resolveReferencedContactFromHistory(state, cleanPrompt);
+  const pendingDraftSupersededByNewTopic = Boolean(
+    latestPendingForRevision &&
+      referencedContactFromPrevTurn &&
+      normalizeDigits(referencedContactFromPrevTurn.phone).slice(-10) !==
+        normalizeDigits(latestPendingForRevision.targetPhone || '').slice(-10)
+  );
+  const lastAssistantTurn = [...(state.agentHistory || [])].reverse().find((h) => h.role === 'assistant');
+  const lastTurnWasDraftForSameTarget = Boolean(
+    latestPendingForRevision &&
+      lastAssistantTurn &&
+      (lastAssistantTurn.text.toLowerCase().includes(latestPendingForRevision.targetName.toLowerCase()) ||
+        (latestPendingForRevision.targetPhone &&
+          lastAssistantTurn.text.includes(latestPendingForRevision.targetPhone.slice(-10))))
+  );
+
+  if (latestPendingForRevision && !pendingDraftSupersededByNewTopic && !isReadOnlyInfoQuery(cleanPrompt)) {
+    const hasExplicitEditWords =
+      /\b(change|edit|modify|update|rephrase|rewrite|instead|make\s+it|replace|quotation|quote|price|rs\.?|rupees?|₹|per\s+piece)\b/i.test(
+        cleanPrompt
+      ) || /^no[,\s]/i.test(cleanPrompt);
     const looksLikeDraftEdit =
       /^(?:ask|tell|say|write|reply|send|change|edit|modify|update|rephrase|rewrite|make|replace|instead|no[,\s]|actually[,\s]|can\s+you\s+(?:change|edit|ask|tell|make)|please\s+(?:change|edit|ask|tell|make))/i.test(
         cleanPrompt
       ) &&
-      (/\b(him|her|them|it|this|that|draft|message|instead|change|edit|modify|update|rephrase|rewrite|make\s+it|quotation|quote|price|rs\.?|rupees?|₹|per\s+piece)\b/i.test(
-        cleanPrompt
-      ) ||
-        /^no[,\s]/i.test(cleanPrompt));
+      (hasExplicitEditWords ||
+        (lastTurnWasDraftForSameTarget && /\b(him|her|them|it|this|that|draft|message)\b/i.test(cleanPrompt)));
 
     // Only treat as revision of the active draft if the user did NOT explicitly name a DIFFERENT contact
     if (looksLikeDraftEdit) {
