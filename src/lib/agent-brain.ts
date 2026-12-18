@@ -128,6 +128,221 @@ interface N8nRouterResponse {
   reply?: string;
 }
 
+function isReadOnlyInfoQuery(prompt: string): boolean {
+  const p = prompt.trim();
+  const hasExplicitActionVerb =
+    /\b(send|text|whatsapp|message\s+(?:to\s+)?[a-z]|draft|reply\s+to|remind\s+me|schedule\s+(?:a\s+)?(?:message|whatsapp|meeting|call)|book\s+(?:a\s+)?meeting|email\s+[a-z]|ask\s+(?:him|her|them)|tell\s+(?:him|her|them)|change\s+(?:it|the\s+draft)|edit\s+(?:it|the\s+draft)|make\s+it\b)\b/i.test(
+      p
+    );
+  if (hasExplicitActionVerb) return false;
+  return (
+    /^(?:how\s+many|what|who|when|where|which|did\b|do\s+i|have\s+i|any\b|show|list|check|give\s+me|tell\s+me\s+(?:about|how|what|who)|brief|summarize|summary|count|leads?\b|today'?s?\b|yesterday'?s?\b)/i.test(
+      p
+    ) || /\?$/.test(p)
+  );
+}
+
+interface ParsedLeadPing {
+  name: string;
+  phone: string;
+  campaign: string;
+  timestamp: string;
+  hourIst: number;
+  timeLabelIst: string;
+}
+
+function buildLeadsReport(state: ClawWorkspace, rawPrompt: string): string {
+  const lower = rawPrompt.toLowerCase();
+  const wantsYesterday = /\byesterday\b/.test(lower);
+  const wantsWeek = /\b(this\s+week|last\s+7\s+days|weekly|past\s+week)\b/.test(lower);
+
+  const now = new Date();
+  const todayStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const yesterdayStr = new Date(now.getTime() - 86400_000).toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Kolkata',
+  });
+  const weekCutoffMs = now.getTime() - 7 * 86400_000;
+
+  const targetDateLabel = wantsWeek
+    ? 'this week (last 7 days)'
+    : wantsYesterday
+      ? new Date(now.getTime() - 86400_000).toLocaleDateString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+        })
+      : now.toLocaleDateString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+        });
+
+  const pings: ParsedLeadPing[] = [];
+
+  for (const chat of state.chats) {
+    if (chat.permission === 'blocked' || chat.archived) continue;
+    for (const m of chat.messages || []) {
+      const body = m.body || '';
+      const isLeadPing =
+        /new\s+lead\s+arrived/i.test(body) ||
+        (/campaign\s*:/i.test(body) && /landed\s*:/i.test(body));
+      if (!isLeadPing) continue;
+
+      const d = new Date(m.timestamp);
+      if (Number.isNaN(d.getTime())) continue;
+      const msgDay = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      const inRange = wantsWeek
+        ? d.getTime() >= weekCutoffMs
+        : wantsYesterday
+          ? msgDay === yesterdayStr
+          : msgDay === todayStr;
+      if (!inRange) continue;
+
+      // Parse Lead Name (👤 *Name* or Name: ...)
+      const nameMatch =
+        body.match(/👤\s*\*?([^\n*]+)\*?/) ||
+        body.match(/(?:lead|name)\s*[:\-]\s*\*?([^\n*]+)\*?/i);
+      const phoneMatch =
+        body.match(/📱\s*([+\d\s\-]{8,18})/) ||
+        body.match(/(?:\+?91[\s\-]?)?[6-9]\d{9}/);
+      const campaignMatch =
+        body.match(/campaign\s*:\s*\*?([^\n*]+)\*?/i) ||
+        body.match(/source\s*:\s*\*?([^\n*]+)\*?/i);
+
+      const rawPhone = (phoneMatch?.[1] || phoneMatch?.[0] || '').trim();
+      const normPhone = rawPhone.replace(/\D/g, '');
+      const phoneKey = normPhone.length >= 10 ? normPhone.slice(-10) : normPhone;
+      const name = (nameMatch?.[1] || rawPhone || 'Unknown lead').trim();
+      const campaign = (campaignMatch?.[1] || 'General').trim();
+
+      const hourIst = Number(
+        d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false })
+      );
+      const timeLabelIst = d
+        .toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        })
+        .toLowerCase();
+
+      pings.push({
+        name,
+        phone: phoneKey ? `+91 ${phoneKey.slice(0, 5)} ${phoneKey.slice(5)}` : rawPhone,
+        campaign,
+        timestamp: m.timestamp,
+        hourIst: Number.isNaN(hourIst) ? 12 : hourIst,
+        timeLabelIst,
+      });
+    }
+  }
+
+  pings.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+
+  if (pings.length === 0) {
+    return [
+      `*0 leads* ${wantsWeek ? 'this week' : wantsYesterday ? `yesterday (${targetDateLabel})` : `today, ${targetDateLabel}`}.`,
+      '',
+      'No new lead pings have arrived in your synced WhatsApp chats for this period yet. Want me to check yesterday or the full week instead?',
+    ].join('\n');
+  }
+
+  // Deduplicate by normalized phone (or lowercased name if phone missing)
+  const uniqueMap = new Map<string, ParsedLeadPing & { count: number; aliases: string[]; campaigns: Set<string> }>();
+  const repeatNotes: string[] = [];
+
+  for (const p of pings) {
+    const key = p.phone.replace(/\D/g, '').slice(-10) || p.name.toLowerCase();
+    const existing = uniqueMap.get(key);
+    if (!existing) {
+      uniqueMap.set(key, {
+        ...p,
+        count: 1,
+        aliases: [p.name],
+        campaigns: new Set([p.campaign]),
+      });
+    } else {
+      existing.count++;
+      existing.campaigns.add(p.campaign);
+      if (!existing.aliases.some((a) => a.toLowerCase() === p.name.toLowerCase())) {
+        existing.aliases.push(p.name);
+      }
+      // Prefer a real name over raw phone string
+      if (/^\+?[\d\s\-]+$/.test(existing.name) && !/^\+?[\d\s\-]+$/.test(p.name)) {
+        existing.name = p.name;
+      }
+    }
+  }
+
+  const uniqueLeads = Array.from(uniqueMap.values());
+  const repeatCount = pings.length - uniqueLeads.length;
+  for (const u of uniqueLeads) {
+    if (u.count > 1) {
+      const aliasText = u.aliases.length > 1 ? `${u.aliases.join(' / ')}` : u.name;
+      repeatNotes.push(`${aliasText} (${u.count}x)`);
+    }
+  }
+
+  // Campaign split across unique leads
+  const campaignCounts = new Map<string, number>();
+  for (const u of uniqueLeads) {
+    for (const c of u.campaigns) {
+      campaignCounts.set(c, (campaignCounts.get(c) || 0) + 1);
+    }
+  }
+  const campaignSplit = Array.from(campaignCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([camp, cnt]) => `${cnt} from ${camp}`)
+    .join(', ');
+
+  const latestTime = pings[0].timeLabelIst;
+  const periodPhrase = wantsWeek
+    ? `*${uniqueLeads.length} unique lead${uniqueLeads.length === 1 ? '' : 's'} this week*`
+    : wantsYesterday
+      ? `*${uniqueLeads.length} lead${uniqueLeads.length === 1 ? '' : 's'} yesterday*, ${targetDateLabel}`
+      : `*${uniqueLeads.length} lead${uniqueLeads.length === 1 ? '' : 's'} today*, ${targetDateLabel}`;
+
+  const blocks: string[] = [];
+  blocks.push(`${periodPhrase}, latest at ${latestTime}.`);
+
+  const laterBatch = uniqueLeads.filter((l) => l.hourIst >= 11);
+  const morningBatch = uniqueLeads.filter((l) => l.hourIst < 11);
+
+  if (laterBatch.length > 0 && morningBatch.length > 0) {
+    blocks.push(
+      ['Midday / afternoon:', ...laterBatch.slice(0, 12).map((l) => `• ${l.name} (${l.timeLabelIst})`)].join('\n')
+    );
+    blocks.push(
+      `Early morning: ${morningBatch
+        .slice(0, 12)
+        .map((l) => l.name)
+        .join(', ')}.`
+    );
+  } else {
+    blocks.push(
+      uniqueLeads
+        .slice(0, 15)
+        .map((l) => `• ${l.name} — ${l.campaign} (${l.timeLabelIst})`)
+        .join('\n')
+    );
+  }
+
+  if (repeatCount > 0) {
+    blocks.push(
+      `That's ${pings.length} lead pings, with ${repeatCount} repeat${repeatCount === 1 ? '' : 's'}: ${repeatNotes.slice(0, 5).join(', ')}.`
+    );
+  }
+
+  blocks.push(
+    `Campaign split: ${campaignSplit}. Want me to list their phone numbers or draft a follow-up to any of them?`
+  );
+
+  return blocks.join('\n\n');
+}
+
 async function callN8nMultiAgentRouter(params: {
   prompt: string;
   state: ClawWorkspace;
@@ -151,11 +366,14 @@ async function callN8nMultiAgentRouter(params: {
   const nowIst = `${todayIst}T${istTime24}+05:30`;
   const writingVoice = buildOwnerWritingVoice(params.state);
 
-  // Include the active pending draft (within last 60 mins) directly in conversationHistory AND as structured pendingDraft
-  // so edits like "ask him to send a quotation for 30 rupees per piece" ALWAYS preserve the exact recipient!
-  const recentPendingDraft = (params.state.approvals || []).find(
-    (a) => a.status === 'pending' && Date.now() - Date.parse(a.createdAt || '0') < 60 * 60 * 1000
-  );
+  // Only inject active pending draft context when the user is NOT asking a read-only question
+  // (prevents n8n's Text Classifier from misrouting "How many leads did I get today?" into draft_message!)
+  const isReadOnly = isReadOnlyInfoQuery(params.prompt);
+  const recentPendingDraft = !isReadOnly
+    ? (params.state.approvals || []).find(
+        (a) => a.status === 'pending' && Date.now() - Date.parse(a.createdAt || '0') < 60 * 60 * 1000
+      )
+    : undefined;
   const pendingDraftBanner = recentPendingDraft
     ? `[ACTIVE PENDING DRAFT awaiting approval/edit]\nRecipient: ${recentPendingDraft.targetName}${recentPendingDraft.targetPhone ? ` (+${recentPendingDraft.targetPhone})` : ''}${recentPendingDraft.targetEmail ? ` (${recentPendingDraft.targetEmail})` : ''}\nChannel: ${recentPendingDraft.channel || 'whatsapp'}\nCurrent Draft Message: "${recentPendingDraft.message}"\nReason: ${recentPendingDraft.reason || ''}`
     : '';
@@ -579,10 +797,22 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
   const strippedPrompt = rawPrompt.replace(/\[Context:[^\]]*\]/gi, '').trim();
   const lowerPrompt = strippedPrompt.toLowerCase();
 
-  const keywords = lowerPrompt
+  const rawKeywords = lowerPrompt
     .replace(/[^a-z0-9+\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+  // Expand singular/plural stems (e.g. "leads" -> also match "lead", "meetings" -> "meeting")
+  const keywordSet = new Set<string>();
+  for (const w of rawKeywords) {
+    keywordSet.add(w);
+    if (w.length >= 4 && w.endsWith('s') && !w.endsWith('ss')) {
+      keywordSet.add(w.slice(0, -1));
+    }
+    if (w.length >= 5 && w.endsWith('es')) {
+      keywordSet.add(w.slice(0, -2));
+    }
+  }
+  const keywords = Array.from(keywordSet);
 
   const wantsToday =
     /\btoday\b|\bbrief\b|\bbriefing\b|\boverall\b|\bsummary\b|\bsummarize\b|\brecent\b|\blatest\b|\bwhat happened\b/i.test(
@@ -2136,6 +2366,15 @@ async function callOpenAIWithTools(
   let anyMutated = false;
   let lastCreatedApproval: ApprovalDraft | undefined;
 
+  const readOnlyMode = isReadOnlyInfoQuery(userPrompt);
+  const availableTools = readOnlyMode
+    ? AGENT_TOOLS.filter(
+        (t) =>
+          !t.function.name.startsWith('draft_') &&
+          !t.function.name.startsWith('send_whatsapp_')
+      )
+    : AGENT_TOOLS;
+
   // Allow up to 3 tool-calling rounds so the AI can look up data + draft naturally in one turn
   for (let round = 0; round < 3; round++) {
     const controller = new AbortController();
@@ -2151,7 +2390,7 @@ async function callOpenAIWithTools(
           model: 'gpt-4o-mini',
           temperature: 0.25,
           messages,
-          tools: AGENT_TOOLS,
+          tools: availableTools,
           tool_choice: 'auto',
         }),
         signal: controller.signal,
@@ -2675,8 +2914,21 @@ Return ONLY the final revised message text (no quotes, no preamble, no explanati
     }
   }
 
+  // 1a-leads. Deterministic Perisclaw-Grade Lead Counter & Breakdown ("How many leads did I get today?", "today's leads", "leads yesterday", "leads this week")
+  if (
+    isReadOnlyInfoQuery(cleanPrompt) &&
+    /\b(leads?|new\s+leads?|lead\s+pings?|lead\s+count)\b/i.test(cleanPrompt) &&
+    !/\b(sheet|spreadsheet|google\s+drive|gmail|email)\b/i.test(cleanPrompt)
+  ) {
+    return {
+      reply: buildLeadsReport(state, cleanPrompt),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
   // 1a-rev. Natural-language edit of an active pending draft ("ask him to send a quotation for 30 rupees per piece", "change it to...", "make it...")
-  if (latestPendingForRevision) {
+  if (latestPendingForRevision && !isReadOnlyInfoQuery(cleanPrompt)) {
     const looksLikeDraftEdit =
       /^(?:ask|tell|say|write|reply|send|change|edit|modify|update|rephrase|rewrite|make|replace|instead|no[,\s]|actually[,\s]|can\s+you\s+(?:change|edit|ask|tell|make)|please\s+(?:change|edit|ask|tell|make))/i.test(
         cleanPrompt
@@ -3901,13 +4153,19 @@ Keep it crisp and WhatsApp-friendly.`,
   );
 
   const systemPrompt = [
-    `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (like Perisclaw).`,
+    `You are ${state.settings.brandName}, a WhatsApp-native executive AI chief-of-staff (Perisclaw-grade clarity).`,
     'Understand natural, casual everyday language — the user never needs to remember special commands.',
+    'STRICT INTENT RULE: If the user asks a QUESTION (e.g. "how many...", "what happened...", "who messaged...", "did X reply?"), ONLY ANSWER THE QUESTION accurately from the data. NEVER create an outbound draft or ask for send approval unless the user explicitly asked you to send/text/message/draft/reply/email!',
+    'PERISCLAW WHATSAPP FORMATTING RULES (STRICTLY FOLLOW):',
+    '- Use clean, scannable blocks separated by a single blank line (never walls of text, NEVER use markdown ### headings, NEVER use --- horizontal divider lines, avoid emoji clutter).',
+    '- Use WhatsApp *bold* strictly for the headline metric, short section headers (*Sorted*, *Waiting on you*, *FYI*), and contact/company names.',
+    '- Use numbered lists (1., 2., 3.) for actionable briefs (so the user can reply "2 done" or "drop 3") and clean `•` bullets for item breakdowns.',
+    '- End with ONE short, natural closing question offering the next helpful step.',
     'Use your tools automatically whenever the user asks about Gmail, Google Sheets, Google Calendar, Google Drive, connecting Google, or sending an email/WhatsApp message.',
     'SAFETY RULE: Never claim you already sent an email or WhatsApp message — always use draft_email_for_approval or draft_whatsapp_for_approval first and ask the user to reply "send" or react 👍.',
-    'DRAFTING RULE: When drafting a WhatsApp message with draft_whatsapp_for_approval, ALWAYS rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient (for example, "Send a message to Akash saying that he has to schedule a meeting at 2:30 pm today" -> "Hi Akash, please schedule a meeting for 2:30 PM today."). NEVER copy third-person wording like "that he has to..." verbatim! If multiple contacts match a name, ask the user which exact contact they meant before creating a draft.',
+    'DRAFTING RULE: When drafting a WhatsApp message with draft_whatsapp_for_approval, ALWAYS rewrite the user\'s instruction into a natural, polite, ready-to-send SECOND-PERSON message addressed directly to the recipient. NEVER copy third-person wording like "that he has to..." verbatim!',
     'WHATSAPP HISTORY RULE: When answering questions about a person\'s last conversation, ALWAYS prefer their DIRECT 1-to-1 chat over group chats, and cite the exact contact/group name, who sent it (You vs them), and the exact original IST date & time from WHATSAPP_MESSAGE_HISTORY.',
-    'TODAY BRIEFING RULE: When asked to brief about today, summarize today\'s messages, or give a daily briefing, respond in a clean, structured WhatsApp executive format grouped into: *1. Needs Your Reply*, *2. Key Updates Today*, and *3. Waiting On Others* — using bullet points with contact name, exact IST time, and a 1-line summary (never raw messy dumps).',
+    'TODAY BRIEFING RULE: When asked to brief about today, format cleanly like Perisclaw:\n*Today\'s brief, <Day DD Mon>*\n\n*Sorted*\n• *Name*: ...\n\n*Waiting on you*\n• *Name*: ...\n\n*FYI*\n• *Name*: ...\n\nEnd with 1 short closing question.',
     '',
     hardRulesBlock,
     personalInstructionsBlock,
@@ -3934,7 +4192,11 @@ Keep it crisp and WhatsApp-friendly.`,
     });
 
     if (n8nRes) {
-      if (n8nRes.agent === 'draft_message') {
+      // HARD GUARDRAIL: If the user asked a read-only question ("How many...", "What...", "Did X reply?"),
+      // NEVER let a misclassified n8n `draft_message` branch create a random approval draft!
+      if (n8nRes.agent === 'draft_message' && isReadOnlyInfoQuery(cleanPrompt)) {
+        // Fall through to Qone's direct read-only OpenAI answer engine below!
+      } else if (n8nRes.agent === 'draft_message') {
         if (n8nRes.action === 'clarify' || !n8nRes.message) {
           // Safety net: if n8n asked "which contact?" while a recent pending draft is active and the user used him/her/it/edit phrasing, revise THAT draft!
           if (
@@ -4130,7 +4392,7 @@ Keep it crisp and WhatsApp-friendly.`,
         }
       }
 
-      if (n8nRes.reply && n8nRes.reply.trim()) {
+      if (n8nRes.agent !== 'draft_message' && n8nRes.reply && n8nRes.reply.trim()) {
         return {
           reply: n8nRes.reply.trim(),
           provider: 'openai',

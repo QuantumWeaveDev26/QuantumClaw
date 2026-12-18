@@ -9,7 +9,11 @@ import {
 } from '@/lib/meta-cloud-wa';
 import { appendGoogleSheetRow, searchGoogleDriveFiles } from '@/lib/google-workspace';
 import { buildOwnerWritingVoice } from '@/lib/writing-voice';
-import { isPromotionalChat, isPromotionalOrAutomatedMessage } from '@/lib/promo-filter';
+import {
+  isBusinessLeadAlertChat,
+  isPromotionalChat,
+  isPromotionalOrAutomatedMessage,
+} from '@/lib/promo-filter';
 
 export const dynamic = 'force-dynamic';
 
@@ -380,6 +384,7 @@ export async function POST(req: NextRequest) {
         !phone ||
         phone.length < 10 ||
         phone.endsWith('9187951540') ||
+        isBusinessLeadAlertChat(name, phone, lastMessage) ||
         (ownerPhone.length >= 10 && phone.endsWith(ownerPhone.slice(-10))) ||
         /\b(otp|verification\s+code|do\s+not\s+share|credited|debited|a\/c|unsubscribe|promo|offer|zomato|swiggy|razorpay|bank|rbi)\b/i.test(
           `${name} ${lastMessage}`
@@ -496,7 +501,9 @@ export async function POST(req: NextRequest) {
       const saved = contactByPhone.get(chat.phone.replace(/[^\d]/g, ''));
       if (saved) chat.name = saved;
     }
-    if (isPromotionalChat(chat, ownerDigitsFinal)) {
+    if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
+      chat.isPromotional = false;
+    } else if (isPromotionalChat(chat, ownerDigitsFinal)) {
       chat.isPromotional = true;
       chat.triage = 'later';
     }
