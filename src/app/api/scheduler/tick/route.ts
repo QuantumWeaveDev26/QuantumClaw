@@ -10,6 +10,7 @@ import {
 import {
   fetchRecentGoogleMeetTranscripts,
   fetchUnreadImportantEmails,
+  listGoogleContacts,
   listUpcomingMeetingsSoon,
 } from '@/lib/google-workspace';
 import { formatPostMeetingActionCard, ingestMeetingContext } from '@/lib/meeting-context';
@@ -285,6 +286,37 @@ export async function POST(req: NextRequest) {
           state.matters = state.matters.slice(0, 40);
         }
       }
+      // 2e-contacts. 6-Hour Google Contacts Phonebook Sync (restores exact saved names like "Pavana Office", "Akarsh Office", "NH" over WhatsApp pushNames like "paaavz"!)
+      const lastContactsSyncMs = (state as unknown as { lastGoogleContactsSyncAt?: string }).lastGoogleContactsSyncAt
+        ? Date.parse((state as unknown as { lastGoogleContactsSyncAt?: string }).lastGoogleContactsSyncAt || '0')
+        : 0;
+      if (nowMs - lastContactsSyncMs >= 6 * 60 * 60_000) {
+        const gcRes = await listGoogleContacts(state).catch(() => ({ ok: false, contacts: [] }));
+        if (gcRes.ok && gcRes.contacts && gcRes.contacts.length > 0) {
+          const phoneMap = new Map<string, string>();
+          for (const c of state.contacts || []) {
+            if (c.phone && c.name) phoneMap.set(c.phone.replace(/\D/g, ''), c.name);
+          }
+          let renamedChats = 0;
+          for (const gc of gcRes.contacts) {
+            phoneMap.set(gc.phone, gc.name);
+          }
+          state.contacts = Array.from(phoneMap.entries()).map(([phone, name]) => ({ phone, name }));
+          for (const chat of state.chats) {
+            if (chat.isGroup || !chat.phone) continue;
+            const d = chat.phone.replace(/\D/g, '');
+            const realName = phoneMap.get(d) || (d.length >= 10 ? phoneMap.get(`91${d.slice(-10)}`) : undefined);
+            if (realName && realName !== chat.name) {
+              chat.name = realName;
+              renamedChats++;
+            }
+          }
+          (state as unknown as { lastGoogleContactsSyncAt?: string }).lastGoogleContactsSyncAt = nowIso;
+          actions.push(`${userId}:google_contacts_sync:${gcRes.contacts.length}contacts/${renamedChats}renamed`);
+          mutated = true;
+        }
+      }
+
       // 2e. 15-Minute Google Meet Transcript Auto-Sync into Qone Flow Meeting Context Vault!
       const lastMeetMs = state.lastMeetSyncAt ? Date.parse(state.lastMeetSyncAt) : 0;
       if (nowMs - lastMeetMs >= 15 * 60_000) {

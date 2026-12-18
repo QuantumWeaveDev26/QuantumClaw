@@ -705,6 +705,55 @@ export async function deleteCalendarEvent(
   return { ok: true };
 }
 
+export async function listGoogleContacts(
+  state: ClawWorkspace,
+  maxTotal = 2000
+): Promise<{ ok: boolean; contacts?: Array<{ name: string; phone: string }>; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const out: Array<{ name: string; phone: string }> = [];
+  let nextPageToken = '';
+
+  for (let page = 0; page < 4 && out.length < maxTotal; page++) {
+    const url = `https://people.googleapis.com/v1/people/me/connections?personFields=names,phoneNumbers&pageSize=1000${
+      nextPageToken ? `&pageToken=${encodeURIComponent(nextPageToken)}` : ''
+    }`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      connections?: Array<{
+        names?: Array<{ displayName?: string }>;
+        phoneNumbers?: Array<{ value?: string; canonicalForm?: string }>;
+      }>;
+      nextPageToken?: string;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data.error?.message || `Google Contacts list HTTP ${res.status}`,
+      };
+    }
+    for (const person of data.connections || []) {
+      const displayName = (person.names?.[0]?.displayName || '').trim();
+      if (!displayName) continue;
+      for (const pn of person.phoneNumbers || []) {
+        let digits = String(pn.canonicalForm || pn.value || '').replace(/\D/g, '');
+        if (digits.length === 10) digits = `91${digits}`;
+        if (digits.length >= 10 && digits.length <= 13) {
+          out.push({ name: displayName, phone: digits });
+        }
+      }
+    }
+    if (!data.nextPageToken) break;
+    nextPageToken = data.nextPageToken;
+  }
+
+  return { ok: true, contacts: out };
+}
+
 export async function createGoogleContact(
   state: ClawWorkspace,
   params: { name: string; phone?: string; email?: string; note?: string }

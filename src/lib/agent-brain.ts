@@ -24,6 +24,7 @@ import {
   listCalendarEvents,
   listFilesInGoogleDriveFolder,
   listGmailMessages,
+  listGoogleContacts,
   readGoogleSheetRows,
   resolveDriveMimeType,
   searchGoogleDriveFiles,
@@ -934,6 +935,26 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
     matchedMessages: ClawChat['messages'];
   }> = [];
 
+  // Cross-match query keywords against the full saved phonebook (`state.contacts`) so even if a chat temporarily
+  // displays a WhatsApp pushName like "paaavz", asking about "Pavana" STILL finds phone 919110847894 immediately!
+  const matchedContactPhones = new Set<string>();
+  for (const saved of state.contacts || []) {
+    const nmLower = (saved.name || '').toLowerCase();
+    const savedDigits = normalizeDigits(saved.phone || '');
+    if (savedDigits.length < 10) continue;
+    const nmParts = nmLower.split(/[^a-z0-9]+/).filter((p) => p.length >= 3);
+    for (const kw of keywords) {
+      if (kw.length < 3) continue;
+      if (
+        nmLower.includes(kw) ||
+        nmParts.some((p) => p === kw || (kw.length >= 4 && (p.startsWith(kw) || editDistance(kw, p) <= 1)))
+      ) {
+        matchedContactPhones.add(savedDigits.slice(-10));
+        break;
+      }
+    }
+  }
+
   for (const chat of allowedChats) {
     let score = 0;
     let nameMatched = false;
@@ -942,6 +963,11 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
 
     if (activeChatName && chatNameLower === activeChatName) {
       score += 100;
+      nameMatched = true;
+    }
+
+    if (chatPhoneDigits.length >= 10 && matchedContactPhones.has(chatPhoneDigits.slice(-10))) {
+      score += 85;
       nameMatched = true;
     }
 
@@ -3936,6 +3962,40 @@ Return ONLY the final revised message text (no quotes, no preamble, no explanati
       ].join('\n'),
       provider: 'local',
       mutated: false,
+    };
+  }
+
+  if (/^(?:sync|refresh|update)\s+(?:my\s+)?(?:google\s+)?contacts$/i.test(cleanPrompt)) {
+    const gcRes = await listGoogleContacts(state);
+    if (!gcRes.ok) {
+      return {
+        reply: `${gcRes.error}\n\nConnect Google: ${buildGoogleConnectUrl(state)}`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const phoneMap = new Map<string, string>();
+    for (const c of state.contacts || []) {
+      if (c.phone && c.name) phoneMap.set(c.phone.replace(/\D/g, ''), c.name);
+    }
+    for (const gc of gcRes.contacts || []) {
+      phoneMap.set(gc.phone, gc.name);
+    }
+    state.contacts = Array.from(phoneMap.entries()).map(([phone, name]) => ({ phone, name }));
+    let renamed = 0;
+    for (const chat of state.chats) {
+      if (chat.isGroup || !chat.phone) continue;
+      const d = chat.phone.replace(/\D/g, '');
+      const realName = phoneMap.get(d) || (d.length >= 10 ? phoneMap.get(`91${d.slice(-10)}`) : undefined);
+      if (realName && realName !== chat.name) {
+        chat.name = realName;
+        renamed++;
+      }
+    }
+    return {
+      reply: `Synced *${gcRes.contacts?.length || 0} Google Contacts* and restored *${renamed}* chat names to your saved phonebook names.`,
+      provider: 'local',
+      mutated: true,
     };
   }
 

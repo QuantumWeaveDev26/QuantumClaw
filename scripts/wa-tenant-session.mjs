@@ -571,27 +571,41 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         lastMessage: latest?.body || '',
         lastDirection: latest?.direction || 'inbound',
         lastTimestamp: latest?.timestamp || fallbackTs,
-        fullHistory: msgs.length > 0,
+        fullHistory: msgs.length >= 20,
         messages: msgs.slice(-500),
       };
     });
 
-    const contactsMap = new Map();
+  const contactsMap = new Map();
+    const contactsPriority = new Map(); // 2 = address book name, 1 = verifiedName, 0 = pushName notify
     for (const [jid, c] of contactsByJid.entries()) {
       if (jid.endsWith('@g.us')) continue;
       const resolved = canonicalJid(jid);
       const phone = resolved.endsWith('@s.whatsapp.net')
         ? jidToPhone(resolved)
         : normalizePhone(c?.phoneNumber || '');
-      const bestName =
-        (c?.name && !isMaskedOrPhoneName(c.name) ? c.name.trim() : '') ||
-        (c?.verifiedName && !isMaskedOrPhoneName(c.verifiedName) ? c.verifiedName.trim() : '') ||
-        (c?.notify && !isMaskedOrPhoneName(c.notify) ? c.notify.trim() : '');
-      if (phone.length >= 10 && phone.length <= 13 && bestName) {
-        contactsMap.set(phone, bestName);
+      if (phone.length < 10 || phone.length > 13) continue;
+
+      let bestName = '';
+      let priority = -1;
+      if (c?.name && !isMaskedOrPhoneName(c.name)) {
+        bestName = c.name.trim();
+        priority = 2;
+      } else if (c?.verifiedName && !isMaskedOrPhoneName(c.verifiedName)) {
+        bestName = c.verifiedName.trim();
+        priority = 1;
+      } else if (c?.notify && !isMaskedOrPhoneName(c.notify)) {
+        bestName = c.notify.trim();
+        priority = 0;
+      }
+      if (!bestName) continue;
+      const prevPri = contactsPriority.get(phone) ?? -1;
+      if (priority >= prevPri) {
+        contactsMap.set(phone, { phone, name: bestName, isAddressBook: priority >= 1 });
+        contactsPriority.set(phone, priority);
       }
     }
-    const payloadContacts = Array.from(contactsMap.entries()).map(([phone, name]) => ({ phone, name }));
+    const payloadContacts = Array.from(contactsMap.values());
 
     if (payloadChats.length === 0 && payloadContacts.length === 0) {
       return { ok: true, syncedCount: 0 };

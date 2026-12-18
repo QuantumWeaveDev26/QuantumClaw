@@ -112,6 +112,7 @@ export async function POST(req: NextRequest) {
   const workspace = getWorkspace(userId);
 
   // Merge full WhatsApp saved address-book contacts so Qone knows EVERY saved number on your phone!
+  // Never overwrite an existing saved contact name with a lower-priority pushName (isAddressBook === false).
   const contactByPhone = new Map<string, string>();
   for (const c of workspace.contacts || []) {
     const p = String(c.phone || '').replace(/[^\d]/g, '');
@@ -119,10 +120,13 @@ export async function POST(req: NextRequest) {
       contactByPhone.set(p, c.name.trim());
     }
   }
-  for (const c of incomingContacts) {
+  for (const c of incomingContacts as Array<{ phone?: string; name?: string; isAddressBook?: boolean }>) {
     const p = String(c.phone || '').replace(/[^\d]/g, '');
     if (p.length >= 10 && p.length <= 13 && c.name && !isMaskedOrPhoneName(c.name)) {
-      contactByPhone.set(p, c.name.trim());
+      const existingContactName = contactByPhone.get(p);
+      if (!existingContactName || c.isAddressBook === true) {
+        contactByPhone.set(p, c.name.trim());
+      }
     }
   }
   if (contactByPhone.size > 0) {
@@ -175,20 +179,20 @@ export async function POST(req: NextRequest) {
     const existingName = String(existing?.name || '').trim();
     const name =
       (savedContactName && !isMaskedOrPhoneName(savedContactName) ? savedContactName : '') ||
-      (rawName && !isMaskedOrPhoneName(rawName) ? rawName : '') ||
       (existingName && !isMaskedOrPhoneName(existingName) ? existingName : '') ||
-      rawName ||
+      (rawName && !isMaskedOrPhoneName(rawName) ? rawName : '') ||
       existingName ||
+      rawName ||
       id;
     const hasFullMessages = Array.isArray(raw.messages) && raw.messages.length > 0;
 
-    // When full history arrives, treat the freshly extracted messages as authoritative
-    // so corrected original timestamps & left/right directions replace older sync placeholders
+    // Never wipe previously synced messages when a small real-time batch arrives after a worker restart!
+    const existingNonSync = (existing?.messages || []).filter((m) => !String(m.id || '').startsWith('sync-'));
     const baseExisting =
-      raw.fullHistory && hasFullMessages
+      raw.fullHistory && hasFullMessages && (raw.messages?.length || 0) >= existingNonSync.length
         ? []
         : hasFullMessages
-          ? (existing?.messages || []).filter((m) => !String(m.id || '').startsWith('sync-'))
+          ? existingNonSync
           : [...(existing?.messages || [])];
 
     const mergedById = new Map<string, (typeof baseExisting)[number]>();
@@ -497,9 +501,12 @@ export async function POST(req: NextRequest) {
   // Backfill real saved contact names & promotional flags across ALL existing chats
   const ownerDigitsFinal = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
   for (const chat of existingById.values()) {
-    if (!chat.isGroup && chat.phone && isMaskedOrPhoneName(chat.name)) {
+    if (!chat.isGroup && chat.phone) {
       const saved = contactByPhone.get(chat.phone.replace(/[^\d]/g, ''));
-      if (saved) chat.name = saved;
+      if (saved && !isMaskedOrPhoneName(saved) && (isMaskedOrPhoneName(chat.name) || saved.toLowerCase() !== chat.name.toLowerCase())) {
+        // Only upgrade from contactByPhone when saved is an address-book contact or chat name is masked
+        if (isMaskedOrPhoneName(chat.name)) chat.name = saved;
+      }
     }
     if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
       chat.isPromotional = false;
