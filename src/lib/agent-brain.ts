@@ -355,7 +355,15 @@ async function callN8nMultiAgentRouter(params: {
   }
 
   const now = new Date();
-  const todayIst = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const todayIsoDate = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const todayPrettyIst = now.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const todayIst = `${todayPrettyIst} (${todayIsoDate})`;
   const istTime24 = now.toLocaleTimeString('en-GB', {
     timeZone: 'Asia/Kolkata',
     hour: '2-digit',
@@ -363,7 +371,7 @@ async function callN8nMultiAgentRouter(params: {
     second: '2-digit',
     hour12: false,
   });
-  const nowIst = `${todayIst}T${istTime24}+05:30`;
+  const nowIst = `${todayIsoDate}T${istTime24}+05:30`;
   const writingVoice = buildOwnerWritingVoice(params.state);
 
   // Only inject active pending draft context when the user is NOT asking a read-only question
@@ -380,13 +388,30 @@ async function callN8nMultiAgentRouter(params: {
   const historyBlock = [buildConversationHistoryBlock(params.state), pendingDraftBanner]
     .filter(Boolean)
     .join('\n\n');
-  const searchSource = `${params.prompt} ${recentPendingDraft?.targetName || ''} ${historyBlock.slice(-400)}`;
-  const words = searchSource
+
+  // If the user says "send him ..." / "text her ..." / "reply to them ...", resolve the exact contact discussed in the previous turn FIRST!
+  const referencedContact = resolveReferencedContactFromHistory(params.state, params.prompt);
+
+  const contactMap = new Map<string, { name: string; phone: string; isGroup: boolean }>();
+  if (referencedContact) {
+    contactMap.set(referencedContact.phone || referencedContact.name, {
+      name: referencedContact.name,
+      phone: referencedContact.phone,
+      isGroup: false,
+    });
+  }
+
+  // Only match non-stop words from the prompt (and recent history fallback) so verbs like "send" NEVER match "Sendil"!
+  const promptWords = params.prompt
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
+  const historyWords = `${recentPendingDraft?.targetName || ''} ${historyBlock.slice(-360)}`
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
+  const words = [...promptWords, ...historyWords];
 
-  const contactMap = new Map<string, { name: string; phone: string; isGroup: boolean }>();
   for (const w of words) {
     for (const c of findMatchingChats(params.state, w)) {
       if (isQoneSelfBotOrOwner(params.state, c.phone || '')) continue;
@@ -400,8 +425,8 @@ async function callN8nMultiAgentRouter(params: {
       if (isQoneSelfBotOrOwner(params.state, saved.phone)) continue;
       const nmLower = saved.name.toLowerCase();
       if (
-        nmLower.includes(wLower) ||
-        nmLower.split(/[^a-z0-9]+/).some((tok) => tok.length >= 3 && editDistance(wLower, tok) <= 1)
+        nmLower === wLower ||
+        nmLower.split(/[^a-z0-9]+/).some((tok) => tok.length >= 3 && (tok === wLower || (wLower.length >= 4 && tok.startsWith(wLower)) || (wLower.length >= 4 && editDistance(wLower, tok) <= 1)))
       ) {
         if (!contactMap.has(saved.phone)) {
           contactMap.set(saved.phone, { name: saved.name, phone: saved.phone, isGroup: false });
@@ -429,6 +454,7 @@ async function callN8nMultiAgentRouter(params: {
         todayIst,
         nowIst,
         writingVoice,
+        referencedContact: referencedContact || null,
         pendingDraft: recentPendingDraft
           ? {
               id: recentPendingDraft.id,
@@ -776,11 +802,73 @@ function formatIstTimestamp(iso?: string): string {
 }
 
 const STOP_WORDS = new Set([
-  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when', 'where', 'who', 'why', 'how',
+  'the', 'and', 'for', 'with', 'from', 'fopm', 'that', 'this', 'what', 'when', 'where', 'who', 'why', 'how',
   'did', 'does', 'have', 'has', 'had', 'was', 'were', 'are', 'you', 'your', 'about', 'tell', 'show',
   'give', 'find', 'check', 'any', 'all', 'last', 'chat', 'chats', 'message', 'messages', 'whatsapp',
   'sent', 'received', 'please', 'can', 'could', 'would', 'should', 'into', 'they', 'them', 'their',
+  // Critical action verbs, pronouns, adjectives & time words so "send" NEVER matches "Sendil" or "some" matches "Somesh"!
+  'send', 'sending', 'text', 'ping', 'call', 'reply', 'draft', 'write', 'ask', 'say', 'saying', 'make',
+  'some', 'something', 'him', 'her', 'his', 'hers', 'person', 'guy', 'contact', 'engaging', 'friendly',
+  'polite', 'nice', 'short', 'quick', 'casual', 'formal', 'warm', 'good', 'cool', 'great', 'best',
+  'follow', 'followup', 'update', 'reminder', 'remind', 'schedule', 'today', 'tomorrow', 'yesterday',
+  'morning', 'afternoon', 'evening', 'night', 'later', 'now', 'soon', 'again', 'bro', 'sir', 'madam',
+  'thanks', 'thank', 'hello', 'hey', 'new', 'old', 'previous', 'recent', 'latest', 'instead', 'change',
+  'edit', 'modify', 'rephrase', 'rewrite', 'quotation', 'quote', 'price', 'rupees', 'piece', 'office',
 ]);
+
+/**
+ * Resolves a pronoun ("him", "her", "them", "that person") in the latest prompt back to
+ * the exact contact discussed in the immediately preceding conversation turns!
+ */
+function resolveReferencedContactFromHistory(
+  state: ClawWorkspace,
+  prompt: string
+): { name: string; phone: string } | null {
+  const hasPronoun = /\b(him|her|them|his|hers|that\s+person|same\s+(?:person|contact|guy))\b/i.test(prompt);
+  if (!hasPronoun) return null;
+
+  // If the prompt itself already names a specific contact, don't override it
+  const promptTokens = prompt
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !STOP_WORDS.has(w.toLowerCase()));
+  for (const tok of promptTokens) {
+    const direct = findMatchingChats(state, tok);
+    if (direct.length > 0 && !direct[0].isGroup) {
+      return null;
+    }
+  }
+
+  // Walk recent conversation turns from NEWEST to OLDEST and find the most recently discussed real contact
+  const recentTurns = [...(state.agentHistory || [])].slice(-6).reverse();
+  for (const turn of recentTurns) {
+    const text = turn.text || '';
+    // Check explicit phone number in turn first
+    const phoneHit = text.match(/\+?91\d{10}|\b[6-9]\d{9}\b/);
+    if (phoneHit) {
+      const digits = normalizeWhatsAppPhone(phoneHit[0]);
+      if (!isQoneSelfBotOrOwner(state, digits)) {
+        const chatHit = state.chats.find(
+          (c) => !c.archived && normalizeDigits(c.phone || '').endsWith(digits.slice(-10))
+        );
+        if (chatHit) return { name: chatHit.name, phone: chatHit.phone };
+      }
+    }
+    // Check contact names in synced chats (preferring exact non-stop-word matches from that turn)
+    const turnWords = text
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
+    for (const w of turnWords) {
+      const matches = findMatchingChats(state, w).filter((c) => !c.isGroup && c.phone);
+      if (matches.length > 0) {
+        return { name: matches[0].name, phone: matches[0].phone };
+      }
+    }
+  }
+
+  return null;
+}
 
 function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: string): {
   contextBlock: string;
@@ -792,8 +880,14 @@ function buildRelevantWhatsAppHistoryContext(state: ClawWorkspace, rawPrompt: st
   }
 
   // 1. Check if prompt carries an explicit UI context tag: [Context: Chat with <Name> ...]
+  // Also if the user uses a pronoun ("send him ..."), include the referenced contact from the previous turn so their chat history is loaded!
   const ctxMatch = rawPrompt.match(/\[Context:\s*Chat with\s+([^(\]]+)/i);
-  const activeChatName = ctxMatch ? ctxMatch[1].trim().toLowerCase() : '';
+  const refFromHistory = resolveReferencedContactFromHistory(state, rawPrompt);
+  const activeChatName = ctxMatch
+    ? ctxMatch[1].trim().toLowerCase()
+    : refFromHistory
+      ? refFromHistory.name.toLowerCase()
+      : '';
   const strippedPrompt = rawPrompt.replace(/\[Context:[^\]]*\]/gi, '').trim();
   const lowerPrompt = strippedPrompt.toLowerCase();
 

@@ -22,9 +22,15 @@ export function formatPerisclawDraftCard(draft: ApprovalDraft): string {
     ? `Email Draft for *${draft.targetEmail}*${draft.subject ? ` (${draft.subject})` : ''}`
     : `Draft for *${draft.targetName}*${draft.targetPhone ? ` (+${draft.targetPhone})` : ''}`;
 
+  const rawReason = (draft.reason || '').trim();
+  const isInternalDebugReason =
+    !rawReason ||
+    /^(n8n\s+drafting\s+agent|natural-language\s+(?:whatsapp|email)\s+request|requested\s+via|revised\s+draft\s+for)/i.test(
+      rawReason
+    );
+
   return [
-    draft.reason || `Suggested reply for ${draft.targetName}`,
-    '',
+    ...(isInternalDebugReason ? [] : [rawReason, '']),
     targetLine,
     `> ${draft.message}`,
     '',
