@@ -13,7 +13,9 @@ import {
   isBusinessLeadAlertChat,
   isPromotionalChat,
   isPromotionalOrAutomatedMessage,
+  isTransactionalServiceChat,
 } from '@/lib/promo-filter';
+import { redactSecrets } from '@/lib/secret-guard';
 
 export const dynamic = 'force-dynamic';
 
@@ -186,14 +188,9 @@ export async function POST(req: NextRequest) {
       id;
     const hasFullMessages = Array.isArray(raw.messages) && raw.messages.length > 0;
 
-    // Never wipe previously synced messages when a small real-time batch arrives after a worker restart!
+    // Always union existingNonSync + incoming raw.messages by msgId so older messages are NEVER wiped on restart!
     const existingNonSync = (existing?.messages || []).filter((m) => !String(m.id || '').startsWith('sync-'));
-    const baseExisting =
-      raw.fullHistory && hasFullMessages && (raw.messages?.length || 0) >= existingNonSync.length
-        ? []
-        : hasFullMessages
-          ? existingNonSync
-          : [...(existing?.messages || [])];
+    const baseExisting = hasFullMessages ? existingNonSync : [...(existing?.messages || [])];
 
     const mergedById = new Map<string, (typeof baseExisting)[number]>();
     for (const m of baseExisting) {
@@ -235,7 +232,11 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const mergedMessages = Array.from(mergedById.values());
+    const mergedMessages = Array.from(mergedById.values()).sort((a, b) => {
+      const ta = Date.parse(a.timestamp || '') || 0;
+      const tb = Date.parse(b.timestamp || '') || 0;
+      return ta - tb;
+    });
     if (mergedMessages.length > 0 && hasFullMessages) {
       const latestMsg = mergedMessages[mergedMessages.length - 1];
       lastMessage = latestMsg.body || lastMessage;
@@ -383,12 +384,22 @@ export async function POST(req: NextRequest) {
 
       // 3. Proactive Smart Reply Suggestions (Perisclaw's #1 hook: auto-drafts in owner's writing voice for real 1-to-1 inbound questions!)
       const proactiveEnabled = workspace.settings.proactiveDraftSuggestions !== false;
+      const trimmedLastMessage = lastMessage.trim();
+      const isUrlOnly = /^https?:\/\/\S+$/i.test(trimmedLastMessage);
+      const isAwsConsoleOrSsoLink =
+        /(?:https?:\/\/)?[^\s]*(?:amazonaws\.com|awsapps\.com|console\.aws\.|signin\.aws\.|aws\.amazon\.com\/console|\/sso\b|\bsso\.|okta\.com|auth0\.com|login\.microsoftonline\.com)/i.test(
+          trimmedLastMessage
+        );
       const isBotOrSpam =
         isGroup ||
         !phone ||
         phone.length < 10 ||
         phone.endsWith('9187951540') ||
+        isUrlOnly ||
+        isAwsConsoleOrSsoLink ||
         isBusinessLeadAlertChat(name, phone, lastMessage) ||
+        isTransactionalServiceChat(updatedChat) ||
+        isPromotionalChat(updatedChat, ownerPhone) ||
         (ownerPhone.length >= 10 && phone.endsWith(ownerPhone.slice(-10))) ||
         /\b(otp|verification\s+code|do\s+not\s+share|credited|debited|a\/c|unsubscribe|promo|offer|zomato|swiggy|razorpay|bank|rbi)\b/i.test(
           `${name} ${lastMessage}`
@@ -423,7 +434,7 @@ export async function POST(req: NextRequest) {
           const voice = buildOwnerWritingVoice(workspace);
           const recentCtx = mergedMessages
             .slice(-6)
-            .map((m) => `${m.direction === 'outbound' ? 'You' : name}: ${m.body}`)
+            .map((m) => `${m.direction === 'outbound' ? 'You' : name}: ${redactSecrets(m.body)}`)
             .join('\n');
           const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
             method: 'POST',
@@ -465,16 +476,6 @@ export async function POST(req: NextRequest) {
                 draft.metaMessageId = sent.messageId;
                 draft.notifiedAt = new Date().toISOString();
                 workspace.approvals.unshift(draft);
-                // Persist into agentHistory so follow-up edits ("ask him to quote 30 rupees instead") ALWAYS retain recipient context!
-                if (!Array.isArray(workspace.agentHistory)) workspace.agentHistory = [];
-                workspace.agentHistory.push({
-                  role: 'assistant',
-                  text: `Suggested reply draft for ${name} (+${draft.targetPhone}) in response to "${lastMessage.slice(0, 120)}": "${suggestedReply}"`,
-                  time: new Date().toISOString(),
-                });
-                if (workspace.agentHistory.length > 24) {
-                  workspace.agentHistory = workspace.agentHistory.slice(-24);
-                }
               }
             }
           }
@@ -513,6 +514,8 @@ export async function POST(req: NextRequest) {
     } else if (isPromotionalChat(chat, ownerDigitsFinal)) {
       chat.isPromotional = true;
       chat.triage = 'later';
+    } else if (chat.isPromotional) {
+      chat.isPromotional = false;
     }
   }
 

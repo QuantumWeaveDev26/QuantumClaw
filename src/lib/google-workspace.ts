@@ -135,7 +135,8 @@ export async function exchangeGoogleAuthCode(
 }
 
 export async function getValidGoogleAccessToken(
-  state: ClawWorkspace
+  state: ClawWorkspace,
+  userId = 'owner'
 ): Promise<{ ok: boolean; accessToken?: string; email?: string; error?: string }> {
   const oauth = state.settings.googleOAuth;
   if (!oauth?.accessToken) {
@@ -188,7 +189,7 @@ export async function getValidGoogleAccessToken(
 
   oauth.accessToken = data.access_token;
   oauth.expiresAt = Date.now() + Math.max(60, Number(data.expires_in || 3500) - 60) * 1000;
-  saveWorkspace(state);
+  saveWorkspace(state, userId);
   return { ok: true, accessToken: oauth.accessToken, email: oauth.email };
 }
 
@@ -196,67 +197,185 @@ export async function getValidGoogleAccessToken(
 // 1. GMAIL: List / Search & Send (Approval-First!)
 // ---------------------------------------------------------------------------
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  rsquo: '’',
+  lsquo: '‘',
+  rdquo: '”',
+  ldquo: '“',
+  ndash: '–',
+  mdash: '—',
+  bull: '•',
+  hellip: '…',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  inr: '₹',
+};
+
+function decodeHtmlEntities(input: string): string {
+  if (!input) return '';
+  return input.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (match, entity: string) => {
+    if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const codePoint = Number.parseInt(entity.slice(2), 16);
+      if (!Number.isNaN(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff) {
+        try {
+          return String.fromCodePoint(codePoint);
+        } catch {
+          return match;
+        }
+      }
+      return match;
+    }
+    if (entity.startsWith('#')) {
+      const codePoint = Number.parseInt(entity.slice(1), 10);
+      if (!Number.isNaN(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff) {
+        try {
+          return String.fromCodePoint(codePoint);
+        } catch {
+          return match;
+        }
+      }
+      return match;
+    }
+    const lower = entity.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)
+      ? NAMED_HTML_ENTITIES[lower]
+      : match;
+  });
+}
+
+function htmlToReadableText(html: string): string {
+  if (!html) return '';
+  const stripped = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<hr\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6]|blockquote|section|article|header|footer|table)>/gi, '\n')
+    .replace(/<\/(?:td|th)>/gi, '  ')
+    .replace(/<[^>]+>/g, ' ');
+
+  const decoded = decodeHtmlEntities(stripped)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  return decoded
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export interface GmailSummaryItem {
   id: string;
+  threadId?: string;
   from: string;
+  to?: string;
   subject: string;
   date: string;
   snippet: string;
+  labelIds?: string[];
 }
 
 export async function listGmailMessages(
   state: ClawWorkspace,
   query = 'in:inbox',
-  maxResults = 6
+  maxResults = 10,
+  userId = 'owner'
 ): Promise<{ ok: boolean; messages?: GmailSummaryItem[]; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
-  const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}&q=${encodeURIComponent(
+  const limit = Math.min(25, Math.max(1, Number(maxResults) || 10));
+  const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${limit}&q=${encodeURIComponent(
     query
   )}`;
   const listRes = await fetch(listUrl, {
     headers: { Authorization: `Bearer ${auth.accessToken}` },
   });
   const listJson = (await listRes.json().catch(() => ({}))) as {
-    messages?: { id: string }[];
+    messages?: { id: string; threadId?: string }[];
     error?: { message?: string };
   };
   if (!listRes.ok) {
     return { ok: false, error: listJson.error?.message || `Gmail API HTTP ${listRes.status}` };
   }
 
-  const ids = (listJson.messages || []).slice(0, maxResults);
+  const ids = (listJson.messages || []).slice(0, limit);
   const items: GmailSummaryItem[] = [];
+  const BATCH_SIZE = 6;
 
-  for (const m of ids) {
-    const detailRes = await fetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
-      { headers: { Authorization: `Bearer ${auth.accessToken}` } }
+  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+    const batch = ids.slice(i, i + BATCH_SIZE);
+    const batchItems = await Promise.all(
+      batch.map(async (m): Promise<GmailSummaryItem> => {
+        try {
+          const detailRes = await fetch(
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
+              m.id
+            )}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`,
+            { headers: { Authorization: `Bearer ${auth.accessToken}` } }
+          );
+          const detail = (await detailRes.json().catch(() => ({}))) as {
+            threadId?: string;
+            labelIds?: string[];
+            snippet?: string;
+            payload?: { headers?: { name: string; value: string }[] };
+          };
+          const headers = detail.payload?.headers || [];
+          const getHeader = (name: string) =>
+            headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || '';
+
+          return {
+            id: m.id,
+            threadId: detail.threadId || m.threadId,
+            from: getHeader('From') || 'Unknown sender',
+            to: getHeader('To') || '',
+            subject: getHeader('Subject') || '(No subject)',
+            date: getHeader('Date') || '',
+            snippet: decodeHtmlEntities((detail.snippet || '').trim()),
+            labelIds: Array.isArray(detail.labelIds) ? detail.labelIds : [],
+          };
+        } catch {
+          return {
+            id: m.id,
+            threadId: m.threadId,
+            from: 'Unknown sender',
+            to: '',
+            subject: '(No subject)',
+            date: '',
+            snippet: '',
+            labelIds: [],
+          };
+        }
+      })
     );
-    const detail = (await detailRes.json().catch(() => ({}))) as {
-      snippet?: string;
-      payload?: { headers?: { name: string; value: string }[] };
-    };
-    const headers = detail.payload?.headers || [];
-    const getHeader = (name: string) =>
-      headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value || '';
-
-    items.push({
-      id: m.id,
-      from: getHeader('From') || 'Unknown sender',
-      subject: getHeader('Subject') || '(No subject)',
-      date: getHeader('Date') || '',
-      snippet: (detail.snippet || '').trim(),
-    });
+    items.push(...batchItems);
   }
 
   return { ok: true, messages: items };
 }
 
+interface GmailMimePart {
+  mimeType?: string;
+  body?: { data?: string; size?: number };
+  parts?: GmailMimePart[];
+}
+
 export async function getGmailMessageDetail(
   state: ClawWorkspace,
-  messageId: string
+  messageId: string,
+  userId = 'owner'
 ): Promise<{
   ok: boolean;
   message?: {
@@ -271,7 +390,7 @@ export async function getGmailMessageDetail(
   };
   error?: string;
 }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const res = await fetch(
@@ -282,10 +401,8 @@ export async function getGmailMessageDetail(
     id?: string;
     threadId?: string;
     snippet?: string;
-    payload?: {
+    payload?: GmailMimePart & {
       headers?: { name: string; value: string }[];
-      body?: { data?: string };
-      parts?: Array<{ mimeType?: string; body?: { data?: string }; parts?: Array<{ mimeType?: string; body?: { data?: string } }> }>;
     };
     error?: { message?: string };
   };
@@ -305,33 +422,44 @@ export async function getGmailMessageDetail(
     }
   };
 
-  let bodyText = '';
-  const walkParts = (parts?: Array<{ mimeType?: string; body?: { data?: string }; parts?: unknown[] }>) => {
-    if (!parts) return;
-    for (const p of parts) {
-      if (p.mimeType === 'text/plain' && p.body?.data && !bodyText) {
-        bodyText = decodeB64(p.body.data);
-      } else if (Array.isArray(p.parts)) {
-        walkParts(p.parts as Array<{ mimeType?: string; body?: { data?: string }; parts?: unknown[] }>);
+  const plainParts: string[] = [];
+  const htmlParts: string[] = [];
+  const walkMimeTree = (part?: GmailMimePart) => {
+    if (!part) return;
+    const mime = (part.mimeType || '').toLowerCase();
+    if (part.body?.data) {
+      if (mime === 'text/plain' || mime.startsWith('text/plain;')) {
+        const decoded = decodeB64(part.body.data).trim();
+        if (decoded) plainParts.push(decoded);
+      } else if (mime === 'text/html' || mime.startsWith('text/html;')) {
+        const decoded = decodeB64(part.body.data).trim();
+        if (decoded) htmlParts.push(decoded);
+      }
+    }
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) {
+        walkMimeTree(child);
       }
     }
   };
-  walkParts(data.payload?.parts);
-  if (!bodyText && data.payload?.body?.data) {
-    bodyText = decodeB64(data.payload.body.data);
+  walkMimeTree(data.payload);
+
+  const plainText = plainParts.join('\n\n').trim();
+  const htmlText = htmlParts.length > 0 ? htmlToReadableText(htmlParts.join('\n')) : '';
+
+  let bodyText = '';
+  if (plainText.length > 30) {
+    bodyText = plainText;
+  } else if (htmlText) {
+    bodyText = htmlText;
+  } else if (plainText) {
+    bodyText = plainText;
+  } else if (data.payload?.body?.data) {
+    const rawFallback = decodeB64(data.payload.body.data).trim();
+    bodyText = /<[a-z][\s\S]*>/i.test(rawFallback) ? htmlToReadableText(rawFallback) : rawFallback;
   }
-  if (!bodyText) {
-    // Fallback to text/html stripped of tags
-    const htmlPart = data.payload?.parts?.find((p) => p.mimeType === 'text/html');
-    if (htmlPart?.body?.data) {
-      bodyText = decodeB64(htmlPart.body.data)
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    }
-  }
+
+  const finalBody = (bodyText || decodeHtmlEntities(data.snippet || '')).trim().slice(0, 8000);
 
   return {
     ok: true,
@@ -343,7 +471,7 @@ export async function getGmailMessageDetail(
       to: getH('To') || '',
       subject: getH('Subject') || '(No subject)',
       date: getH('Date') || '',
-      body: (bodyText || data.snippet || '').trim().slice(0, 4000),
+      body: finalBody,
     },
   };
 }
@@ -357,9 +485,10 @@ export async function sendGmailMessage(
     threadId?: string;
     inReplyTo?: string;
     attachment?: { fileName: string; mimeType: string; buffer: Buffer };
-  }
+  },
+  userId = 'owner'
 ): Promise<{ ok: boolean; id?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   let rawEmail = '';
@@ -497,9 +626,11 @@ export async function searchGoogleDriveFiles(
   state: ClawWorkspace,
   query = '',
   mimeTypeFilter?: string,
-  maxResults = 20
+  maxResults = 20,
+  searchFullText = false,
+  userId = 'owner'
 ): Promise<{ ok: boolean; files?: DriveFileItem[]; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const cleanQuery = query.trim();
@@ -514,8 +645,12 @@ export async function searchGoogleDriveFiles(
     }
   }
   if (cleanQuery && !GENERIC_DRIVE_QUERY_WORDS.has(cleanQuery.toLowerCase())) {
-    const safe = cleanQuery.replace(/'/g, "\\'");
-    clauses.push(`name contains '${safe}'`);
+    const safe = cleanQuery.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    if (searchFullText) {
+      clauses.push(`(name contains '${safe}' or fullText contains '${safe}')`);
+    } else {
+      clauses.push(`name contains '${safe}'`);
+    }
   }
 
   const limit = Math.min(30, Math.max(1, maxResults));
@@ -535,12 +670,91 @@ export async function searchGoogleDriveFiles(
   return { ok: true, files: data.files || [] };
 }
 
+export async function readGoogleDocText(
+  state: ClawWorkspace,
+  fileIdOrName: string,
+  userId = 'owner'
+): Promise<{ ok: boolean; title?: string; webViewLink?: string; text?: string; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state, userId);
+  if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
+
+  const rawInput = (fileIdOrName || '').trim();
+  if (!rawInput) {
+    return { ok: false, error: 'Please provide a Google Doc ID or name.' };
+  }
+
+  // Extract Doc ID if a Google Docs URL was passed
+  const docUrlMatch = rawInput.match(/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/i);
+  let fileId = docUrlMatch ? docUrlMatch[1] : rawInput;
+  let title: string | undefined;
+  let webViewLink: string | undefined;
+
+  if (/^[a-zA-Z0-9_-]{24,}$/.test(fileId)) {
+    try {
+      const metaRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          fileId
+        )}?supportsAllDrives=true&fields=id,name,webViewLink`,
+        { headers: { Authorization: `Bearer ${auth.accessToken}` } }
+      );
+      if (metaRes.ok) {
+        const meta = (await metaRes.json().catch(() => ({}))) as {
+          name?: string;
+          webViewLink?: string;
+        };
+        title = meta.name;
+        webViewLink = meta.webViewLink;
+      }
+    } catch {
+      // non-fatal metadata fetch
+    }
+  } else {
+    const search = await searchGoogleDriveFiles(
+      state,
+      rawInput,
+      'application/vnd.google-apps.document',
+      3,
+      false,
+      userId
+    );
+    if (!search.ok) return { ok: false, error: search.error };
+    const found = search.files?.[0];
+    if (!found) {
+      return { ok: false, error: `Could not find a Google Doc matching "${rawInput}".` };
+    }
+    fileId = found.id;
+    title = found.name;
+    webViewLink = found.webViewLink;
+  }
+
+  const expRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=text/plain`,
+    { headers: { Authorization: `Bearer ${auth.accessToken}` } }
+  );
+  if (!expRes.ok) {
+    const errJson = (await expRes.json().catch(() => ({}))) as { error?: { message?: string } };
+    return {
+      ok: false,
+      error: errJson.error?.message || `Google Doc export HTTP ${expRes.status}`,
+    };
+  }
+
+  const text = (await expRes.text()).trim().slice(0, 10000);
+  return {
+    ok: true,
+    title: title || fileId,
+    webViewLink: webViewLink || `https://docs.google.com/document/d/${fileId}/edit`,
+    text,
+  };
+}
+
 export async function readGoogleSheetRows(
   state: ClawWorkspace,
   spreadsheetId: string,
-  range = 'A1:H25'
+  range = 'A1:H25',
+  userId = 'owner'
 ): Promise<{ ok: boolean; rows?: string[][]; title?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -570,20 +784,38 @@ export interface CalendarEventItem {
   end: string;
   location?: string;
   htmlLink?: string;
+  description?: string;
+  attendees?: string[];
+  meetLink?: string;
 }
 
 export async function listCalendarEvents(
   state: ClawWorkspace,
-  daysAhead = 7
+  daysAhead = 7,
+  options?: { daysBack?: number; query?: string; maxResults?: number },
+  userId = 'owner'
 ): Promise<{ ok: boolean; events?: CalendarEventItem[]; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
-  const timeMin = new Date().toISOString();
-  const timeMax = new Date(Date.now() + daysAhead * 86400_000).toISOString();
-  const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=10&timeMin=${encodeURIComponent(
-    timeMin
-  )}&timeMax=${encodeURIComponent(timeMax)}`;
+  const daysBack = Math.max(0, Number(options?.daysBack || 0));
+  const maxResults = Math.min(50, Math.max(1, Number(options?.maxResults ?? 20)));
+  const now = Date.now();
+  const timeMin = new Date(now - daysBack * 86400_000).toISOString();
+  const timeMax = new Date(now + Math.max(0, daysAhead) * 86400_000).toISOString();
+
+  const params = new URLSearchParams({
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    maxResults: String(maxResults),
+    timeMin,
+    timeMax,
+  });
+  if (options?.query?.trim()) {
+    params.set('q', options.query.trim());
+  }
+
+  const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`;
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${auth.accessToken}` },
@@ -592,10 +824,16 @@ export async function listCalendarEvents(
     items?: Array<{
       id: string;
       summary?: string;
+      description?: string;
       start?: { dateTime?: string; date?: string };
       end?: { dateTime?: string; date?: string };
       location?: string;
       htmlLink?: string;
+      hangoutLink?: string;
+      conferenceData?: {
+        entryPoints?: Array<{ entryPointType?: string; uri?: string }>;
+      };
+      attendees?: Array<{ email?: string; displayName?: string }>;
     }>;
     error?: { message?: string };
   };
@@ -605,14 +843,20 @@ export async function listCalendarEvents(
 
   return {
     ok: true,
-    events: (data.items || []).map((e) => ({
-      id: e.id,
-      summary: e.summary || '(Untitled event)',
-      start: e.start?.dateTime || e.start?.date || '',
-      end: e.end?.dateTime || e.end?.date || '',
-      location: e.location,
-      htmlLink: e.htmlLink,
-    })),
+    events: (data.items || []).map((e) => {
+      const videoUri = e.conferenceData?.entryPoints?.find((ep) => ep.entryPointType === 'video')?.uri;
+      return {
+        id: e.id,
+        summary: e.summary || '(Untitled event)',
+        start: e.start?.dateTime || e.start?.date || '',
+        end: e.end?.dateTime || e.end?.date || '',
+        location: e.location,
+        htmlLink: e.htmlLink,
+        description: e.description ? e.description.trim() : undefined,
+        attendees: (e.attendees || []).map((a) => a.displayName || a.email || '').filter(Boolean),
+        meetLink: e.hangoutLink || videoUri,
+      };
+    }),
   };
 }
 
@@ -625,9 +869,10 @@ export async function createCalendarEvent(
     description?: string;
     attendeeEmails?: string[];
     withGoogleMeet?: boolean;
-  }
+  },
+  userId = 'owner'
 ): Promise<{ ok: boolean; eventId?: string; htmlLink?: string; meetLink?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const startMs = Date.parse(params.startIso);
@@ -686,9 +931,10 @@ export async function createCalendarEvent(
 
 export async function deleteCalendarEvent(
   state: ClawWorkspace,
-  eventId: string
+  eventId: string,
+  userId = 'owner'
 ): Promise<{ ok: boolean; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const res = await fetch(
@@ -707,16 +953,17 @@ export async function deleteCalendarEvent(
 
 export async function listGoogleContacts(
   state: ClawWorkspace,
-  maxTotal = 2000
-): Promise<{ ok: boolean; contacts?: Array<{ name: string; phone: string }>; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  maxTotal = 2000,
+  userId = 'owner'
+): Promise<{ ok: boolean; contacts?: Array<{ name: string; phone: string; email?: string }>; error?: string }> {
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
-  const out: Array<{ name: string; phone: string }> = [];
+  const out: Array<{ name: string; phone: string; email?: string }> = [];
   let nextPageToken = '';
 
   for (let page = 0; page < 4 && out.length < maxTotal; page++) {
-    const url = `https://people.googleapis.com/v1/people/me/connections?personFields=names,phoneNumbers&pageSize=1000${
+    const url = `https://people.googleapis.com/v1/people/me/connections?personFields=names,phoneNumbers,emailAddresses&pageSize=1000${
       nextPageToken ? `&pageToken=${encodeURIComponent(nextPageToken)}` : ''
     }`;
     const res = await fetch(url, {
@@ -726,6 +973,7 @@ export async function listGoogleContacts(
       connections?: Array<{
         names?: Array<{ displayName?: string }>;
         phoneNumbers?: Array<{ value?: string; canonicalForm?: string }>;
+        emailAddresses?: Array<{ value?: string }>;
       }>;
       nextPageToken?: string;
       error?: { message?: string };
@@ -737,14 +985,30 @@ export async function listGoogleContacts(
       };
     }
     for (const person of data.connections || []) {
+      if (out.length >= maxTotal) break;
       const displayName = (person.names?.[0]?.displayName || '').trim();
       if (!displayName) continue;
+      const primaryEmail =
+        (person.emailAddresses?.find((e) => e.value && e.value.includes('@'))?.value || '').trim() || undefined;
+
+      const validPhones: string[] = [];
+      const seenPhones = new Set<string>();
       for (const pn of person.phoneNumbers || []) {
         let digits = String(pn.canonicalForm || pn.value || '').replace(/\D/g, '');
         if (digits.length === 10) digits = `91${digits}`;
-        if (digits.length >= 10 && digits.length <= 13) {
-          out.push({ name: displayName, phone: digits });
+        if (digits.length >= 10 && digits.length <= 13 && !seenPhones.has(digits)) {
+          seenPhones.add(digits);
+          validPhones.push(digits);
         }
+      }
+
+      if (validPhones.length > 0) {
+        for (const digits of validPhones) {
+          if (out.length >= maxTotal) break;
+          out.push(primaryEmail ? { name: displayName, phone: digits, email: primaryEmail } : { name: displayName, phone: digits });
+        }
+      } else if (primaryEmail) {
+        out.push({ name: displayName, phone: '', email: primaryEmail });
       }
     }
     if (!data.nextPageToken) break;
@@ -756,9 +1020,10 @@ export async function listGoogleContacts(
 
 export async function createGoogleContact(
   state: ClawWorkspace,
-  params: { name: string; phone?: string; email?: string; note?: string }
+  params: { name: string; phone?: string; email?: string; note?: string },
+  userId = 'owner'
 ): Promise<{ ok: boolean; resourceName?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const body: Record<string, unknown> = {
@@ -793,9 +1058,10 @@ export async function appendGoogleSheetRow(
   state: ClawWorkspace,
   spreadsheetId: string,
   values: string[],
-  range = 'A1'
+  range = 'A1',
+  userId = 'owner'
 ): Promise<{ ok: boolean; updatedRange?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -821,7 +1087,8 @@ export async function appendGoogleSheetRow(
 
 export async function uploadFileToGoogleDrive(
   state: ClawWorkspace,
-  params: { fileName: string; mimeType: string; buffer: Buffer; folderName?: string; folderId?: string }
+  params: { fileName: string; mimeType: string; buffer: Buffer; folderName?: string; folderId?: string },
+  userId = 'owner'
 ): Promise<{
   ok: boolean;
   id?: string;
@@ -831,7 +1098,7 @@ export async function uploadFileToGoogleDrive(
   needsReconnect?: boolean;
   error?: string;
 }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, needsReconnect: true, error: auth.error };
 
   let targetFolderId = params.folderId;
@@ -841,7 +1108,9 @@ export async function uploadFileToGoogleDrive(
       state,
       params.folderName.trim(),
       'application/vnd.google-apps.folder',
-      3
+      3,
+      false,
+      userId
     );
     if (folderRes.ok && folderRes.files && folderRes.files.length > 0) {
       targetFolderId = folderRes.files[0].id;
@@ -907,24 +1176,27 @@ export async function uploadFileToGoogleDrive(
 
 export async function fetchUnreadImportantEmails(
   state: ClawWorkspace,
-  maxResults = 5
+  maxResults = 5,
+  userId = 'owner'
 ) {
   return listGmailMessages(
     state,
     'is:unread in:inbox -category:promotions -category:social -category:updates -from:noreply',
-    maxResults
+    maxResults,
+    userId
   );
 }
 
 export async function listUpcomingMeetingsSoon(
   state: ClawWorkspace,
-  withinMinutes = 20
+  withinMinutes = 20,
+  userId = 'owner'
 ): Promise<{
   ok: boolean;
   events?: Array<CalendarEventItem & { attendees?: string[]; meetLink?: string }>;
   error?: string;
 }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const now = Date.now();
@@ -976,9 +1248,10 @@ export async function listUpcomingMeetingsSoon(
 export async function createGoogleDriveFolder(
   state: ClawWorkspace,
   folderName: string,
-  parentFolderName?: string
+  parentFolderName?: string,
+  userId = 'owner'
 ): Promise<{ ok: boolean; id?: string; name?: string; webViewLink?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const meta: Record<string, unknown> = {
@@ -990,7 +1263,9 @@ export async function createGoogleDriveFolder(
       state,
       parentFolderName.trim(),
       'application/vnd.google-apps.folder',
-      2
+      2,
+      false,
+      userId
     );
     if (parentRes.ok && parentRes.files?.[0]?.id) {
       meta.parents = [parentRes.files[0].id];
@@ -1028,16 +1303,19 @@ export async function createGoogleDriveFolder(
 export async function listFilesInGoogleDriveFolder(
   state: ClawWorkspace,
   folderName: string,
-  maxResults = 25
+  maxResults = 25,
+  userId = 'owner'
 ): Promise<{ ok: boolean; folderName?: string; folderLink?: string; files?: DriveFileItem[]; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const folderRes = await searchGoogleDriveFiles(
     state,
     folderName.trim(),
     'application/vnd.google-apps.folder',
-    3
+    3,
+    false,
+    userId
   );
   if (!folderRes.ok) return { ok: false, error: folderRes.error };
   const folder = folderRes.files?.[0];
@@ -1065,9 +1343,10 @@ export async function listFilesInGoogleDriveFolder(
 
 export async function shareGoogleDriveFile(
   state: ClawWorkspace,
-  params: { fileNameOrId: string; email: string; role?: 'reader' | 'commenter' | 'writer' }
+  params: { fileNameOrId: string; email: string; role?: 'reader' | 'commenter' | 'writer' },
+  userId = 'owner'
 ): Promise<{ ok: boolean; fileName?: string; webViewLink?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   let fileId = params.fileNameOrId.trim();
@@ -1075,7 +1354,7 @@ export async function shareGoogleDriveFile(
   let webViewLink: string | undefined;
 
   if (!/^[a-zA-Z0-9_-]{24,}$/.test(fileId)) {
-    const search = await searchGoogleDriveFiles(state, fileId, undefined, 3);
+    const search = await searchGoogleDriveFiles(state, fileId, undefined, 3, false, userId);
     if (!search.ok) return { ok: false, error: search.error };
     const found = search.files?.[0];
     if (!found) return { ok: false, error: `Could not find a Drive file matching "${fileId}".` };
@@ -1112,9 +1391,10 @@ export async function shareGoogleDriveFile(
 
 export async function createGoogleDoc(
   state: ClawWorkspace,
-  params: { title: string; content: string; folderName?: string }
+  params: { title: string; content: string; folderName?: string },
+  userId = 'owner'
 ): Promise<{ ok: boolean; id?: string; title?: string; webViewLink?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const metaObj: Record<string, unknown> = {
@@ -1126,7 +1406,9 @@ export async function createGoogleDoc(
       state,
       params.folderName.trim(),
       'application/vnd.google-apps.folder',
-      2
+      2,
+      false,
+      userId
     );
     if (folderRes.ok && folderRes.files?.[0]?.id) {
       metaObj.parents = [folderRes.files[0].id];
@@ -1176,9 +1458,10 @@ export async function createGoogleDoc(
 
 export async function createGoogleSheet(
   state: ClawWorkspace,
-  params: { title: string; headers?: string[]; rows?: string[][] }
+  params: { title: string; headers?: string[]; rows?: string[][] },
+  userId = 'owner'
 ): Promise<{ ok: boolean; spreadsheetId?: string; title?: string; spreadsheetUrl?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
@@ -1232,9 +1515,10 @@ export async function createGoogleSheet(
 
 export async function updateCalendarEvent(
   state: ClawWorkspace,
-  params: { eventId: string; summary?: string; startIso?: string; endIso?: string; description?: string }
+  params: { eventId: string; summary?: string; startIso?: string; endIso?: string; description?: string },
+  userId = 'owner'
 ): Promise<{ ok: boolean; htmlLink?: string; error?: string }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const patch: Record<string, unknown> = {};
@@ -1272,13 +1556,14 @@ export async function updateCalendarEvent(
 
 export async function fetchRecentGoogleMeetTranscripts(
   state: ClawWorkspace,
-  alreadySyncedIds: string[] = []
+  alreadySyncedIds: string[] = [],
+  userId = 'owner'
 ): Promise<{
   ok: boolean;
   transcripts?: Array<{ id: string; name: string; text: string; modifiedTime: string }>;
   error?: string;
 }> {
-  const auth = await getValidGoogleAccessToken(state);
+  const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
   const q =

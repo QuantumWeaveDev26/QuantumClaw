@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Globe,
   HardDrive,
   HelpCircle,
   Inbox,
@@ -1349,6 +1350,15 @@ export default function Q1App() {
                 </button>
               );
             })}
+
+            <a
+              href="/browser"
+              title="Qone Live Cloud Browser (Login & OTP Takeover)"
+              className="w-full py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors text-[#6B7280] hover:bg-[#F8F9FA] hover:text-[#111827]"
+            >
+              <Globe className="w-[18px] h-[18px]" />
+              <span className="text-[11px] leading-none tracking-[-0.01em]">Browser</span>
+            </a>
           </nav>
         </div>
 

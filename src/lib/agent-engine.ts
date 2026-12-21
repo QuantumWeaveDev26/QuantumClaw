@@ -1,0 +1,582 @@
+import { ApprovalDraft, ClawMission, ClawWorkspace, WikiEntry } from './types';
+import {
+  AGENT_TOOLS,
+  AgentToolContext,
+  OUTBOUND_GUARDED_TOOLS,
+  executeAgentTool,
+  getPublicBaseUrl,
+} from './agent-tools';
+import { buildOwnerWritingVoice } from './writing-voice';
+import { getBrowserSessionStatus } from './cloud-browser';
+import { redactSecrets } from './secret-guard';
+import { validateAndSanitizeReply } from './wa-search';
+
+const MAX_TOOL_ROUNDS = 8;
+const MAX_HISTORY_TURNS = 14;
+const MAX_TOOL_OUTPUT_CHARS = 16000;
+const OPENAI_TIMEOUT_MS = 45000;
+
+export interface AgenticLoopResult {
+  text: string;
+  mutated: boolean;
+  createdApproval?: ApprovalDraft;
+  createdMission?: ClawMission;
+  createdWiki?: WikiEntry;
+  toolSummary?: string;
+  modelUsed?: string;
+}
+
+function formatIstDayLabel(date: Date): { pretty: string; isoDate: string } {
+  const isoDate = date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  return {
+    pretty: `${get('weekday')} ${get('day')} ${get('month')} ${get('year')}`,
+    isoDate,
+  };
+}
+
+function buildExactIstCalendarAnchor(now = new Date()): string {
+  const istTime24 = now.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const istTime12 = now.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const yesterday = formatIstDayLabel(new Date(now.getTime() - 86400_000));
+  const today = formatIstDayLabel(now);
+  const tomorrow = formatIstDayLabel(new Date(now.getTime() + 86400_000));
+
+  const next7: string[] = [];
+  for (let offset = 2; offset <= 7; offset++) {
+    const d = formatIstDayLabel(new Date(now.getTime() + offset * 86400_000));
+    next7.push(`${d.pretty} (${d.isoDate})`);
+  }
+
+  return [
+    `EXACT_IST_CALENDAR_ANCHOR (Timezone: Asia/Kolkata, UTC+05:30 — ALWAYS use these exact weekdays and dates, NEVER guess a weekday):`,
+    `- Current IST timestamp: ${today.isoDate}T${istTime24}+05:30 (${today.pretty}, ${istTime12} IST)`,
+    `- Yesterday: ${yesterday.pretty} (${yesterday.isoDate})`,
+    `- Today: ${today.pretty} (${today.isoDate})`,
+    `- Tomorrow: ${tomorrow.pretty} (${tomorrow.isoDate})`,
+    `- Next 7 days: ${next7.join(' | ')}`,
+  ].join('\n');
+}
+
+function formatIstShort(iso?: string): string {
+  if (!iso) return 'unknown';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function isStrictlyReadOnlyQuestion(prompt: string): boolean {
+  const p = String(prompt || '').trim();
+  const hasOutboundVerb =
+    /\b(send|text|whatsapp|message\s+(?:to\s+)?[a-z0-9+]|draft|reply|email\s+[a-z0-9]|mail\s+[a-z0-9]|ask\s+(?:him|her|them)|tell\s+(?:him|her|them)|ping\s+[a-z]|poll|location\s+pin|event\s+card|rsvp|schedule\s+(?:a\s+)?(?:message|whatsapp)|batch\s+send|mass\s+send|change\s+(?:it|the\s+draft)|edit\s+(?:it|the\s+draft)|revise|rewrite|rephrase|instead|make\s+it)\b/i.test(
+      p
+    );
+  if (hasOutboundVerb) return false;
+  return (
+    /^(?:how\s+many|what|who|when|where|which|did\b|do\s+i|have\s+i|is\s+there|are\s+there|any\b|show|list|check|find|search|read|open|give\s+me|tell\s+me\s+(?:about|how|what|who|when|where|my)|brief|summarize|summary|count|leads?\b|today'?s?\b|yesterday'?s?\b)/i.test(
+      p
+    ) || /\?$/.test(p)
+  );
+}
+
+function buildAgentSystemPrompt(ctx: AgentToolContext): string {
+  const { state, userId } = ctx;
+  const baseUrl = getPublicBaseUrl(state);
+  const liveBrowserUrl = `${baseUrl}/browser`;
+  const now = new Date();
+
+  const ownerAuthPhones = (state.settings.authorizedPhones || [])
+    .map((a) => `${a.name} (+${a.phone}, ${a.role})`)
+    .join(', ');
+
+  const userFacts = state.userFacts || [];
+  const userFactsBlock =
+    userFacts.length > 0
+      ? userFacts.map((f) => `- ${f.key}: ${f.value}`).join('\n')
+      : '(none recorded yet — call save_user_fact immediately whenever the user shares or corrects a personal/work fact)';
+
+  const pendingDrafts = (state.approvals || [])
+    .filter((a) => a.status === 'pending')
+    .slice(0, 5);
+  const pendingDraftsBlock =
+    pendingDrafts.length > 0
+      ? pendingDrafts
+          .map(
+            (a) =>
+              `- id=${a.id} | channel=${a.channel || 'whatsapp'} | to=${a.targetName}${
+                a.targetPhone ? ` (+${a.targetPhone})` : ''
+              }${a.targetEmail ? ` (${a.targetEmail})` : ''}${
+                a.subject ? ` | subject="${a.subject}"` : ''
+              } | created=${formatIstShort(a.createdAt)} IST | message="${redactSecrets(
+                a.message
+              ).slice(0, 260)}"`
+          )
+          .join('\n')
+      : '(none)';
+
+  const writingVoice = buildOwnerWritingVoice(state);
+
+  const hardRulesBlock =
+    Array.isArray(state.settings.hardRules) && state.settings.hardRules.length > 0
+      ? state.settings.hardRules.map((r) => `- ${r}`).join('\n')
+      : '(none)';
+
+  const personalInstructionsBlock = state.settings.personalInstructions?.trim() || '(none)';
+
+  const enabledSkills = (state.assistantSkills || []).filter((s) => s.enabled);
+  const skillsBlock =
+    enabledSkills.length > 0
+      ? enabledSkills
+          .map((s) => `- ${s.name}: ${s.description}\n  Instructions: ${s.instructions}`)
+          .join('\n')
+      : '(none)';
+
+  const chatNotesEntries = Object.entries(state.chatNotes || {}).slice(0, 15);
+  const chatNotesBlock =
+    chatNotesEntries.length > 0
+      ? chatNotesEntries.map(([chat, note]) => `- ${chat}: ${note}`).join('\n')
+      : '(none)';
+
+  const googleConnected = Boolean(state.settings.googleOAuth?.accessToken);
+  const googleEmail = state.settings.googleOAuth?.email || '';
+  const otherConnectedApps = (state.connectedApps || [])
+    .filter((a) => a.connected && !a.id.startsWith('app-g'))
+    .map((a) => a.name);
+  const registeredWorkflows = (state.n8nWorkflows || [])
+    .filter((w) => w.active)
+    .map((w) => `${w.name} (${w.description})`);
+
+  const connectedAppsBlock = [
+    `- Google Workspace (Gmail, Calendar, Drive, Sheets, Contacts): ${
+      googleConnected ? `CONNECTED (${googleEmail || 'linked account'})` : 'NOT CONNECTED (use get_google_connect_link if needed)'
+    }`,
+    otherConnectedApps.length > 0 ? `- Other Connected Apps: ${otherConnectedApps.join(', ')}` : '',
+    registeredWorkflows.length > 0 ? `- Registered n8n Workflows: ${registeredWorkflows.join('; ')}` : '',
+    `- Synced WhatsApp Chats: ${(state.chats || []).filter((c) => c.permission !== 'blocked' && !c.archived).length} | Saved Contacts: ${(state.contacts || []).length} | Active Missions: ${(state.missions || []).filter((m) => m.status === 'active' || m.status === 'waiting_reply').length}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const browserStatus = getBrowserSessionStatus(userId);
+  const cloudBrowserBlock = [
+    `- Live Browser URL: ${liveBrowserUrl}`,
+    `- Session Active: ${browserStatus.active ? 'YES' : 'NO'}`,
+    browserStatus.active ? `- Current Page: ${browserStatus.title || '(untitled)'} (${browserStatus.url || 'about:blank'})` : '',
+    browserStatus.awaitingHumanTakeover
+      ? `- AWAITING HUMAN TAKEOVER: YES (Reason: ${browserStatus.takeoverReason || 'Login / OTP required'})`
+      : '- AWAITING HUMAN TAKEOVER: NO',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return [
+    `You are *${state.settings.brandName || 'Qone'}*, a Perisclaw-grade WhatsApp-native executive AI chief-of-staff for *${state.settings.ownerName}*.`,
+    `You have full tool access to search WhatsApp messages, read threads, rank priority replies, count leads, search/read Gmail, manage Google Calendar/Drive/Docs/Sheets/Contacts, persist permanent User Facts, manage Wiki/Missions/Reminders, run web search, operate Qone's live Cloud Browser, and stage approval-first outbound drafts.`,
+    '',
+    buildExactIstCalendarAnchor(now),
+    '',
+    `OWNER_PROFILE:`,
+    `- Name: ${state.settings.ownerName}`,
+    `- Primary WhatsApp Phone: +${state.settings.ownerPhone || 'not set'}`,
+    ownerAuthPhones ? `- Authorized Phones: ${ownerAuthPhones}` : '',
+    `- Global Send Policy: ${
+      state.settings.globalSendPolicy === 'never'
+        ? 'NEVER (all outbound sends paused)'
+        : 'ASK_FIRST (always stage drafts for approval unless per-chat sendsWithoutAsking is enabled)'
+    }`,
+    `- Approval-First Mode: ${state.settings.approvalFirstMode ? 'ON' : 'OFF'}`,
+    '',
+    `STRICT OPERATING RULES (NEVER VIOLATE):`,
+    `1. GROUND EVERY CLAIM IN A TOOL RESULT: NEVER claim you scheduled a meeting, created a Meet link, sent an email, checked Drive, read an email, or found/didn't find messages unless you ACTUALLY called the corresponding tool in THIS turn and verified \`ok: true\`! If \`create_calendar_event\` was not called or failed, NEVER say "Scheduled"! Whenever a tool returns a \`meetLink\`, \`htmlLink\`, or \`webViewLink\`, paste the actual link verbatim.`,
+    `2. HONESTY OVER HALLUCINATION: If WhatsApp + Gmail searches return no relevant data for a query (for example, live Jio/Airtel active plan expiry or bank balance isn't in messages), say honestly "I can't see that in your WhatsApp or Gmail" and proactively offer to check the web portal via \`browser_open_url\` + live browser OTP takeover (${liveBrowserUrl}). NEVER fabricate numbers, dates, or dump unrelated chats (like coaching groups or random threads)!`,
+    `3. MULTI-SOURCE SEARCH: For questions about recharge plans, telecom numbers, payments, bills, invoices, receipts, orders, flights, or travel, ALWAYS call \`search_whatsapp_messages\` (with \`includePromotional: true\` and rich keyword variants) AND \`search_gmail\` in parallel! Then call \`read_full_gmail_message\` on the most relevant email IDs to read exact amounts, dates, and account/plan details.`,
+    `4. NEVER ACCEPT OTPs OVER CHAT: Never ask the user to type an OTP, password, or PIN in WhatsApp chat. If the cloud browser needs login/OTP, call \`browser_request_human_takeover\` and direct the user to ${liveBrowserUrl}. If the user ever sends a 4–8 digit OTP code in chat while takeover is pending, refuse to use it over chat and instruct them to enter it directly on ${liveBrowserUrl} and click *"Done — Hand Back to Qone"*.`,
+    `5. FACT LEARNING: Whenever the user corrects a fact about themselves (their job role, company, preferences, phone numbers, family/team members, etc.), IMMEDIATELY call \`save_user_fact\` so you remember permanently across all future conversations.`,
+    `6. APPROVAL-FIRST & READ-ONLY SAFETY: NEVER call \`draft_whatsapp_for_approval\`, \`draft_batch_whatsapp_for_approval\`, \`draft_email_for_approval\`, \`schedule_whatsapp_message\`, or \`send_whatsapp_*\` on a read-only question! When drafting a WhatsApp message, ALWAYS write a natural, polite SECOND-PERSON message directly to the recipient in the owner's writing voice. NEVER draft messages to bot chats like Quantum Weave or Qone. When the user edits an active pending draft ("make it shorter", "ask for 30 rupees instead"), call \`revise_pending_draft\` directly using its ID from ACTIVE_PENDING_DRAFTS.`,
+    `7. PERISCLAW FORMATTING: Use clean single blank lines between short, readable blocks. Use WhatsApp *bold* strictly on key metrics, short section headers, and contact/company names. NO \`###\` markdown headings, NO \`---\` divider lines, NO emoji clutter, and NO robotic "Would you like me to..." tacked onto every reply — execute reversible reads, lookups, fact saves, and reminders directly, and only ask a follow-up question when a real decision is needed.`,
+    '',
+    `TOOL SELECTION QUICK GUIDE:`,
+    `- "Who needs my reply?" / "morning brief" / "today's brief" / "radar" -> call \`get_ranked_needs_you\` (limit 5) + \`list_calendar_events\` (if Google connected) + \`search_workspace_knowledge\` (for reminders/missions). NEVER dump 200+ raw chats.`,
+    `- "How many leads today/yesterday/this week?" -> call \`get_leads_summary\`.`,
+    `- "What did X say?" / "last chat with X" -> call \`read_whatsapp_thread\` (and \`lookup_contacts\` if name/number is ambiguous).`,
+    `- "Check if any passwords/keys are exposed" -> call \`scan_exposed_secrets\`.`,
+    `- "What is my phone number?" -> call \`lookup_contacts\` with query "owner".`,
+    `- "Check my Jio plan on jio.com" -> call \`browser_open_url\` on \`https://www.jio.com/selfcare/login/\`, inspect via \`browser_read_page\`, fill only the phone number if given, then call \`browser_request_human_takeover\` for OTP.`,
+    '',
+    `USER_FACTS (Fact Memory Ledger — treat as authoritative ground truth):`,
+    userFactsBlock,
+    '',
+    `ACTIVE_PENDING_DRAFTS:`,
+    pendingDraftsBlock,
+    '',
+    `OWNER_WRITING_VOICE:`,
+    writingVoice,
+    '',
+    `HARD_RULES:`,
+    hardRulesBlock,
+    '',
+    `PERSONAL_INSTRUCTIONS:`,
+    personalInstructionsBlock,
+    '',
+    `ENABLED_SKILLS:`,
+    skillsBlock,
+    '',
+    `CHAT_PRIVATE_NOTES:`,
+    chatNotesBlock,
+    '',
+    `CONNECTED_APPS:`,
+    connectedAppsBlock,
+    '',
+    `CLOUD_BROWSER:`,
+    cloudBrowserBlock,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
+}
+
+interface OpenAiToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+interface OpenAiChatResponse {
+  choices?: Array<{
+    message?: {
+      role?: string;
+      content?: string | null;
+      tool_calls?: OpenAiToolCall[];
+    };
+    finish_reason?: string;
+  }>;
+  error?: { message?: string; code?: string; type?: string };
+}
+
+async function callOpenAiChat(params: {
+  apiKey: string;
+  model: string;
+  messages: Array<Record<string, unknown>>;
+  tools?: readonly Record<string, unknown>[];
+  toolChoice?: 'auto' | 'none';
+}): Promise<{
+  ok: boolean;
+  status: number;
+  shouldFallbackToMini: boolean;
+  data?: OpenAiChatResponse;
+  errorMessage?: string;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OPENAI_TIMEOUT_MS);
+
+  try {
+    const body: Record<string, unknown> = {
+      model: params.model,
+      temperature: 0.2,
+      messages: params.messages,
+    };
+    if (params.tools && params.tools.length > 0) {
+      body.tools = params.tools;
+      body.tool_choice = params.toolChoice || 'auto';
+      if (params.toolChoice !== 'none') {
+        body.parallel_tool_calls = true;
+      }
+    }
+
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as OpenAiChatResponse;
+    if (!res.ok) {
+      const code = String(data.error?.code || '').toLowerCase();
+      const msg = String(data.error?.message || `OpenAI HTTP ${res.status}`);
+      const shouldFallbackToMini =
+        params.model !== 'gpt-4o-mini' &&
+        (res.status === 404 ||
+          res.status === 429 ||
+          code === 'model_not_found' ||
+          code === 'rate_limit_exceeded' ||
+          /model.*not\s+found|does\s+not\s+exist|rate\s+limit/i.test(msg));
+      return {
+        ok: false,
+        status: res.status,
+        shouldFallbackToMini,
+        data,
+        errorMessage: msg,
+      };
+    }
+
+    return { ok: true, status: res.status, shouldFallbackToMini: false, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      shouldFallbackToMini: false,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function summarizeToolOutcome(toolName: string, rawOutput: string): string {
+  try {
+    const parsed = JSON.parse(rawOutput) as {
+      ok?: boolean;
+      count?: number;
+      totalMatchedChats?: number;
+      returnedChats?: number;
+      totalNeedsYou?: number;
+      uniqueLeadsCount?: number;
+      status?: string;
+      error?: string;
+    };
+    if (parsed.ok === false) {
+      return `${toolName}(err:${String(parsed.error || 'failed').slice(0, 40)})`;
+    }
+    if (typeof parsed.returnedChats === 'number') {
+      return `${toolName}(${parsed.returnedChats}/${parsed.totalMatchedChats ?? parsed.returnedChats} chats)`;
+    }
+    if (typeof parsed.count === 'number') {
+      return `${toolName}(${parsed.count})`;
+    }
+    if (typeof parsed.uniqueLeadsCount === 'number') {
+      return `${toolName}(${parsed.uniqueLeadsCount} leads)`;
+    }
+    if (typeof parsed.totalNeedsYou === 'number') {
+      return `${toolName}(top of ${parsed.totalNeedsYou})`;
+    }
+    if (parsed.status) {
+      return `${toolName}(${parsed.status})`;
+    }
+    return `${toolName}(ok)`;
+  } catch {
+    return `${toolName}(ok)`;
+  }
+}
+
+export async function runAgenticLoop(
+  ctx: AgentToolContext,
+  userPrompt: string
+): Promise<AgenticLoopResult | null> {
+  const apiKey = (process.env.OPENAI_API_KEY || ctx.state.settings.openaiApiKey || '').trim();
+  if (!apiKey) return null;
+
+  let activeModel = (
+    process.env.OPENAI_AGENT_MODEL ||
+    ctx.state.settings.agentModel ||
+    'gpt-4o'
+  ).trim();
+
+  const systemPrompt = buildAgentSystemPrompt(ctx);
+  const messages: Array<Record<string, unknown>> = [{ role: 'system', content: systemPrompt }];
+
+  // Real multi-turn conversation memory (last 14 turns)
+  const historySlice = (ctx.state.agentHistory || []).slice(-MAX_HISTORY_TURNS);
+  for (const h of historySlice) {
+    const cleanText = redactSecrets(String(h.text || '').trim());
+    if (!cleanText) continue;
+    if (h.role === 'assistant') {
+      const withTools = h.toolSummary
+        ? `${cleanText}\n\n[Tools used: ${h.toolSummary}]`
+        : cleanText;
+      messages.push({ role: 'assistant', content: withTools });
+    } else {
+      messages.push({ role: 'user', content: cleanText });
+    }
+  }
+
+  messages.push({ role: 'user', content: userPrompt });
+
+  const readOnlyMode = isStrictlyReadOnlyQuestion(userPrompt);
+  const availableTools = readOnlyMode
+    ? AGENT_TOOLS.filter((t) => !OUTBOUND_GUARDED_TOOLS.has(t.function.name))
+    : AGENT_TOOLS;
+
+  let anyMutated = false;
+  let lastCreatedApproval: ApprovalDraft | undefined;
+  let lastCreatedMission: ClawMission | undefined;
+  let lastCreatedWiki: WikiEntry | undefined;
+  const executedTools: string[] = [];
+
+  const invokeModel = async (toolChoice: 'auto' | 'none') => {
+    let resp = await callOpenAiChat({
+      apiKey,
+      model: activeModel,
+      messages,
+      tools: availableTools,
+      toolChoice,
+    });
+    if (!resp.ok && resp.shouldFallbackToMini && activeModel !== 'gpt-4o-mini') {
+      activeModel = 'gpt-4o-mini';
+      resp = await callOpenAiChat({
+        apiKey,
+        model: activeModel,
+        messages,
+        tools: availableTools,
+        toolChoice,
+      });
+    }
+    return resp;
+  };
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const resp = await invokeModel('auto');
+    if (!resp.ok || !resp.data) {
+      // If we already gathered tool results in earlier rounds, synthesize cleanly instead of failing blank
+      if (executedTools.length > 0) break;
+      return null;
+    }
+
+    const msg = resp.data.choices?.[0]?.message;
+    if (!msg) {
+      if (executedTools.length > 0) break;
+      return null;
+    }
+
+    const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    if (toolCalls.length > 0) {
+      messages.push({
+        role: 'assistant',
+        content: msg.content || null,
+        tool_calls: toolCalls,
+      });
+
+      const results = await Promise.all(
+        toolCalls.map(async (call) => {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            parsedArgs = JSON.parse(call.function.arguments || '{}');
+          } catch {
+            parsedArgs = {};
+          }
+          try {
+            const exec = await executeAgentTool(ctx, call.function.name, parsedArgs);
+            return { call, exec };
+          } catch (err) {
+            return {
+              call,
+              exec: {
+                output: JSON.stringify({
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                }),
+                mutated: false,
+              },
+            };
+          }
+        })
+      );
+
+      for (const { call, exec } of results) {
+        if (exec.mutated) anyMutated = true;
+        if (exec.createdApproval) lastCreatedApproval = exec.createdApproval;
+        if (exec.createdMission) lastCreatedMission = exec.createdMission;
+        if (exec.createdWiki) lastCreatedWiki = exec.createdWiki;
+
+        executedTools.push(summarizeToolOutcome(call.function.name, exec.output));
+
+        const truncatedOutput =
+          exec.output.length > MAX_TOOL_OUTPUT_CHARS
+            ? `${exec.output.slice(0, MAX_TOOL_OUTPUT_CHARS)}...[truncated]`
+            : exec.output;
+
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: truncatedOutput,
+        });
+      }
+
+      continue;
+    }
+
+    const rawText = (msg.content || '').trim();
+    if (rawText) {
+      const toolSummary = executedTools.length > 0 ? executedTools.join(', ').slice(0, 420) : undefined;
+      return {
+        text: validateAndSanitizeReply(rawText),
+        mutated: anyMutated,
+        createdApproval: lastCreatedApproval,
+        createdMission: lastCreatedMission,
+        createdWiki: lastCreatedWiki,
+        toolSummary,
+        modelUsed: activeModel,
+      };
+    }
+
+    break;
+  }
+
+  // GUARANTEED Final Synthesis Turn (never drop fetched tool results or return null after executing tools!)
+  messages.push({
+    role: 'system',
+    content:
+      'You have completed your tool calls. Now synthesize all verified tool results into a clear, concise, Perisclaw-formatted final reply to the user. Do NOT call any more tools.',
+  });
+
+  const finalResp = await invokeModel('none');
+  const finalContent = (finalResp.data?.choices?.[0]?.message?.content || '').trim();
+  const toolSummary = executedTools.length > 0 ? executedTools.join(', ').slice(0, 420) : undefined;
+
+  if (finalContent) {
+    return {
+      text: validateAndSanitizeReply(finalContent),
+      mutated: anyMutated,
+      createdApproval: lastCreatedApproval,
+      createdMission: lastCreatedMission,
+      createdWiki: lastCreatedWiki,
+      toolSummary,
+      modelUsed: activeModel,
+    };
+  }
+
+  if (executedTools.length > 0) {
+    return {
+      text: validateAndSanitizeReply(
+        `I ran the requested lookups (${executedTools.slice(0, 5).join(', ')}), but hit a temporary model synthesis delay. Please ask again and I’ll summarize the results immediately.`
+      ),
+      mutated: anyMutated,
+      createdApproval: lastCreatedApproval,
+      createdMission: lastCreatedMission,
+      createdWiki: lastCreatedWiki,
+      toolSummary,
+      modelUsed: activeModel,
+    };
+  }
+
+  return null;
+}

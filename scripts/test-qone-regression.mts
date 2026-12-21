@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import { redactSecrets, scanExposedSecretsInChats } from '../src/lib/secret-guard';
+import {
+  searchWhatsAppMessages,
+  readWhatsAppThread,
+  rankTopNeedsYou,
+  validateAndSanitizeReply,
+  lookupDirectoryContacts,
+  searchWorkspaceKnowledge,
+} from '../src/lib/wa-search';
+import { buildLeadsReport, AGENT_TOOLS } from '../src/lib/agent-tools';
+import { isPromotionalChat, isTransactionalServiceChat } from '../src/lib/promo-filter';
+import type { ClawWorkspace } from '../src/lib/types';
+
+// 1. Secret Redaction
+const leaked =
+  'Email --->> admin@brandmintai.io\nPassword -->> Bm-pgdvxhGMDRjMqT9a\nkey: sk-proj-hXBx763NInKgM8oL1234567890abcdef';
+const clean = redactSecrets(leaked);
+assert(!clean.includes('Bm-pgdvxhGMDRjMqT9a'), 'Password must be redacted');
+assert(!clean.includes('sk-proj-hXBx763NInKgM8oL'), 'OpenAI key must be redacted');
+assert(clean.includes('[REDACTED_SECRET]'), 'Redacted marker expected');
+assert(
+  redactSecrets('Plan Rs 399 valid until 30 Dec for +919380815125').includes('399'),
+  'Must keep normal rupee/phone text'
+);
+
+// 2. Weekday Sanitizer & Markdown Strip
+const monday = new Date('2026-12-21T09:00:00+05:30');
+const badReply = '### Today Summary\n---\nToday is Sun, 21 Dec 2026 and Tue 21 Dec.';
+const fixedReply = validateAndSanitizeReply(badReply, monday);
+assert(!fixedReply.includes('###'), 'No ### markdown headings');
+assert(!fixedReply.includes('---'), 'No --- dividers');
+assert(
+  fixedReply.includes('Mon, 21 Dec') && fixedReply.includes('Mon 21 Dec'),
+  'Wrong weekday must be corrected to Mon: ' + fixedReply
+);
+
+// 3. Full Realistic Workspace Fixture
+const nowIso = new Date().toISOString();
+const mockWs = {
+  settings: {
+    ownerName: 'Naveen Reddy',
+    ownerPhone: '919380815125',
+    brandName: 'Qone',
+    timezone: 'Asia/Kolkata',
+    orgId: 'org_test',
+    memberSince: nowIso,
+    personalInstructions: '',
+    authorizedPhones: [],
+    commandPrefix: '/Qone',
+    approvalFirstMode: true,
+    globalSendPolicy: 'ask_first',
+    autoManageLabels: true,
+    saveContactsPolicy: 'allow',
+    excludeGroups: false,
+    hardRules: [],
+    morningBriefingEnabled: true,
+    morningBriefingTimeIst: '08:00',
+    aiProvider: 'auto',
+  },
+  contacts: [{ name: 'Pavana Office', phone: '919110847894', email: 'pavana@brandmintai.io' }],
+  chats: [
+    {
+      id: '919110847894',
+      name: 'paaavz',
+      phone: '919110847894',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'Can we connect on Amazon EC2 setup today?',
+      lastTimestamp: nowIso,
+      messages: [
+        {
+          id: 'm1',
+          direction: 'outbound',
+          body: 'Here is key sk-proj-ABCDEF1234567890ABCDEF123456',
+          timestamp: '2026-12-20T05:00:00Z',
+        },
+        {
+          id: 'm2',
+          direction: 'inbound',
+          body: 'Can we connect on Amazon EC2 setup today?',
+          timestamp: nowIso,
+        },
+      ],
+    },
+    {
+      id: 'jio1',
+      name: 'MyJio',
+      phone: '917000770007',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      isPromotional: true,
+      triage: 'later',
+      lastDirection: 'inbound',
+      lastMessage: 'Your Jio Rs 399 plan for 9380815125 expires on 30 Dec 2026',
+      lastTimestamp: '2026-12-20T08:00:00Z',
+      messages: [
+        {
+          id: 'j1',
+          direction: 'inbound',
+          body: 'Your Jio Rs 399 plan for 9380815125 expires on 30 Dec 2026',
+          timestamp: '2026-12-20T08:00:00Z',
+        },
+      ],
+    },
+    {
+      id: 'hdfc1',
+      name: 'HDFC Bank',
+      phone: '917070022222',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      isPromotional: true,
+      triage: 'later',
+      lastDirection: 'inbound',
+      lastMessage: 'Rs 25000 credited to your A/c XX5125 via UPI from Acme Corp',
+      lastTimestamp: nowIso,
+      messages: [
+        {
+          id: 'h1',
+          direction: 'inbound',
+          body: 'Rs 25000 credited to your A/c XX5125 via UPI from Acme Corp',
+          timestamp: nowIso,
+        },
+      ],
+    },
+    {
+      id: 'arch1',
+      name: 'Secret Archived',
+      phone: '919999999999',
+      isGroup: false,
+      permission: 'read_write',
+      archived: true,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'Top secret recharge payment message',
+      lastTimestamp: nowIso,
+      messages: [
+        {
+          id: 'a1',
+          direction: 'inbound',
+          body: 'Top secret recharge payment message',
+          timestamp: nowIso,
+        },
+      ],
+    },
+    {
+      id: 'blk1',
+      name: 'Blocked Person',
+      phone: '918888888888',
+      isGroup: false,
+      permission: 'blocked',
+      archived: false,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'Blocked recharge payment message',
+      lastTimestamp: nowIso,
+      messages: [
+        {
+          id: 'b1',
+          direction: 'inbound',
+          body: 'Blocked recharge payment message',
+          timestamp: nowIso,
+        },
+      ],
+    },
+    {
+      id: 'qw1',
+      name: 'Quantum Weave',
+      phone: '919187951538',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'New Lead Arrived!',
+      lastTimestamp: nowIso,
+      messages: [
+        {
+          id: 'l1',
+          direction: 'inbound',
+          body: '🔔 *New Lead Arrived!*\n👤 *Anita Telagar*\n📱 +919037824857\n🏷️ Campaign: *Growth_Partner*',
+          timestamp: nowIso,
+        },
+        {
+          id: 'l2',
+          direction: 'inbound',
+          body: '🔔 *New Lead Arrived!*\n👤 *Anita Repeat*\n📱 +919037824857\n🏷️ Campaign: *Growth_Partner*',
+          timestamp: nowIso,
+        },
+        {
+          id: 'l3',
+          direction: 'inbound',
+          body: '🔔 *New Lead Arrived!*\n👤 *Shiwani*\n📱 +919030371671\n🏷️ Campaign: *WhatsApp Business Live*',
+          timestamp: nowIso,
+        },
+      ],
+    },
+  ],
+  wiki: [],
+  approvals: [],
+  missions: [],
+  automations: [],
+  matters: [],
+  meetingContexts: [],
+  reminders: [],
+  userFacts: [
+    {
+      id: 'f1',
+      key: 'role',
+      value: 'AI Full Stack Developer at BrandMint AI (employee, not owner)',
+      source: 'user',
+      updatedAt: nowIso,
+    },
+  ],
+  teamDirectory: [],
+  vaultLogins: [],
+  connectedApps: [],
+  mcpClients: [],
+  assistantSkills: [],
+  enabledSkillIds: [],
+  savedSkills: {},
+  agentHistory: [],
+  updatedAt: nowIso,
+} as unknown as ClawWorkspace;
+
+// 4. Search Jio & HDFC with includePromotional=true (default) while strictly excluding archived & blocked!
+const jioSearch = searchWhatsAppMessages(mockWs, { queries: ['recharge', 'plan', 'expires', 'jio'] });
+assert(jioSearch.results.some((r) => r.chatName === 'MyJio'), 'Must find MyJio recharge plan');
+assert(!jioSearch.results.some((r) => r.chatName === 'Secret Archived'), 'NEVER read archived chats');
+assert(!jioSearch.results.some((r) => r.chatName === 'Blocked Person'), 'NEVER read blocked chats');
+
+const paySearch = searchWhatsAppMessages(mockWs, { queries: ['payment', 'credited', 'upi'] });
+assert(paySearch.results.some((r) => r.chatName === 'HDFC Bank'), 'Must find HDFC Bank credited payment');
+
+// 5. Phonebook lookup resolves 'Pavana' -> 'paaavz' thread + redacts exposed OpenAI key!
+const pavanaThread = readWhatsAppThread(mockWs, { chatIdOrNameOrPhone: 'Pavana' });
+assert(pavanaThread.found && pavanaThread.messages?.length === 2, 'Must resolve Pavana via contacts phonebook to paaavz');
+assert(!JSON.stringify(pavanaThread).includes('sk-proj-ABCDEF'), 'Thread reader must redact OpenAI key');
+
+// 6. Contact directory lookup includes email & owner info
+const dir = lookupDirectoryContacts(mockWs, 'Pavana');
+assert(dir.contacts.some((c) => c.email === 'pavana@brandmintai.io'), 'Must return contact email');
+
+// 7. Workspace knowledge search returns User Facts
+const know = searchWorkspaceKnowledge(mockWs, { query: 'BrandMint', sources: ['user_facts'] });
+assert(JSON.stringify(know).includes('AI Full Stack Developer'), 'Must search userFacts ledger');
+
+// 8. Exposed secret scanner catches the leaked key cleanly
+const secrets = scanExposedSecretsInChats(mockWs);
+assert(secrets.length === 1 && secrets[0].chatName === 'paaavz', 'Must detect exposed secret in paaavz');
+
+// 9. Top-5 Needs You excludes Jio, HDFC, Archived, Blocked, and Quantum Weave bot!
+const topNeeds = rankTopNeedsYou(mockWs, 5);
+assert(
+  topNeeds.items.length === 1 && topNeeds.items[0].phone === '919110847894',
+  'Top Needs You must only include real human Pavana/paaavz, got: ' + JSON.stringify(topNeeds.items)
+);
+
+// 10. Transactional detector, sticky-promo unsticking & Lead Deduplication
+assert(isTransactionalServiceChat(mockWs.chats[1]), 'MyJio is transactional');
+assert(isTransactionalServiceChat(mockWs.chats[2]), 'HDFC Bank is transactional');
+assert(!isPromotionalChat(mockWs.chats[0], '919380815125'), 'Human Pavana chat must not be flagged promotional');
+const leadRep = buildLeadsReport(mockWs, 'today');
+const leadRepText = typeof leadRep === 'string' ? leadRep : leadRep.summary || JSON.stringify(leadRep);
+assert(
+  leadRepText.includes('2') && leadRepText.includes('3'),
+  'Leads must dedupe 3 pings -> 2 unique leads: ' + leadRepText
+);
+
+// 11. Tool inventory sanity check
+assert(AGENT_TOOLS.length >= 40, `Expected 40+ agent tools, got ${AGENT_TOOLS.length}`);
+
+console.log(`ALL 11 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);

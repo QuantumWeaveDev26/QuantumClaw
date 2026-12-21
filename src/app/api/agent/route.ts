@@ -49,8 +49,13 @@ export async function POST(req: NextRequest) {
 
     const assistantTime = new Date().toISOString();
     state.agentHistory.push(
-      { role: 'user', text: prompt, time: userTime },
-      { role: 'assistant', text: result.reply, time: assistantTime }
+      { role: 'user', text: prompt.slice(0, 1500), time: userTime },
+      {
+        role: 'assistant',
+        text: (result.reply || '').slice(0, 2500),
+        time: assistantTime,
+        ...(result.toolSummary ? { toolSummary: result.toolSummary } : {}),
+      }
     );
     if (state.agentHistory.length > 50) {
       state.agentHistory = state.agentHistory.slice(-50);

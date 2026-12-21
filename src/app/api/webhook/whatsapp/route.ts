@@ -272,12 +272,16 @@ export async function POST(req: NextRequest) {
           ) {
             const folderName = extractDriveFolderFromCaption(incomingText);
             const fileName = extractCustomFileName(incomingText, cachedMedia.fileName);
-            const up = await uploadFileToGoogleDrive(state, {
-              fileName,
-              mimeType: cachedMedia.mimeType,
-              buffer: cachedMedia.buffer,
-              folderName,
-            });
+            const up = await uploadFileToGoogleDrive(
+              state,
+              {
+                fileName,
+                mimeType: cachedMedia.mimeType,
+                buffer: cachedMedia.buffer,
+                folderName,
+              },
+              tenantId
+            );
             const reply = up.ok
               ? [
                   `✅ *Uploaded to Google Drive!*`,
@@ -340,12 +344,16 @@ export async function POST(req: NextRequest) {
 
           if (wantsDriveUpload) {
             const folderName = extractDriveFolderFromCaption(caption);
-            const up = await uploadFileToGoogleDrive(state, {
-              fileName,
-              mimeType,
-              buffer: downloaded.buffer,
-              folderName,
-            });
+            const up = await uploadFileToGoogleDrive(
+              state,
+              {
+                fileName,
+                mimeType,
+                buffer: downloaded.buffer,
+                folderName,
+              },
+              tenantId
+            );
             const reply = up.ok
               ? [
                   `✅ *Uploaded to Google Drive!*`,
@@ -492,7 +500,30 @@ export async function POST(req: NextRequest) {
 
         let outboundText = result.reply;
         if (result.createdApproval && result.createdApproval.status === 'pending') {
-          outboundText = formatPerisclawDraftCard(result.createdApproval);
+          const card = formatPerisclawDraftCard(result.createdApproval);
+          const replyTrimmed = (result.reply || '').trim();
+          const draftMsg = (result.createdApproval.message || '').trim();
+          const alreadyQuotesDraft =
+            draftMsg.length > 0 &&
+            replyTrimmed
+              .toLowerCase()
+              .includes(draftMsg.toLowerCase().slice(0, Math.min(40, draftMsg.length)));
+          const isRedundantStub =
+            !replyTrimmed ||
+            replyTrimmed.length < 30 ||
+            /^(?:draft\s+(?:ready|created|for)|updated\s+draft\s+for|here'?s?\s+(?:the\s+)?draft)/i.test(
+              replyTrimmed
+            );
+
+          if (isRedundantStub) {
+            outboundText = card;
+          } else if (alreadyQuotesDraft) {
+            outboundText = /react\s+👍|reply\s+\*?send\*?/i.test(replyTrimmed)
+              ? replyTrimmed
+              : `${replyTrimmed}\n\n_React 👍 or reply *send* to send it._`;
+          } else {
+            outboundText = `${replyTrimmed}\n\n${card}`;
+          }
         }
 
         if (outboundText) {
@@ -535,14 +566,19 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        // Persist multi-turn conversation memory so follow-ups ("1", "Pavana Office", "yes") work naturally
+        // Persist multi-turn conversation memory so follow-ups ("read the 2nd email", "what about my other Jio numbers?") work seamlessly
         if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
         state.agentHistory.push(
-          { role: 'user', text: userTextForMemory.slice(0, 600), time: nowIso },
-          { role: 'assistant', text: (outboundText || '').slice(0, 900), time: new Date().toISOString() }
+          { role: 'user', text: userTextForMemory.slice(0, 1500), time: nowIso },
+          {
+            role: 'assistant',
+            text: (outboundText || '').slice(0, 2500),
+            time: new Date().toISOString(),
+            ...(result.toolSummary ? { toolSummary: result.toolSummary } : {}),
+          }
         );
-        if (state.agentHistory.length > 24) {
-          state.agentHistory = state.agentHistory.slice(-24);
+        if (state.agentHistory.length > 30) {
+          state.agentHistory = state.agentHistory.slice(-30);
         }
 
         saveWorkspace(state, tenantId);

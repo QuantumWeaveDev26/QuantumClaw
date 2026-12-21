@@ -57,6 +57,8 @@ export interface ApprovalDraft {
   targetPhones?: { name: string; phone: string }[];
   targetEmail?: string;
   subject?: string;
+  threadId?: string;
+  inReplyTo?: string;
   targetName: string;
   message: string;
   attachmentPath?: string;
@@ -169,6 +171,14 @@ export interface GoogleOAuthTokens {
   connectedAt: string;
 }
 
+export interface UserFact {
+  id: string;
+  key: string;
+  value: string;
+  source: string;
+  updatedAt: string;
+}
+
 export interface ClawSettings {
   brandName: string;
   orgId: string;
@@ -188,6 +198,7 @@ export interface ClawSettings {
   morningBriefingEnabled: boolean;
   morningBriefingTimeIst: string;
   aiProvider: 'auto' | 'openai' | 'gemini' | 'sarvam';
+  agentModel?: string;
   openaiApiKey?: string;
   geminiApiKey?: string;
   sarvamApiKey?: string;
@@ -292,7 +303,8 @@ export interface UsageMetrics {
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
-  contacts?: { name: string; phone: string }[];
+  contacts?: { name: string; phone: string; email?: string }[];
+  userFacts?: UserFact[];
   matters?: ClawMatter[];
   reminders?: ClawReminder[];
   watchRules?: WatchRule[];
@@ -318,6 +330,6 @@ export interface ClawWorkspace {
   assistantSkills: AssistantSkill[];
   enabledSkillIds: string[];
   savedSkills: Record<string, { content: string; fetchedAt: string }>;
-  agentHistory: { role: 'user' | 'assistant'; text: string; time: string }[];
+  agentHistory: { role: 'user' | 'assistant'; text: string; time: string; toolSummary?: string }[];
   updatedAt: string;
 }

@@ -7,11 +7,16 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
-# Stage 2: Ultra-lean native Baileys + Next.js runtime (~50 MB RAM per user, ZERO Chromium!)
+# Stage 2: On-demand Cloud Browser (0 MB idle RAM) + native Baileys + Next.js runtime
 FROM node:22-bookworm-slim AS runner
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
+    chromium \
+    fonts-liberation \
+    libnss3 \
+    libgbm1 \
+    libasound2 \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -20,6 +25,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV DATA_DIR=/data
 ENV PORT=8080
 ENV HOSTNAME="0.0.0.0"
+ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 ENV NODE_OPTIONS="--dns-result-order=ipv4first --no-network-family-autoselection"
 
 COPY --from=builder /app/.next/standalone ./

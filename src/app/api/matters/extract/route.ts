@@ -100,7 +100,7 @@ Rules:
   - summary: 1 concise sentence explaining what happened and what is needed (max 90 chars)
   - bucket: "needs_you" (they asked/replied and you need to act), "waiting" (you asked and are waiting on them), or "later" (low priority / FYI)
   - dueLabel: optional short string like "Due today" or "Tomorrow" ONLY if a real deadline is mentioned
-  - suggestedReply: for "needs_you" matters, write a crisp, natural, ready-to-send WhatsApp reply in the user's exact tone (warm, concise, human â€” never robotic) so they can approve and send with 1 tap`,
+  - suggestedReply: for "needs_you" matters, write a crisp, natural, ready-to-send WhatsApp reply in the user's exact tone (warm, concise, human — never robotic) so they can approve and send with 1 tap`,
             },
             { role: 'user', content: digest },
           ],
@@ -195,16 +195,6 @@ Rules:
       if (res.ok) {
         draft.metaMessageId = res.messageId;
         draft.notifiedAt = new Date().toISOString();
-        // Record in agentHistory so follow-up draft edits ("ask him for 30 rupees instead") always know who it's for!
-        if (!Array.isArray(workspace.agentHistory)) workspace.agentHistory = [];
-        workspace.agentHistory.push({
-          role: 'assistant',
-          text: `Draft for ${draft.targetName} (+${draft.targetPhone}) — ${draft.reason}: "${draft.message}"`,
-          time: new Date().toISOString(),
-        });
-        if (workspace.agentHistory.length > 24) {
-          workspace.agentHistory = workspace.agentHistory.slice(-24);
-        }
         pushedToQone++;
       }
     }

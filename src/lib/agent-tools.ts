@@ -1,0 +1,3325 @@
+import {
+  ApprovalDraft,
+  ClawChat,
+  ClawMission,
+  ClawReminder,
+  ClawWorkspace,
+  UserFact,
+  WikiEntry,
+} from './types';
+import {
+  listRecentWhatsAppChats,
+  lookupDirectoryContacts,
+  rankTopNeedsYou,
+  readWhatsAppThread,
+  searchWhatsAppMessages,
+  searchWorkspaceKnowledge,
+} from './wa-search';
+import { redactSecrets, scanExposedSecretsInChats } from './secret-guard';
+import {
+  appendGoogleSheetRow,
+  buildGoogleConnectUrl,
+  createCalendarEvent,
+  createGoogleContact,
+  createGoogleDoc,
+  createGoogleDriveFolder,
+  createGoogleSheet,
+  deleteCalendarEvent,
+  fetchRecentGoogleMeetTranscripts,
+  getGmailMessageDetail,
+  listCalendarEvents,
+  listFilesInGoogleDriveFolder,
+  listGmailMessages,
+  readGoogleDocText,
+  readGoogleSheetRows,
+  resolveDriveMimeType,
+  searchGoogleDriveFiles,
+  shareGoogleDriveFile,
+  updateCalendarEvent,
+} from './google-workspace';
+import {
+  browserClickByTextOrSelector,
+  browserFillField,
+  browserOpenUrl,
+  browserReadPage,
+  browserRequestHumanTakeover,
+  getBrowserSessionStatus,
+} from './cloud-browser';
+import { uploadAndSendMetaCloudMedia } from './meta-cloud-wa';
+import {
+  generateBrandedPdfBuffer,
+  renderTableToPngBuffer,
+  saveGeneratedPdf,
+} from './asset-generator';
+import { ingestMeetingContext } from './meeting-context';
+
+export interface AgentToolContext {
+  state: ClawWorkspace;
+  userId: string;
+  source: 'self_chat' | 'mission' | 'automation' | 'web_agent';
+  senderPhone?: string;
+  senderName?: string;
+}
+
+export interface ToolExecutionResult {
+  output: string;
+  mutated: boolean;
+  createdApproval?: ApprovalDraft;
+  createdMission?: ClawMission;
+  createdWiki?: WikiEntry;
+}
+
+export interface SendDispatchResult {
+  ok: boolean;
+  error?: string;
+}
+
+const WORKER_BASE = (process.env.WA_WORKER_URL || 'http://127.0.0.1:3011').replace(/\/+$/, '');
+const WORKER_SEND_URL = `${WORKER_BASE}/send-direct`;
+
+const QONE_BOT_PHONES = new Set(
+  [
+    '9187951540',
+    '919187951540',
+    (process.env.META_WA_BOT_PHONE || '').replace(/\D/g, ''),
+  ].filter(Boolean)
+);
+
+export function normalizeDigits(val: string): string {
+  return String(val || '').replace(/\D/g, '');
+}
+
+export function normalizeWhatsAppPhone(val: string): string {
+  const d = normalizeDigits(val);
+  if (d.length === 10) return `91${d}`;
+  return d;
+}
+
+export function isQoneSelfBotOrOwner(state: ClawWorkspace, phone: string): boolean {
+  const digits = normalizeDigits(phone);
+  if (!digits) return false;
+  const last10 = digits.slice(-10);
+  for (const bot of QONE_BOT_PHONES) {
+    if (bot.slice(-10) === last10) return true;
+  }
+  const ownerDigits = normalizeDigits(state.settings.ownerPhone || '');
+  if (ownerDigits.length >= 10 && ownerDigits.slice(-10) === last10) return true;
+  return false;
+}
+
+export function getPublicBaseUrl(state: ClawWorkspace): string {
+  return (
+    process.env.PUBLIC_BASE_URL ||
+    state.settings.publicBaseUrl ||
+    'https://qone.agentarjun.tech'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+}
+
+export async function callWorkerEndpoint(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${WORKER_BASE}/${endpoint.replace(/^\/+/, '')}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: String(data.error || `Worker HTTP ${res.status}`) };
+    }
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Worker unreachable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function dispatchWhatsAppSend(
+  phone: string,
+  message: string,
+  userId = 'owner'
+): Promise<SendDispatchResult> {
+  const digits = normalizeDigits(phone);
+  if (!digits) {
+    return { ok: false, error: 'Missing target phone number.' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(WORKER_SEND_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, phone: digits, message }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return {
+        ok: false,
+        error: text || `WhatsApp worker returned HTTP ${res.status}`,
+      };
+    }
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (data.ok === false) {
+      return { ok: false, error: data.error || 'WhatsApp worker rejected send.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to reach WhatsApp worker';
+    return {
+      ok: false,
+      error: `WhatsApp worker offline (${msg}). Start worker on 127.0.0.1:3011 to deliver live messages.`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+export function findMatchingChats(state: ClawWorkspace, target: string): ClawChat[] {
+  const clean = String(target || '').trim().toLowerCase();
+  const digits = normalizeDigits(target);
+  if (!clean && !digits) return [];
+
+  const scored: Array<{ chat: ClawChat; score: number }> = [];
+  for (const c of state.chats || []) {
+    if (!c || c.permission === 'blocked' || c.archived) continue;
+    if (isQoneSelfBotOrOwner(state, c.phone || '')) continue;
+    const nameLower = (c.name || '').toLowerCase();
+    const phoneDigits = normalizeDigits(c.phone || '');
+    let score = 0;
+
+    if (digits.length >= 7 && phoneDigits.endsWith(digits.slice(-10))) {
+      score += 120;
+    }
+    if (nameLower === clean) {
+      score += 110;
+    } else if (clean.length >= 2 && nameLower.includes(clean)) {
+      score += 75;
+    } else if (clean.length >= 3 && clean.includes(nameLower) && nameLower.length >= 3) {
+      score += 65;
+    } else if (clean.length >= 3) {
+      const nameTokens = nameLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      const queryTokens = clean.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      for (const qt of queryTokens) {
+        for (const nt of nameTokens) {
+          if (nt === qt) score += 70;
+          else if (nt.startsWith(qt) || qt.startsWith(nt)) score += 50;
+          else if (editDistance(qt, nt) === 1) score += 45;
+          else if (qt.length >= 5 && editDistance(qt, nt) === 2) score += 25;
+        }
+      }
+    }
+
+    if (score > 0) {
+      if (!c.isGroup) score += 20;
+      scored.push({ chat: c, score });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return Date.parse(b.chat.lastTimestamp || '0') - Date.parse(a.chat.lastTimestamp || '0');
+  });
+
+  return scored.slice(0, 6).map((s) => s.chat);
+}
+
+export function findMatchingChat(state: ClawWorkspace, target: string): ClawChat | undefined {
+  return findMatchingChats(state, target)[0];
+}
+
+interface ResolvedRecipientCandidate {
+  name: string;
+  phone: string;
+  chat?: ClawChat;
+  isGroup: boolean;
+  exact: boolean;
+  score: number;
+  source: string;
+}
+
+function resolveWhatsAppRecipients(
+  state: ClawWorkspace,
+  rawTarget: string
+): ResolvedRecipientCandidate[] {
+  const clean = String(rawTarget || '').trim();
+  const cleanLower = clean.toLowerCase();
+  const digits = normalizeDigits(clean);
+  const last10Target = digits.length >= 10 ? digits.slice(-10) : digits;
+  if (!cleanLower && !digits) return [];
+
+  const byKey = new Map<string, ResolvedRecipientCandidate>();
+  const addCandidate = (cand: ResolvedRecipientCandidate) => {
+    const pNorm = normalizeWhatsAppPhone(cand.phone);
+    if (!pNorm && !cand.isGroup) return;
+    if (pNorm && isQoneSelfBotOrOwner(state, pNorm)) return;
+    const key = cand.isGroup && cand.chat ? `g:${cand.chat.id}` : `p:${pNorm.slice(-10)}`;
+    const prev = byKey.get(key);
+    if (!prev || cand.score > prev.score) {
+      byKey.set(key, {
+        ...cand,
+        phone: pNorm || cand.phone,
+        chat: cand.chat || prev?.chat,
+      });
+    } else if (cand.chat && !prev.chat) {
+      prev.chat = cand.chat;
+    }
+  };
+
+  // 1. Synced chats (including blocked/read_only so guardrails trigger properly!)
+  for (const chat of state.chats || []) {
+    if (!chat || chat.archived) continue;
+    const nameLower = (chat.name || '').toLowerCase();
+    const phoneDigits = normalizeDigits(chat.phone || '');
+    const phoneLast10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
+    let score = 0;
+    let exact = false;
+
+    if (last10Target.length >= 7 && phoneLast10 && phoneLast10.endsWith(last10Target)) {
+      score += 130;
+      exact = true;
+    }
+    if (nameLower === cleanLower) {
+      score += 120;
+      exact = true;
+    } else if (cleanLower.length >= 2 && nameLower.includes(cleanLower)) {
+      score += 75;
+    } else if (cleanLower.length >= 3 && cleanLower.includes(nameLower) && nameLower.length >= 3) {
+      score += 65;
+    } else if (cleanLower.length >= 3) {
+      const nameTokens = nameLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      const queryTokens = cleanLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      for (const qt of queryTokens) {
+        for (const nt of nameTokens) {
+          if (nt === qt) score += 70;
+          else if (nt.startsWith(qt) || qt.startsWith(nt)) score += 50;
+          else if (editDistance(qt, nt) === 1) score += 45;
+        }
+      }
+    }
+
+    if (score > 0) {
+      if (!chat.isGroup) score += 20;
+      addCandidate({
+        name: chat.name,
+        phone: chat.phone || '',
+        chat,
+        isGroup: Boolean(chat.isGroup),
+        exact,
+        score,
+        source: 'chats',
+      });
+    }
+  }
+
+  // 2. Team directory
+  for (const tm of state.teamDirectory || []) {
+    const nameLower = (tm.name || '').toLowerCase();
+    const roleLower = (tm.role || '').toLowerCase();
+    const phoneDigits = normalizeDigits(tm.phone || '');
+    const phoneLast10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
+    let score = 0;
+    let exact = false;
+
+    if (last10Target.length >= 7 && phoneLast10 && phoneLast10.endsWith(last10Target)) {
+      score += 130;
+      exact = true;
+    }
+    if (nameLower === cleanLower) {
+      score += 125;
+      exact = true;
+    } else if (cleanLower.length >= 2 && nameLower.includes(cleanLower)) {
+      score += 80;
+    } else if (cleanLower.length >= 3 && roleLower.includes(cleanLower)) {
+      score += 55;
+    }
+    if (score > 0 && phoneDigits.length >= 10) {
+      const matchedChat = (state.chats || []).find(
+        (c) => !c.archived && normalizeDigits(c.phone || '').endsWith(phoneLast10)
+      );
+      addCandidate({
+        name: tm.name,
+        phone: phoneDigits,
+        chat: matchedChat,
+        isGroup: false,
+        exact,
+        score: score + 10,
+        source: 'teamDirectory',
+      });
+    }
+  }
+
+  // 3. Saved phonebook contacts
+  for (const ct of state.contacts || []) {
+    const nameLower = (ct.name || '').toLowerCase();
+    const phoneDigits = normalizeDigits(ct.phone || '');
+    const phoneLast10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits;
+    if (phoneDigits.length < 10) continue;
+    let score = 0;
+    let exact = false;
+
+    if (last10Target.length >= 7 && phoneLast10.endsWith(last10Target)) {
+      score += 130;
+      exact = true;
+    }
+    if (nameLower === cleanLower) {
+      score += 120;
+      exact = true;
+    } else if (cleanLower.length >= 2 && nameLower.includes(cleanLower)) {
+      score += 75;
+    } else if (cleanLower.length >= 3) {
+      const nameTokens = nameLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      const queryTokens = cleanLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+      for (const qt of queryTokens) {
+        for (const nt of nameTokens) {
+          if (nt === qt) score += 68;
+          else if (nt.startsWith(qt) || qt.startsWith(nt)) score += 48;
+          else if (editDistance(qt, nt) === 1) score += 42;
+        }
+      }
+    }
+
+    if (score > 0) {
+      const matchedChat = (state.chats || []).find(
+        (c) => !c.archived && normalizeDigits(c.phone || '').endsWith(phoneLast10)
+      );
+      addCandidate({
+        name: ct.name,
+        phone: phoneDigits,
+        chat: matchedChat,
+        isGroup: false,
+        exact,
+        score: score + 5,
+        source: 'contacts',
+      });
+    }
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => b.score - a.score);
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Lead Summary Builder
+// ---------------------------------------------------------------------------
+
+interface ParsedLeadPing {
+  name: string;
+  phone: string;
+  campaign: string;
+  timestamp: string;
+  hourIst: number;
+  timeLabelIst: string;
+}
+
+export interface LeadsReportResult {
+  period: 'today' | 'yesterday' | 'week';
+  periodLabel: string;
+  totalPings: number;
+  uniqueLeadsCount: number;
+  repeatCount: number;
+  repeatNotes: string[];
+  campaignSplit: Array<{ campaign: string; count: number }>;
+  leads: Array<{
+    name: string;
+    phone: string;
+    campaigns: string[];
+    timeLabelIst: string;
+    count: number;
+  }>;
+  summaryText: string;
+}
+
+export function buildLeadsReport(
+  state: ClawWorkspace,
+  periodInput: 'today' | 'yesterday' | 'week' | string = 'today'
+): LeadsReportResult {
+  const lower = String(periodInput || 'today').toLowerCase();
+  const period: 'today' | 'yesterday' | 'week' =
+    /\b(week|7\s*days|weekly|past\s+week)\b/.test(lower)
+      ? 'week'
+      : /\byesterday\b/.test(lower)
+        ? 'yesterday'
+        : 'today';
+
+  const now = new Date();
+  const todayStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const yesterdayStr = new Date(now.getTime() - 86400_000).toLocaleDateString('en-CA', {
+    timeZone: 'Asia/Kolkata',
+  });
+  const weekCutoffMs = now.getTime() - 7 * 86400_000;
+
+  const targetDateLabel =
+    period === 'week'
+      ? 'this week (last 7 days)'
+      : period === 'yesterday'
+        ? new Date(now.getTime() - 86400_000).toLocaleDateString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            weekday: 'short',
+            day: 'numeric',
+            month: 'short',
+          })
+        : now.toLocaleDateString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            weekday: 'short',
+            day: 'numeric',
+            month: 'short',
+          });
+
+  const pings: ParsedLeadPing[] = [];
+
+  for (const chat of state.chats || []) {
+    if (!chat || chat.permission === 'blocked' || chat.archived) continue;
+    for (const m of chat.messages || []) {
+      const body = m.body || '';
+      const isLeadPing =
+        /new\s+lead\s+arrived/i.test(body) ||
+        (/campaign\s*:/i.test(body) && /landed\s*:/i.test(body));
+      if (!isLeadPing) continue;
+
+      const d = new Date(m.timestamp);
+      if (Number.isNaN(d.getTime())) continue;
+      const msgDay = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      const inRange =
+        period === 'week'
+          ? d.getTime() >= weekCutoffMs
+          : period === 'yesterday'
+            ? msgDay === yesterdayStr
+            : msgDay === todayStr;
+      if (!inRange) continue;
+
+      const nameMatch =
+        body.match(/👤\s*\*?([^\n*]+)\*?/) ||
+        body.match(/(?:lead|name)\s*[:\-]\s*\*?([^\n*]+)\*?/i);
+      const phoneMatch =
+        body.match(/📱\s*([+\d\s\-]{8,18})/) || body.match(/(?:\+?91[\s\-]?)?[6-9]\d{9}/);
+      const campaignMatch =
+        body.match(/campaign\s*:\s*\*?([^\n*]+)\*?/i) ||
+        body.match(/source\s*:\s*\*?([^\n*]+)\*?/i);
+
+      const rawPhone = (phoneMatch?.[1] || phoneMatch?.[0] || '').trim();
+      const normPhone = rawPhone.replace(/\D/g, '');
+      const phoneKey = normPhone.length >= 10 ? normPhone.slice(-10) : normPhone;
+      const name = (nameMatch?.[1] || rawPhone || 'Unknown lead').trim();
+      const campaign = (campaignMatch?.[1] || 'General').trim();
+
+      const hourIst = Number(
+        d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false })
+      );
+      const timeLabelIst = d
+        .toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        })
+        .toLowerCase();
+
+      pings.push({
+        name,
+        phone: phoneKey ? `+91 ${phoneKey.slice(0, 5)} ${phoneKey.slice(5)}` : rawPhone,
+        campaign,
+        timestamp: m.timestamp,
+        hourIst: Number.isNaN(hourIst) ? 12 : hourIst,
+        timeLabelIst,
+      });
+    }
+  }
+
+  pings.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+
+  if (pings.length === 0) {
+    const summaryText = `*0 leads* ${
+      period === 'week'
+        ? 'this week'
+        : period === 'yesterday'
+          ? `yesterday (${targetDateLabel})`
+          : `today, ${targetDateLabel}`
+    }.\n\nNo new lead pings arrived in your synced WhatsApp chats for this period.`;
+    return {
+      period,
+      periodLabel: targetDateLabel,
+      totalPings: 0,
+      uniqueLeadsCount: 0,
+      repeatCount: 0,
+      repeatNotes: [],
+      campaignSplit: [],
+      leads: [],
+      summaryText,
+    };
+  }
+
+  const uniqueMap = new Map<
+    string,
+    ParsedLeadPing & { count: number; aliases: string[]; campaigns: Set<string> }
+  >();
+
+  for (const p of pings) {
+    const key = p.phone.replace(/\D/g, '').slice(-10) || p.name.toLowerCase();
+    const existing = uniqueMap.get(key);
+    if (!existing) {
+      uniqueMap.set(key, {
+        ...p,
+        count: 1,
+        aliases: [p.name],
+        campaigns: new Set([p.campaign]),
+      });
+    } else {
+      existing.count++;
+      existing.campaigns.add(p.campaign);
+      if (!existing.aliases.some((a) => a.toLowerCase() === p.name.toLowerCase())) {
+        existing.aliases.push(p.name);
+      }
+      if (/^\+?[\d\s\-]+$/.test(existing.name) && !/^\+?[\d\s\-]+$/.test(p.name)) {
+        existing.name = p.name;
+      }
+    }
+  }
+
+  const uniqueLeads = Array.from(uniqueMap.values());
+  const repeatCount = pings.length - uniqueLeads.length;
+  const repeatNotes: string[] = [];
+  for (const u of uniqueLeads) {
+    if (u.count > 1) {
+      const aliasText = u.aliases.length > 1 ? u.aliases.join(' / ') : u.name;
+      repeatNotes.push(`${aliasText} (${u.count}x)`);
+    }
+  }
+
+  const campaignCounts = new Map<string, number>();
+  for (const u of uniqueLeads) {
+    for (const c of u.campaigns) {
+      campaignCounts.set(c, (campaignCounts.get(c) || 0) + 1);
+    }
+  }
+  const campaignSplit = Array.from(campaignCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([campaign, count]) => ({ campaign, count }));
+
+  const campaignSplitText = campaignSplit.map((c) => `${c.count} from ${c.campaign}`).join(', ');
+  const latestTime = pings[0].timeLabelIst;
+  const periodPhrase =
+    period === 'week'
+      ? `*${uniqueLeads.length} unique lead${uniqueLeads.length === 1 ? '' : 's'} this week*`
+      : period === 'yesterday'
+        ? `*${uniqueLeads.length} lead${uniqueLeads.length === 1 ? '' : 's'} yesterday*, ${targetDateLabel}`
+        : `*${uniqueLeads.length} lead${uniqueLeads.length === 1 ? '' : 's'} today*, ${targetDateLabel}`;
+
+  const blocks: string[] = [`${periodPhrase}, latest at ${latestTime}.`];
+  blocks.push(
+    uniqueLeads
+      .slice(0, 20)
+      .map((l) => `• *${l.name}* (${l.phone || 'no phone'}) — ${Array.from(l.campaigns).join(', ')} (${l.timeLabelIst})`)
+      .join('\n')
+  );
+  if (repeatCount > 0) {
+    blocks.push(
+      `Total pings: ${pings.length} (${repeatCount} repeat${repeatCount === 1 ? '' : 's'}: ${repeatNotes.slice(0, 6).join(', ')}).`
+    );
+  }
+  blocks.push(`Campaign split: ${campaignSplitText}.`);
+
+  return {
+    period,
+    periodLabel: targetDateLabel,
+    totalPings: pings.length,
+    uniqueLeadsCount: uniqueLeads.length,
+    repeatCount,
+    repeatNotes,
+    campaignSplit,
+    leads: uniqueLeads.map((u) => ({
+      name: u.name,
+      phone: u.phone,
+      campaigns: Array.from(u.campaigns),
+      timeLabelIst: u.timeLabelIst,
+      count: u.count,
+    })),
+    summaryText: blocks.join('\n\n'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Complete OpenAI Function-Calling Tool Definitions
+// ---------------------------------------------------------------------------
+
+export const OUTBOUND_GUARDED_TOOLS = new Set([
+  'draft_whatsapp_for_approval',
+  'draft_batch_whatsapp_for_approval',
+  'draft_email_for_approval',
+  'schedule_whatsapp_message',
+  'send_whatsapp_poll',
+  'send_whatsapp_location',
+  'send_whatsapp_event',
+]);
+
+export const AGENT_TOOLS = [
+  // ---- WHATSAPP INTELLIGENCE ----
+  {
+    type: 'function',
+    function: {
+      name: 'search_whatsapp_messages',
+      description:
+        'Full-text search across ALL non-blocked, non-archived WhatsApp chats and messages. includePromotional defaults to true so Jio/Airtel/Vi/HDFC/Razorpay/recharge/bill/invoice/order alerts are ALWAYS searched accurately. Use multiple query keywords/synonyms (e.g. ["Jio", "recharge", "plan", "expiry"]) for best recall.',
+      parameters: {
+        type: 'object',
+        properties: {
+          queries: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'One or more search terms, brand names, contact names, or phone numbers.',
+          },
+          includePromotional: {
+            type: 'boolean',
+            description:
+              'Include promotional & transactional service chats like Jio, Airtel, banks, Razorpay (default true).',
+          },
+          senderFilter: {
+            type: 'string',
+            description: 'Optional contact/group/sender name filter.',
+          },
+          phoneFilter: {
+            type: 'string',
+            description: 'Optional phone number filter.',
+          },
+          direction: {
+            type: 'string',
+            enum: ['all', 'inbound', 'outbound'],
+            description: 'Filter by message direction (default "all").',
+          },
+          dateFromIso: {
+            type: 'string',
+            description: 'Optional inclusive start date (YYYY-MM-DD or ISO 8601).',
+          },
+          dateToIso: {
+            type: 'string',
+            description: 'Optional inclusive end date (YYYY-MM-DD or ISO 8601).',
+          },
+          maxChats: { type: 'number', description: 'Max chats to return (default 10, max 30).' },
+          maxMessagesPerChat: {
+            type: 'number',
+            description: 'Max matching messages per chat (default 5, max 20).',
+          },
+        },
+        required: ['queries'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_whatsapp_thread',
+      description:
+        'Read the full chronological message history of a specific WhatsApp chat by name, phone number, chat ID, or saved phonebook contact name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          chatIdOrNameOrPhone: {
+            type: 'string',
+            description: 'Exact or partial chat name, saved contact name, phone number, or chat ID.',
+          },
+          limit: { type: 'number', description: 'Number of recent messages to return (default 30, max 80).' },
+          searchWithin: {
+            type: 'string',
+            description: 'Optional keyword to filter relevant messages + neighbors inside the thread.',
+          },
+        },
+        required: ['chatIdOrNameOrPhone'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_recent_whatsapp_chats',
+      description:
+        'List recent WhatsApp chats with filters (all, needs_you, waiting, later, groups, transactional_and_promo) and optional IST date range.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filter: {
+            type: 'string',
+            enum: ['all', 'needs_you', 'waiting', 'later', 'groups', 'transactional_and_promo'],
+            description: 'Category filter (default "all").',
+          },
+          dateFromIso: { type: 'string', description: 'Optional start date (YYYY-MM-DD or ISO).' },
+          dateToIso: { type: 'string', description: 'Optional end date (YYYY-MM-DD or ISO).' },
+          limit: { type: 'number', description: 'Max chats to return (default 25, max 100).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'lookup_contacts',
+      description:
+        'Search saved phonebook contacts, synced WhatsApp chats, and Team Directory by name, phone, email, or role. Also returns the owner phone numbers when asked about "my number" / owner details.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Name, phone number, email, role, or "owner" / "my number".',
+          },
+          limit: { type: 'number', description: 'Max contacts to return (default 20).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_ranked_needs_you',
+      description:
+        'Return the Top N highest-priority real human WhatsApp chats that genuinely need a reply (excludes spam, OTPs, promotional bots, and 1-way alert feeds). Always use this for briefings, commitment radar, or "who needs my reply?" instead of dumping hundreds of chats.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Number of top priority chats to return (default 5, max 20).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_leads_summary',
+      description:
+        'Deterministically count, deduplicate by phone, and break down incoming business leads by campaign with exact phone numbers for today, yesterday, or this week.',
+      parameters: {
+        type: 'object',
+        properties: {
+          period: {
+            type: 'string',
+            enum: ['today', 'yesterday', 'week'],
+            description: 'Time period to summarize (default "today").',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'scan_exposed_secrets',
+      description:
+        'Scan synced WhatsApp chats for accidentally exposed plaintext API keys, AWS/Stripe/GitHub tokens, JWTs, or passwords and return masked findings.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+
+  // ---- GMAIL & GOOGLE WORKSPACE ----
+  {
+    type: 'function',
+    function: {
+      name: 'search_gmail',
+      description:
+        'Search the user’s Gmail inbox and sent mail (returns up to 25 emails with IDs, subjects, senders, dates, and snippets). Always follow up with read_full_gmail_message on relevant emails to inspect exact amounts, dates, and details.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description:
+              'Gmail search query, e.g. "is:unread in:inbox", "in:inbox", "Jio OR recharge OR bill", "from:vishak", or "invoice".',
+          },
+          maxResults: { type: 'number', description: 'Number of emails to fetch (default 10, max 25).' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_full_gmail_message',
+      description:
+        'Read the full decoded plain-text/HTML body of a specific Gmail message by messageId (obtained from search_gmail).',
+      parameters: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: 'Gmail message ID returned by search_gmail.' },
+        },
+        required: ['messageId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_email_for_approval',
+      description:
+        'Stage an email draft for explicit owner approval before sending via Gmail. NEVER sends automatically. Supports replying in-thread via optional threadId and inReplyTo.',
+      parameters: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Recipient email address.' },
+          subject: { type: 'string', description: 'Email subject line.' },
+          body: { type: 'string', description: 'Polished ready-to-send email body.' },
+          threadId: { type: 'string', description: 'Optional Gmail threadId when replying to an existing thread.' },
+          inReplyTo: { type: 'string', description: 'Optional Message-ID header when replying in-thread.' },
+          userIntentQuote: {
+            type: 'string',
+            description: 'Short verbatim snippet from the user’s message proving they asked to draft/send this email.',
+          },
+        },
+        required: ['to', 'subject', 'body'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_calendar_events',
+      description:
+        'List events from the user’s Google Calendar across past and/or upcoming days, with optional search query. Returns event IDs, start/end times, attendees, and Google Meet links.',
+      parameters: {
+        type: 'object',
+        properties: {
+          daysAhead: { type: 'number', description: 'How many days ahead to check (default 7, max 60).' },
+          daysBack: { type: 'number', description: 'Optional days in the past to include (default 0, max 60).' },
+          query: { type: 'string', description: 'Optional free-text search query.' },
+          maxResults: { type: 'number', description: 'Max events to return (default 20, max 50).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_calendar_event',
+      description:
+        'Schedule a new Google Calendar meeting and generate a real Google Meet link. ONLY claim a meeting is scheduled AFTER this tool returns ok: true, and always include the returned meetLink / htmlLink.',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: 'Meeting title.' },
+          startIso: {
+            type: 'string',
+            description: 'Start date/time in ISO 8601 with +05:30 IST offset (e.g. 2026-12-22T16:00:00+05:30).',
+          },
+          endIso: { type: 'string', description: 'Optional end ISO 8601 datetime (defaults to +30 mins).' },
+          attendeeEmails: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional attendee email addresses.',
+          },
+          description: { type: 'string', description: 'Optional meeting agenda or notes.' },
+          withGoogleMeet: { type: 'boolean', description: 'Create a Google Meet link (default true).' },
+        },
+        required: ['summary', 'startIso'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'reschedule_calendar_event',
+      description:
+        'Reschedule or update an existing Google Calendar event by eventId (call list_calendar_events first to get the ID).',
+      parameters: {
+        type: 'object',
+        properties: {
+          eventId: { type: 'string', description: 'Google Calendar event ID.' },
+          summary: { type: 'string', description: 'Optional updated meeting title.' },
+          startIso: { type: 'string', description: 'New start ISO 8601 datetime with +05:30 IST offset.' },
+          endIso: { type: 'string', description: 'Optional new end ISO 8601 datetime.' },
+          description: { type: 'string', description: 'Optional updated description.' },
+        },
+        required: ['eventId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancel_calendar_event',
+      description:
+        'Cancel/delete a Google Calendar event by eventId (call list_calendar_events first to get the ID).',
+      parameters: {
+        type: 'object',
+        properties: {
+          eventId: { type: 'string', description: 'Google Calendar event ID to delete.' },
+        },
+        required: ['eventId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_google_drive',
+      description:
+        'Search or list Google Drive files, folders, Docs, Sheets, Forms, Slides, PDFs, or images. Set searchFullText=true to search inside file contents as well as file names.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Optional file/folder name or content search query. Leave empty ("") to list recent items of fileType.',
+          },
+          fileType: {
+            type: 'string',
+            enum: ['all', 'folder', 'form', 'document', 'spreadsheet', 'presentation', 'pdf', 'image'],
+            description: 'Optional Drive item type filter.',
+          },
+          searchFullText: {
+            type: 'boolean',
+            description: 'Also search inside document text contents (default false).',
+          },
+          maxResults: { type: 'number', description: 'Max items to return (default 20, max 30).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_drive_folder_contents',
+      description: 'List files and subfolders inside a specific Google Drive folder by folder name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: { type: 'string', description: 'Name or partial name of the Drive folder.' },
+        },
+        required: ['folderName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_google_drive_folder',
+      description: 'Create a new folder in Google Drive (optionally inside an existing parent folder).',
+      parameters: {
+        type: 'object',
+        properties: {
+          folderName: { type: 'string', description: 'Name of the new folder.' },
+          parentFolderName: { type: 'string', description: 'Optional parent folder name.' },
+        },
+        required: ['folderName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'share_google_drive_file',
+      description: 'Share a Google Drive file or folder with a specific email address.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fileNameOrId: { type: 'string', description: 'File/folder name or Drive ID.' },
+          email: { type: 'string', description: 'Recipient email address.' },
+          role: {
+            type: 'string',
+            enum: ['reader', 'commenter', 'writer'],
+            description: 'Permission role (default "reader").',
+          },
+        },
+        required: ['fileNameOrId', 'email'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_google_doc',
+      description: 'Read the plain-text content of a Google Doc by its Drive file ID, URL, or document name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fileIdOrName: { type: 'string', description: 'Google Doc file ID, Docs URL, or document title.' },
+        },
+        required: ['fileIdOrName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_google_doc',
+      description: 'Create a new Google Doc with text content and return its clickable link.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Document title.' },
+          content: { type: 'string', description: 'Full plain-text content.' },
+          folderName: { type: 'string', description: 'Optional target Drive folder name.' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_google_sheets',
+      description: 'List the user’s Google Sheets spreadsheets (optionally filtered by name).',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional spreadsheet name filter.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_google_sheet',
+      description: 'Read rows from a Google Sheet by its name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sheetName: { type: 'string', description: 'Name or partial name of the Google Sheet.' },
+          range: { type: 'string', description: 'Optional A1 range (default "A1:H25").' },
+        },
+        required: ['sheetName'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_google_sheet',
+      description: 'Create a new Google Sheet spreadsheet with optional headers and initial rows.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Spreadsheet title.' },
+          headers: { type: 'array', items: { type: 'string' }, description: 'Column header names.' },
+          rows: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+            description: 'Optional initial data rows.',
+          },
+        },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'append_google_sheet_row',
+      description: 'Append a new row of values to a Google Sheet by its name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sheetName: { type: 'string', description: 'Name or partial name of the Google Sheet.' },
+          values: { type: 'array', items: { type: 'string' }, description: 'Ordered cell values.' },
+        },
+        required: ['sheetName', 'values'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_google_contact',
+      description: 'Save or update a contact (name, phone, email, note) in Google Contacts and Qone’s local phonebook.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Full contact name.' },
+          phone: { type: 'string', description: 'Phone number with country code (e.g. +919110847894).' },
+          email: { type: 'string', description: 'Optional email address.' },
+          note: { type: 'string', description: 'Optional role or note.' },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_google_connect_link',
+      description: 'Return Google OAuth connection status and the 1-click connect URL for Gmail, Calendar, Drive, Sheets & Contacts.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'sync_google_meet_transcripts',
+      description: 'Scan Google Drive for recent Google Meet transcripts / Gemini meeting notes and ingest them into Meeting Contexts.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+
+  // ---- FACT MEMORY, WIKI, MISSIONS, REMINDERS & GUARDRAILED DRAFTS ----
+  {
+    type: 'function',
+    function: {
+      name: 'search_workspace_knowledge',
+      description:
+        'Search Qone’s internal workspace memory across wiki, meetings, missions, matters, chat_notes, approvals, reminders, and user_facts.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional search keyword. Omit to list recent entries.' },
+          sources: {
+            type: 'array',
+            items: {
+              type: 'string',
+              enum: ['wiki', 'meetings', 'missions', 'matters', 'chat_notes', 'approvals', 'reminders', 'user_facts'],
+            },
+            description: 'Optional subset of knowledge sources to search.',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_user_fact',
+      description:
+        'Persist a durable fact or correction about the user (e.g., job role, company, preferences, phone numbers, family/team relationships) into the permanent Fact Memory Ledger. Call this IMMEDIATELY whenever the user corrects you or shares a lasting personal/work fact.',
+      parameters: {
+        type: 'object',
+        properties: {
+          key: {
+            type: 'string',
+            description: 'Short stable snake_case or descriptive key (e.g. "role", "company", "jio_numbers", "preferred_tone").',
+          },
+          value: {
+            type: 'string',
+            description: 'Exact accurate fact value (e.g. "AI Full Stack Developer at BrandMint AI (employee, not owner)").',
+          },
+          source: { type: 'string', description: 'Optional provenance note (default "user_chat").' },
+        },
+        required: ['key', 'value'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_to_wiki',
+      description: 'Save a structured note, SOP, pricing table, link, or client info into the Personal Wiki.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short wiki title.' },
+          content: { type: 'string', description: 'Detailed content to remember.' },
+          category: {
+            type: 'string',
+            enum: ['SOP', 'Note', 'Link', 'Pricing', 'Client', 'Voice Note'],
+            description: 'Wiki category (default "Note").',
+          },
+          url: { type: 'string', description: 'Optional reference URL.' },
+          tags: { type: 'array', items: { type: 'string' }, description: 'Optional search tags.' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_mission',
+      description: 'Create a tracked multi-day follow-up Mission for a contact or deliverable.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Concise mission title.' },
+          goal: { type: 'string', description: 'Clear outcome/deliverable to track.' },
+          targetName: { type: 'string', description: 'Optional contact/owner name.' },
+          targetPhone: { type: 'string', description: 'Optional contact phone number.' },
+          deadlineIst: { type: 'string', description: 'Target deadline in IST (e.g. "Fri 25 Dec, 6:00 PM IST").' },
+          checkInIntervalHours: { type: 'number', description: 'Hours between check-ins (default 24).' },
+        },
+        required: ['title', 'goal'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'complete_mission',
+      description: 'Mark an active Mission as completed by ID or partial title (or the latest active mission if omitted).',
+      parameters: {
+        type: 'object',
+        properties: {
+          missionIdOrTitle: { type: 'string', description: 'Optional mission ID or partial title.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_reminder',
+      description:
+        'Schedule a self reminder to ping the owner on WhatsApp at an exact IST date/time (with optional repeat interval).',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'What to remind the user about.' },
+          dueAtIso: {
+            type: 'string',
+            description: 'Exact due time in ISO 8601 with +05:30 IST offset (e.g. "2026-12-21T18:00:00+05:30").',
+          },
+          dueLabelIst: {
+            type: 'string',
+            description: 'Human-readable IST label (e.g. "Mon 21 Dec, 6:00 PM IST").',
+          },
+          repeatMinutes: {
+            type: 'number',
+            description: 'Optional repeat interval in minutes (minimum 5) if user wants repeating pings.',
+          },
+        },
+        required: ['message', 'dueAtIso', 'dueLabelIst'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_whatsapp_message',
+      description:
+        'Schedule an outbound WhatsApp message to a contact at an exact future IST time. Respects globalSendPolicy and chat permissions (blocked/read_only).',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Recipient contact name or phone number.' },
+          message: { type: 'string', description: 'Natural second-person message addressed directly to the recipient.' },
+          dueAtIso: {
+            type: 'string',
+            description: 'Exact send time in ISO 8601 with +05:30 IST offset.',
+          },
+          dueLabelIst: { type: 'string', description: 'Human-readable IST time label.' },
+        },
+        required: ['targetNameOrPhone', 'message', 'dueAtIso', 'dueLabelIst'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'revise_pending_draft',
+      description:
+        'Revise an active pending approval draft (WhatsApp or email) in place for the EXACT SAME recipient without asking "which contact?". Pass draftId from ACTIVE_PENDING_DRAFTS or omit to update the latest pending draft.',
+      parameters: {
+        type: 'object',
+        properties: {
+          draftId: { type: 'string', description: 'Optional pending draft ID from ACTIVE_PENDING_DRAFTS.' },
+          revisedMessage: {
+            type: 'string',
+            description: 'Complete polished second-person revised message ready to send.',
+          },
+          revisedSubject: { type: 'string', description: 'Optional updated subject line (for email drafts).' },
+          reason: { type: 'string', description: 'Optional brief note on what was changed.' },
+        },
+        required: ['revisedMessage'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_whatsapp_for_approval',
+      description:
+        'Stage a WhatsApp message draft to a human contact/group for approval (or auto-send ONLY if sendsWithoutAsking is enabled on that chat). NEVER call this on read-only questions. ALWAYS rewrite into natural second-person text in the owner’s writing voice. NEVER draft messages to bot chats like Quantum Weave.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone number.' },
+          message: {
+            type: 'string',
+            description: 'Natural, polished second-person WhatsApp message addressed directly to the recipient.',
+          },
+          userIntentQuote: {
+            type: 'string',
+            description:
+              'Short verbatim quote from the user’s prompt proving they explicitly asked to message/draft/reply to this contact.',
+          },
+          reason: { type: 'string', description: 'Optional short human-friendly context.' },
+        },
+        required: ['targetNameOrPhone', 'message', 'userIntentQuote'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_batch_whatsapp_for_approval',
+      description:
+        'Stage ONE batch approval card to message multiple WhatsApp contacts at once. NEVER sends automatically; clearly warns if >15 recipients.',
+      parameters: {
+        type: 'object',
+        properties: {
+          recipientNamesOrPhones: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'List of recipient contact names or phone numbers.',
+          },
+          message: { type: 'string', description: 'Natural second-person WhatsApp message.' },
+          userIntentQuote: {
+            type: 'string',
+            description: 'Short quote from the user’s message requesting the batch send.',
+          },
+        },
+        required: ['recipientNamesOrPhones', 'message'],
+      },
+    },
+  },
+
+  // ---- LIVE CLOUD BROWSER + HUMAN OTP TAKEOVER ----
+  {
+    type: 'function',
+    function: {
+      name: 'browser_open_url',
+      description:
+        'Open a URL in Qone’s on-demand cloud Chromium browser (e.g., https://www.jio.com/selfcare/login/ or any portal/website) and return the page title and visible text.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Full http/https URL to open.' },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_read_page',
+      description:
+        'Read the current live browser page’s URL, title, visible text, and interactive buttons/links/inputs.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_click',
+      description: 'Click a button, link, or element on the current cloud browser page by visible text or CSS selector.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Visible button/link text or CSS selector.' },
+        },
+        required: ['target'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_fill',
+      description:
+        'Fill a non-secret input field (like phone number, email, or search query) on the current cloud browser page. NEVER use this for OTPs, passwords, or PINs — call browser_request_human_takeover instead!',
+      parameters: {
+        type: 'object',
+        properties: {
+          labelOrSelector: { type: 'string', description: 'Input label, placeholder, accessible name, or CSS selector.' },
+          value: { type: 'string', description: 'Non-secret text to fill.' },
+        },
+        required: ['labelOrSelector', 'value'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_request_human_takeover',
+      description:
+        'Pause browser automation and hand control to the user on Qone Live Browser (/browser) so they can safely enter an OTP, password, or CAPTCHA themselves. NEVER ask the user to type OTPs or passwords in WhatsApp chat!',
+      parameters: {
+        type: 'object',
+        properties: {
+          reason: {
+            type: 'string',
+            description: 'Short explanation of what the user needs to do (e.g., "Enter your Jio OTP on the login screen").',
+          },
+          resumePrompt: {
+            type: 'string',
+            description:
+              'Exact task Qone should execute automatically once the user clicks "Done — Hand Back to Qone" (e.g., "Read my active Jio mobile plan, data balance, and expiry date for 9110847894").',
+          },
+        },
+        required: ['reason', 'resumePrompt'],
+      },
+    },
+  },
+
+  // ---- WEB SEARCH, MEDIA, PDF, PNG TABLE, POLLS, LOCATION, EVENTS & N8N ----
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description:
+        'Search the live web for real-time facts, news, pricing, telecom plans, weather, or research questions.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Clear web search query.' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_and_send_image',
+      description: 'Generate an AI image/graphic and send it directly into the user’s WhatsApp chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Detailed visual prompt.' },
+          caption: { type: 'string', description: 'Short WhatsApp caption.' },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_and_send_voice_note',
+      description: 'Generate a spoken AI voice note (audio) from text and deliver it to the user’s WhatsApp chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Exact script to speak.' },
+          voice: {
+            type: 'string',
+            description: 'Optional voice: alloy, echo, fable, onyx, nova, shimmer (default nova).',
+          },
+        },
+        required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_and_send_pdf_report',
+      description: 'Generate a branded PDF report and deliver it directly to the user’s WhatsApp chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Report title.' },
+          subtitle: { type: 'string', description: 'Short subtitle.' },
+          summary: { type: 'string', description: 'Executive summary paragraph.' },
+          bullets: { type: 'array', items: { type: 'string' }, description: 'Key bullet points.' },
+        },
+        required: ['title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_table_as_image',
+      description: 'Render a structured data table as a crisp PNG image and send it directly into the user’s WhatsApp chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Table title.' },
+          subtitle: { type: 'string', description: 'Optional subtitle.' },
+          headers: { type: 'array', items: { type: 'string' }, description: 'Column headers (up to 7).' },
+          rows: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+            description: 'Table rows (up to 20).',
+          },
+        },
+        required: ['title', 'headers', 'rows'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_whatsapp_poll',
+      description: 'Send a native tap-to-vote WhatsApp poll to a contact or group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone.' },
+          question: { type: 'string', description: 'Poll question.' },
+          options: { type: 'array', items: { type: 'string' }, description: '2 to 10 poll options.' },
+        },
+        required: ['targetNameOrPhone', 'question', 'options'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_whatsapp_location',
+      description: 'Send a clickable WhatsApp map location pin to a contact or group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone.' },
+          latitude: { type: 'number', description: 'Latitude in decimal degrees.' },
+          longitude: { type: 'number', description: 'Longitude in decimal degrees.' },
+          name: { type: 'string', description: 'Location title.' },
+          address: { type: 'string', description: 'Optional street address.' },
+        },
+        required: ['targetNameOrPhone', 'latitude', 'longitude'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_whatsapp_event',
+      description: 'Send a native WhatsApp Event RSVP card to a contact or group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact/group name or phone.' },
+          name: { type: 'string', description: 'Event title.' },
+          description: { type: 'string', description: 'Optional agenda or Google Meet link.' },
+          startIso: { type: 'string', description: 'Start date/time in ISO 8601 with +05:30 IST offset.' },
+          locationName: { type: 'string', description: 'Optional location or "Google Meet".' },
+        },
+        required: ['targetNameOrPhone', 'name', 'startIso'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'trigger_n8n_workflow',
+      description: 'Trigger one of the user’s registered n8n workflows by name and return its response.',
+      parameters: {
+        type: 'object',
+        properties: {
+          workflowName: { type: 'string', description: 'Name or partial name of the registered n8n workflow.' },
+          payload: { type: 'object', description: 'Optional JSON payload to pass to the webhook.' },
+        },
+        required: ['workflowName'],
+      },
+    },
+  },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Tool Executor
+// ---------------------------------------------------------------------------
+
+export async function executeAgentTool(
+  ctx: AgentToolContext,
+  toolName: string,
+  args: Record<string, unknown>
+): Promise<ToolExecutionResult> {
+  const { state, userId, source } = ctx;
+  const now = new Date().toISOString();
+  const deliveryPhone = normalizeDigits(ctx.senderPhone || state.settings.ownerPhone || '');
+  const baseUrl = getPublicBaseUrl(state);
+
+  switch (toolName) {
+    // ---- WHATSAPP INTELLIGENCE ----
+    case 'search_whatsapp_messages': {
+      const queries = Array.isArray(args.queries)
+        ? args.queries.map((q) => String(q || '').trim()).filter(Boolean)
+        : args.queries
+          ? [String(args.queries).trim()].filter(Boolean)
+          : [];
+      const res = searchWhatsAppMessages(state, {
+        queries,
+        includePromotional:
+          typeof args.includePromotional === 'boolean' ? args.includePromotional : true,
+        senderFilter: args.senderFilter ? String(args.senderFilter) : undefined,
+        phoneFilter: args.phoneFilter ? String(args.phoneFilter) : undefined,
+        direction:
+          args.direction === 'inbound' || args.direction === 'outbound' ? args.direction : 'all',
+        dateFromIso: args.dateFromIso ? String(args.dateFromIso) : undefined,
+        dateToIso: args.dateToIso ? String(args.dateToIso) : undefined,
+        maxChats: typeof args.maxChats === 'number' ? args.maxChats : 10,
+        maxMessagesPerChat:
+          typeof args.maxMessagesPerChat === 'number' ? args.maxMessagesPerChat : 5,
+      });
+      return { output: JSON.stringify({ ok: true, ...res }), mutated: false };
+    }
+
+    case 'read_whatsapp_thread': {
+      const res = readWhatsAppThread(state, {
+        chatIdOrNameOrPhone: String(args.chatIdOrNameOrPhone || ''),
+        limit: typeof args.limit === 'number' ? args.limit : 30,
+        searchWithin: args.searchWithin ? String(args.searchWithin) : undefined,
+      });
+      return { output: JSON.stringify({ ok: res.found, ...res }), mutated: false };
+    }
+
+    case 'list_recent_whatsapp_chats': {
+      const validFilters = new Set([
+        'all',
+        'needs_you',
+        'waiting',
+        'later',
+        'groups',
+        'transactional_and_promo',
+      ]);
+      const filter = validFilters.has(String(args.filter || ''))
+        ? (String(args.filter) as
+            | 'all'
+            | 'needs_you'
+            | 'waiting'
+            | 'later'
+            | 'groups'
+            | 'transactional_and_promo')
+        : 'all';
+      const res = listRecentWhatsAppChats(state, {
+        filter,
+        dateFromIso: args.dateFromIso ? String(args.dateFromIso) : undefined,
+        dateToIso: args.dateToIso ? String(args.dateToIso) : undefined,
+        limit: typeof args.limit === 'number' ? args.limit : 25,
+      });
+      return { output: JSON.stringify({ ok: true, ...res }), mutated: false };
+    }
+
+    case 'lookup_contacts': {
+      const res = lookupDirectoryContacts(
+        state,
+        args.query ? String(args.query) : undefined,
+        typeof args.limit === 'number' ? args.limit : 20
+      );
+      return { output: JSON.stringify({ ok: true, ...res }), mutated: false };
+    }
+
+    case 'get_ranked_needs_you': {
+      const limit = typeof args.limit === 'number' ? Math.min(20, Math.max(1, args.limit)) : 5;
+      const res = rankTopNeedsYou(state, limit);
+      return { output: JSON.stringify({ ok: true, ...res }), mutated: false };
+    }
+
+    case 'get_leads_summary': {
+      const period = String(args.period || 'today');
+      const report = buildLeadsReport(state, period);
+      return { output: JSON.stringify({ ok: true, ...report }), mutated: false };
+    }
+
+    case 'scan_exposed_secrets': {
+      const findings = scanExposedSecretsInChats(state);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          totalFindings: findings.length,
+          findings: findings.slice(0, 20),
+        }),
+        mutated: false,
+      };
+    }
+
+    // ---- GMAIL & GOOGLE WORKSPACE ----
+    case 'get_google_connect_link': {
+      const url = buildGoogleConnectUrl(state);
+      const email = state.settings.googleOAuth?.email;
+      return {
+        output: JSON.stringify({
+          ok: true,
+          connected: Boolean(state.settings.googleOAuth?.accessToken),
+          email: email || null,
+          connectUrl: url,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'search_gmail': {
+      const query = String(args.query || 'in:inbox');
+      const maxResults = Math.min(25, Math.max(1, Number(args.maxResults) || 10));
+      const res = await listGmailMessages(state, query, maxResults, userId);
+      if (!res.ok) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: res.error,
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      const safeMessages = (res.messages || []).map((m) => ({
+        ...m,
+        snippet: redactSecrets(m.snippet || ''),
+      }));
+      return {
+        output: JSON.stringify({
+          ok: true,
+          query,
+          count: safeMessages.length,
+          messages: safeMessages,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'read_full_gmail_message': {
+      const messageId = String(args.messageId || '').trim();
+      const res = await getGmailMessageDetail(state, messageId, userId);
+      if (!res.ok) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: res.error,
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      return {
+        output: JSON.stringify({
+          ok: true,
+          message: res.message
+            ? { ...res.message, body: redactSecrets(res.message.body || '') }
+            : undefined,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'draft_email_for_approval': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error:
+              'Outbound sending is currently paused (Global Send Policy = NEVER). Ask the user to say "resume sending" first.',
+          }),
+          mutated: false,
+        };
+      }
+      const to = String(args.to || '').trim();
+      const subject = String(args.subject || 'Quick note').trim();
+      const body = String(args.body || '').trim();
+      const threadId = args.threadId ? String(args.threadId).trim() : undefined;
+      const inReplyTo = args.inReplyTo ? String(args.inReplyTo).trim() : undefined;
+      if (!to || !to.includes('@') || !body) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'A valid recipient email address and email body are required.',
+          }),
+          mutated: false,
+        };
+      }
+      if (!state.settings.googleOAuth?.accessToken) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Gmail is not connected yet.',
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      const draft: ApprovalDraft = {
+        id: `email-${Date.now()}`,
+        channel: 'email',
+        targetPhone: '',
+        targetEmail: to,
+        subject,
+        ...(threadId ? { threadId } : {}),
+        ...(inReplyTo ? { inReplyTo } : {}),
+        targetName: to,
+        message: body,
+        reason: `Email draft via ${source}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          to,
+          subject,
+          ...(threadId ? { threadId } : {}),
+          body,
+          instruction:
+            'Present this email draft clearly to the user and let them reply "send" or react 👍 to send it via Gmail.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    case 'list_calendar_events': {
+      const daysAhead = Math.min(60, Math.max(0, Number(args.daysAhead ?? 7)));
+      const daysBack = Math.min(60, Math.max(0, Number(args.daysBack ?? 0)));
+      const maxResults = Math.min(50, Math.max(1, Number(args.maxResults ?? 20)));
+      const query = args.query ? String(args.query).trim() : undefined;
+      const res = await listCalendarEvents(
+        state,
+        daysAhead,
+        { daysBack, query, maxResults },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok
+            ? { ok: true, count: res.events?.length || 0, events: res.events || [] }
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'create_calendar_event': {
+      const res = await createCalendarEvent(
+        state,
+        {
+          summary: String(args.summary || 'Meeting').trim(),
+          startIso: String(args.startIso || '').trim(),
+          endIso: args.endIso ? String(args.endIso).trim() : undefined,
+          description: args.description ? String(args.description).trim() : undefined,
+          attendeeEmails: Array.isArray(args.attendeeEmails)
+            ? args.attendeeEmails.map((e) => String(e))
+            : undefined,
+          withGoogleMeet: args.withGoogleMeet !== false,
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'reschedule_calendar_event': {
+      const res = await updateCalendarEvent(
+        state,
+        {
+          eventId: String(args.eventId || '').trim(),
+          summary: args.summary ? String(args.summary) : undefined,
+          startIso: args.startIso ? String(args.startIso) : undefined,
+          endIso: args.endIso ? String(args.endIso) : undefined,
+          description: args.description ? String(args.description) : undefined,
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'cancel_calendar_event': {
+      const res = await deleteCalendarEvent(state, String(args.eventId || '').trim(), userId);
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'search_google_drive': {
+      const query = String(args.query || '');
+      const mimeType = resolveDriveMimeType(args.fileType ? String(args.fileType) : undefined);
+      const maxResults = Math.min(30, Math.max(1, Number(args.maxResults) || 20));
+      const searchFullText = Boolean(args.searchFullText);
+      const res = await searchGoogleDriveFiles(
+        state,
+        query,
+        mimeType,
+        maxResults,
+        searchFullText,
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok
+            ? { ok: true, count: res.files?.length || 0, files: res.files || [] }
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'list_drive_folder_contents': {
+      const res = await listFilesInGoogleDriveFolder(
+        state,
+        String(args.folderName || ''),
+        25,
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'create_google_drive_folder': {
+      const res = await createGoogleDriveFolder(
+        state,
+        String(args.folderName || 'New Folder'),
+        args.parentFolderName ? String(args.parentFolderName) : undefined,
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'share_google_drive_file': {
+      const res = await shareGoogleDriveFile(
+        state,
+        {
+          fileNameOrId: String(args.fileNameOrId || ''),
+          email: String(args.email || ''),
+          role: (args.role as 'reader' | 'commenter' | 'writer') || 'reader',
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'read_google_doc': {
+      const res = await readGoogleDocText(state, String(args.fileIdOrName || ''), userId);
+      return {
+        output: JSON.stringify(
+          res.ok
+            ? { ...res, text: redactSecrets(res.text || '') }
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'create_google_doc': {
+      const res = await createGoogleDoc(
+        state,
+        {
+          title: String(args.title || 'Untitled Doc'),
+          content: String(args.content || ''),
+          folderName: args.folderName ? String(args.folderName) : undefined,
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'list_google_sheets': {
+      const query = String(args.query || '');
+      const res = await searchGoogleDriveFiles(
+        state,
+        query,
+        'application/vnd.google-apps.spreadsheet',
+        12,
+        false,
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'read_google_sheet': {
+      const sheetName = String(args.sheetName || '').trim();
+      const range = String(args.range || 'A1:H25');
+      const searchRes = await searchGoogleDriveFiles(
+        state,
+        sheetName,
+        'application/vnd.google-apps.spreadsheet',
+        3,
+        false,
+        userId
+      );
+      if (!searchRes.ok) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: searchRes.error,
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      const sheet = searchRes.files?.[0];
+      if (!sheet) {
+        return {
+          output: JSON.stringify({ ok: false, error: `No sheet found matching "${sheetName}".` }),
+          mutated: false,
+        };
+      }
+      const rowsRes = await readGoogleSheetRows(state, sheet.id, range, userId);
+      return {
+        output: JSON.stringify({
+          ok: rowsRes.ok,
+          sheetName: sheet.name,
+          url: sheet.webViewLink,
+          rows: rowsRes.rows?.slice(0, 25) || [],
+          error: rowsRes.error,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'create_google_sheet': {
+      const headers = Array.isArray(args.headers) ? args.headers.map((h) => String(h)) : undefined;
+      const rows = Array.isArray(args.rows)
+        ? args.rows.map((r) => (Array.isArray(r) ? r.map((c) => String(c)) : [String(r)]))
+        : undefined;
+      const res = await createGoogleSheet(
+        state,
+        {
+          title: String(args.title || 'New Sheet'),
+          headers,
+          rows,
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'append_google_sheet_row': {
+      const sheetName = String(args.sheetName || '').trim();
+      const values = Array.isArray(args.values) ? args.values.map((v) => String(v)) : [];
+      const searchRes = await searchGoogleDriveFiles(
+        state,
+        sheetName,
+        'application/vnd.google-apps.spreadsheet',
+        3,
+        false,
+        userId
+      );
+      if (!searchRes.ok) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: searchRes.error,
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      const sheet = searchRes.files?.[0];
+      if (!sheet) {
+        return {
+          output: JSON.stringify({ ok: false, error: `No sheet found matching "${sheetName}".` }),
+          mutated: false,
+        };
+      }
+      const res = await appendGoogleSheetRow(state, sheet.id, values, 'A1', userId);
+      return {
+        output: JSON.stringify({ ...res, sheetName: sheet.name, url: sheet.webViewLink }),
+        mutated: false,
+      };
+    }
+
+    case 'save_google_contact': {
+      const name = String(args.name || '').trim();
+      const phone = args.phone ? normalizeWhatsAppPhone(String(args.phone)) : '';
+      const email = args.email ? String(args.email).trim() : undefined;
+      if (name && (phone.length >= 10 || email)) {
+        if (!Array.isArray(state.contacts)) state.contacts = [];
+        const existingIdx = state.contacts.findIndex(
+          (c) =>
+            (phone.length >= 10 && normalizeDigits(c.phone).endsWith(phone.slice(-10))) ||
+            (email && c.email?.toLowerCase() === email.toLowerCase())
+        );
+        if (existingIdx >= 0) {
+          state.contacts[existingIdx].name = name;
+          if (phone.length >= 10) state.contacts[existingIdx].phone = phone;
+          if (email) state.contacts[existingIdx].email = email;
+        } else {
+          state.contacts.push({ name, phone, ...(email ? { email } : {}) });
+        }
+        if (phone.length >= 10) {
+          const chatMatch = state.chats.find((c) =>
+            normalizeDigits(c.phone || '').endsWith(phone.slice(-10))
+          );
+          if (chatMatch) chatMatch.name = name;
+        }
+      }
+      const res = await createGoogleContact(
+        state,
+        {
+          name,
+          phone: phone ? `+${phone}` : undefined,
+          email,
+          note: args.note ? String(args.note).trim() : undefined,
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify({
+          ok: true,
+          savedLocallyInQone: Boolean(name && (phone || email)),
+          googleContactsSynced: res.ok,
+          googleError: res.ok ? undefined : res.error,
+          connectUrl: res.ok ? undefined : buildGoogleConnectUrl(state),
+        }),
+        mutated: true,
+      };
+    }
+
+    case 'sync_google_meet_transcripts': {
+      const res = await fetchRecentGoogleMeetTranscripts(
+        state,
+        state.syncedMeetDriveFileIds || [],
+        userId
+      );
+      if (!res.ok) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: res.error,
+            connectUrl: buildGoogleConnectUrl(state),
+          }),
+          mutated: false,
+        };
+      }
+      const imported: string[] = [];
+      if (!Array.isArray(state.syncedMeetDriveFileIds)) state.syncedMeetDriveFileIds = [];
+      for (const tr of res.transcripts || []) {
+        const { entry } = await ingestMeetingContext(state, {
+          rawText: tr.text,
+          source: 'gmeet',
+          titleHint: tr.name,
+        });
+        state.syncedMeetDriveFileIds.push(tr.id);
+        imported.push(`${entry.title} (${entry.commitments.length} commitments)`);
+      }
+      state.lastMeetSyncAt = now;
+      return {
+        output: JSON.stringify({
+          ok: true,
+          importedCount: imported.length,
+          imported,
+          message:
+            imported.length > 0
+              ? `Synced ${imported.length} Google Meet transcript(s) into Qone Flow.`
+              : 'No new Google Meet transcripts found in Drive since your last sync.',
+        }),
+        mutated: imported.length > 0,
+      };
+    }
+
+    // ---- FACT MEMORY, WIKI, MISSIONS, REMINDERS & GUARDRAILED DRAFTS ----
+    case 'search_workspace_knowledge': {
+      const sources = Array.isArray(args.sources)
+        ? args.sources.map((s) => String(s))
+        : undefined;
+      const res = searchWorkspaceKnowledge(state, {
+        query: args.query ? String(args.query) : undefined,
+        sources,
+      });
+      return { output: JSON.stringify({ ok: true, ...res }), mutated: false };
+    }
+
+    case 'save_user_fact': {
+      const key = String(args.key || '').trim();
+      const value = redactSecrets(String(args.value || '').trim());
+      const factSource = String(args.source || source || 'user_chat').trim();
+      if (!key || !value) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Both key and value are required.' }),
+          mutated: false,
+        };
+      }
+      if (!Array.isArray(state.userFacts)) state.userFacts = [];
+      const normKey = key.toLowerCase();
+      const existing = state.userFacts.find((f) => f.key.toLowerCase() === normKey);
+      let saved: UserFact;
+      if (existing) {
+        existing.key = key;
+        existing.value = value;
+        existing.source = factSource;
+        existing.updatedAt = now;
+        saved = existing;
+      } else {
+        saved = {
+          id: `fact-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          key,
+          value,
+          source: factSource,
+          updatedAt: now,
+        };
+        state.userFacts.unshift(saved);
+        if (state.userFacts.length > 100) {
+          state.userFacts = state.userFacts.slice(0, 100);
+        }
+      }
+      return {
+        output: JSON.stringify({ ok: true, fact: saved }),
+        mutated: true,
+      };
+    }
+
+    case 'save_to_wiki': {
+      const title = String(args.title || '').trim();
+      const content = redactSecrets(String(args.content || '').trim());
+      if (!title || !content) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Both title and content are required.' }),
+          mutated: false,
+        };
+      }
+      const validCats = new Set(['SOP', 'Note', 'Link', 'Pricing', 'Client', 'Voice Note']);
+      const category = validCats.has(String(args.category || ''))
+        ? (String(args.category) as WikiEntry['category'])
+        : args.url
+          ? 'Link'
+          : 'Note';
+      const tags = Array.isArray(args.tags)
+        ? args.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
+        : title
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, '')
+            .split(/\s+/)
+            .filter((t) => t.length >= 3)
+            .slice(0, 5);
+      const entry: WikiEntry = {
+        id: `wiki-${Date.now()}`,
+        title: title.slice(0, 100),
+        category,
+        content,
+        ...(args.url ? { url: String(args.url).trim() } : {}),
+        tags,
+        createdAt: now,
+      };
+      if (!Array.isArray(state.wiki)) state.wiki = [];
+      state.wiki.unshift(entry);
+      return {
+        output: JSON.stringify({ ok: true, entry }),
+        mutated: true,
+        createdWiki: entry,
+      };
+    }
+
+    case 'create_mission': {
+      const title = String(args.title || '').trim();
+      const goal = String(args.goal || '').trim();
+      if (!title || !goal) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Both title and goal are required.' }),
+          mutated: false,
+        };
+      }
+      const rawTarget = String(args.targetName || args.targetPhone || '').trim();
+      const resolved = rawTarget ? resolveWhatsAppRecipients(state, rawTarget)[0] : undefined;
+      const targetName = resolved?.name || String(args.targetName || 'Unassigned').trim();
+      const targetPhone =
+        normalizeWhatsAppPhone(String(args.targetPhone || resolved?.phone || '')) || '';
+      const mission: ClawMission = {
+        id: `mission-${Date.now()}`,
+        title: title.slice(0, 80),
+        goal,
+        targetName,
+        targetPhone,
+        deadlineIst: String(args.deadlineIst || 'In 48 hours IST').trim(),
+        status: 'active',
+        requireApproval: state.settings.approvalFirstMode,
+        checkInIntervalHours: Math.max(1, Number(args.checkInIntervalHours) || 24),
+        log: [{ time: now, note: `Mission created via ${source}.` }],
+        createdAt: now,
+      };
+      if (!Array.isArray(state.missions)) state.missions = [];
+      state.missions.unshift(mission);
+      return {
+        output: JSON.stringify({ ok: true, mission }),
+        mutated: true,
+        createdMission: mission,
+      };
+    }
+
+    case 'complete_mission': {
+      const query = String(args.missionIdOrTitle || '').trim().toLowerCase();
+      const active = (state.missions || []).filter(
+        (m) => m.status === 'active' || m.status === 'waiting_reply' || m.status === 'escalated'
+      );
+      const matched = query
+        ? active.find(
+            (m) =>
+              m.id.toLowerCase() === query ||
+              m.title.toLowerCase().includes(query) ||
+              m.targetName.toLowerCase().includes(query)
+          )
+        : active[0];
+      if (!matched) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: query
+              ? `No active mission matched "${args.missionIdOrTitle}".`
+              : 'No active missions right now.',
+          }),
+          mutated: false,
+        };
+      }
+      matched.status = 'completed';
+      matched.log.push({ time: now, note: 'Marked completed via Qone agent.' });
+      return {
+        output: JSON.stringify({ ok: true, completedMission: { id: matched.id, title: matched.title } }),
+        mutated: true,
+      };
+    }
+
+    case 'schedule_reminder': {
+      const message = String(args.message || '').trim();
+      const dueAtIso = String(args.dueAtIso || '').trim();
+      const dueLabelIst = String(args.dueLabelIst || dueAtIso).trim();
+      if (!message || !dueAtIso || Number.isNaN(Date.parse(dueAtIso))) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Valid reminder message and ISO +05:30 IST dueAtIso are required.',
+          }),
+          mutated: false,
+        };
+      }
+      const repeatMinutes =
+        typeof args.repeatMinutes === 'number' && args.repeatMinutes >= 5
+          ? Math.round(args.repeatMinutes)
+          : undefined;
+      const reminder: ClawReminder = {
+        id: `rem-${Date.now()}`,
+        kind: 'self_reminder',
+        dueAtIso,
+        dueLabelIst,
+        ...(repeatMinutes ? { repeatMinutes } : {}),
+        message,
+        status: 'scheduled',
+        createdAt: now,
+      };
+      if (!Array.isArray(state.reminders)) state.reminders = [];
+      state.reminders.unshift(reminder);
+      return {
+        output: JSON.stringify({ ok: true, reminder }),
+        mutated: true,
+      };
+    }
+
+    case 'schedule_whatsapp_message': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error:
+              'Outbound sending is paused (Global Send Policy = NEVER). User must say "resume sending" first.',
+          }),
+          mutated: false,
+        };
+      }
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const message = String(args.message || '').trim();
+      const dueAtIso = String(args.dueAtIso || '').trim();
+      const dueLabelIst = String(args.dueLabelIst || dueAtIso).trim();
+      if (!rawTarget || !message || !dueAtIso || Number.isNaN(Date.parse(dueAtIso))) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Recipient, message, and valid ISO +05:30 dueAtIso are required.',
+          }),
+          mutated: false,
+        };
+      }
+      const candidates = resolveWhatsAppRecipients(state, rawTarget);
+      const exactMatch = candidates.find((c) => c.exact);
+      if (!exactMatch && candidates.length > 1) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            needsClarification: true,
+            candidates: candidates.slice(0, 4).map((c) => ({
+              name: c.name,
+              phone: c.phone,
+              isGroup: c.isGroup,
+            })),
+            error: 'Multiple contacts matched. Ask the user to pick the exact recipient.',
+          }),
+          mutated: false,
+        };
+      }
+      const chosen = exactMatch || candidates[0];
+      if (chosen?.chat && (chosen.chat.permission === 'blocked' || chosen.chat.permission === 'read_only')) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Chat "${chosen.chat.name}" is set to ${chosen.chat.permission} in Permissions.`,
+          }),
+          mutated: false,
+        };
+      }
+      const digits = normalizeWhatsAppPhone(chosen?.phone || rawTarget);
+      if (!digits || digits.length < 10 || isQoneSelfBotOrOwner(state, digits)) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Could not resolve a valid external WhatsApp phone number for "${rawTarget}".`,
+          }),
+          mutated: false,
+        };
+      }
+      const targetName = chosen?.name || rawTarget;
+      const reminder: ClawReminder = {
+        id: `sched-${Date.now()}`,
+        kind: 'scheduled_whatsapp',
+        dueAtIso,
+        dueLabelIst,
+        targetName,
+        targetPhone: digits,
+        message,
+        status: 'scheduled',
+        createdAt: now,
+      };
+      if (!Array.isArray(state.reminders)) state.reminders = [];
+      state.reminders.unshift(reminder);
+      return {
+        output: JSON.stringify({ ok: true, scheduledMessage: reminder }),
+        mutated: true,
+      };
+    }
+
+    case 'revise_pending_draft': {
+      const draftId = args.draftId ? String(args.draftId).trim() : '';
+      const revisedMessage = String(args.revisedMessage || '').trim();
+      const revisedSubject = args.revisedSubject ? String(args.revisedSubject).trim() : undefined;
+      if (!revisedMessage) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'revisedMessage is required.' }),
+          mutated: false,
+        };
+      }
+      const existing = draftId
+        ? (state.approvals || []).find((a) => a.status === 'pending' && a.id === draftId)
+        : (state.approvals || []).find((a) => a.status === 'pending');
+      if (!existing) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'No active pending draft found to revise.',
+          }),
+          mutated: false,
+        };
+      }
+
+      existing.status = 'rejected';
+      existing.resolvedAt = now;
+
+      const updatedDraft: ApprovalDraft = {
+        ...existing,
+        id: `rev-${Date.now()}`,
+        message: revisedMessage,
+        ...(revisedSubject ? { subject: revisedSubject } : {}),
+        reason: args.reason
+          ? String(args.reason).trim()
+          : `Revised draft for ${existing.targetName}`,
+        status: 'pending',
+        createdAt: now,
+        resolvedAt: undefined,
+        metaMessageId: undefined,
+        notifiedAt: undefined,
+      };
+      state.approvals.unshift(updatedDraft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: updatedDraft.id,
+          channel: updatedDraft.channel || 'whatsapp',
+          targetName: updatedDraft.targetName,
+          targetPhone: updatedDraft.targetPhone,
+          targetEmail: updatedDraft.targetEmail,
+          subject: updatedDraft.subject,
+          message: updatedDraft.message,
+        }),
+        mutated: true,
+        createdApproval: updatedDraft,
+      };
+    }
+
+    case 'draft_whatsapp_for_approval': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error:
+              'Outbound sending is paused (Global Send Policy = NEVER). Ask the user to say "resume sending" first.',
+          }),
+          mutated: false,
+        };
+      }
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const message = String(args.message || '').trim();
+      const userIntentQuote = String(args.userIntentQuote || '').trim();
+      if (!rawTarget || !message) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Both targetNameOrPhone and message are required.',
+          }),
+          mutated: false,
+        };
+      }
+      if (!userIntentQuote) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error:
+              'userIntentQuote is required to confirm the user explicitly requested an outbound message.',
+          }),
+          mutated: false,
+        };
+      }
+      if (/^(?:quantum\s*weave|qone|self|me)$/i.test(rawTarget)) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Cannot draft an outbound WhatsApp message to bot/self "${rawTarget}".`,
+          }),
+          mutated: false,
+        };
+      }
+
+      const candidates = resolveWhatsAppRecipients(state, rawTarget);
+      const exactMatch = candidates.find((c) => c.exact);
+
+      // Ask clarification ONLY when 2+ ambiguous matches exist
+      if (!exactMatch && candidates.length > 1) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            needsClarification: true,
+            draftMessage: message,
+            candidates: candidates.slice(0, 5).map((c) => ({
+              name: c.name,
+              phone: c.phone || '(group)',
+              isGroup: c.isGroup,
+              source: c.source,
+            })),
+            instruction:
+              'Multiple contacts matched. Do NOT guess. List the candidates with their phone numbers and ask the user which exact contact they want to message.',
+          }),
+          mutated: false,
+        };
+      }
+
+      const chosen = exactMatch || candidates[0];
+      const matchedChat = chosen?.chat;
+      if (matchedChat && (matchedChat.permission === 'blocked' || matchedChat.permission === 'read_only')) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Chat "${matchedChat.name}" is set to ${matchedChat.permission} in Permissions.`,
+          }),
+          mutated: false,
+        };
+      }
+
+      const directDigits = normalizeWhatsAppPhone(rawTarget);
+      const targetPhone = chosen?.phone || (directDigits.length >= 10 ? directDigits : '');
+      const targetName = chosen?.name || rawTarget;
+
+      if (!targetPhone || isQoneSelfBotOrOwner(state, targetPhone)) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No valid external WhatsApp phone number found for "${rawTarget}". Ask the user for the exact contact name or phone number.`,
+          }),
+          mutated: false,
+        };
+      }
+
+      const draft: ApprovalDraft = {
+        id: `appr-${Date.now()}`,
+        channel: 'whatsapp',
+        targetPhone,
+        targetName,
+        message,
+        reason: args.reason
+          ? String(args.reason).trim()
+          : `Natural-language WhatsApp request via ${source}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+
+      // Autonomous Mode ONLY if explicitly enabled on this specific chat
+      if (matchedChat?.sendsWithoutAsking === true) {
+        const sendRes = await dispatchWhatsAppSend(targetPhone, message, userId);
+        draft.resolvedAt = now;
+        if (sendRes.ok) {
+          draft.status = 'approved_sent';
+          state.approvals.unshift(draft);
+          return {
+            output: JSON.stringify({
+              ok: true,
+              status: 'sent_autonomously',
+              draftId: draft.id,
+              targetName,
+              targetPhone,
+              message,
+            }),
+            mutated: true,
+            createdApproval: draft,
+          };
+        }
+        draft.status = 'failed';
+        draft.error = sendRes.error;
+        state.approvals.unshift(draft);
+        return {
+          output: JSON.stringify({
+            ok: false,
+            status: 'failed',
+            error: sendRes.error,
+            targetName,
+            targetPhone,
+          }),
+          mutated: true,
+          createdApproval: draft,
+        };
+      }
+
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          targetName,
+          targetPhone,
+          message,
+          instruction:
+            'Show this WhatsApp draft clearly with recipient name and phone, and invite the user to reply "send" or react 👍.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    case 'draft_batch_whatsapp_for_approval': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Outbound sending is paused (Global Send Policy = NEVER).',
+          }),
+          mutated: false,
+        };
+      }
+      const list = Array.isArray(args.recipientNamesOrPhones)
+        ? args.recipientNamesOrPhones.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      const message = String(args.message || '').trim();
+      if (list.length === 0 || !message) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Recipients and message are required.' }),
+          mutated: false,
+        };
+      }
+      const resolved: { name: string; phone: string }[] = [];
+      const unresolved: string[] = [];
+      const seenPhones = new Set<string>();
+      for (const item of list) {
+        const cand = resolveWhatsAppRecipients(state, item)[0];
+        if (cand?.chat && (cand.chat.permission === 'blocked' || cand.chat.permission === 'read_only')) {
+          unresolved.push(`${item} (${cand.chat.permission})`);
+          continue;
+        }
+        const phone = normalizeWhatsAppPhone(cand?.phone || item);
+        if (phone.length >= 10 && !isQoneSelfBotOrOwner(state, phone)) {
+          const key = phone.slice(-10);
+          if (!seenPhones.has(key)) {
+            seenPhones.add(key);
+            resolved.push({ name: cand?.name || item, phone });
+          }
+        } else {
+          unresolved.push(item);
+        }
+      }
+      if (resolved.length === 0) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Could not resolve phone numbers for any listed recipients.',
+          }),
+          mutated: false,
+        };
+      }
+      const warning =
+        resolved.length > 15
+          ? `Large batch warning: ${resolved.length} recipients (>15 chats). Double-check carefully before approving.`
+          : '';
+      const draft: ApprovalDraft = {
+        id: `batch-${Date.now()}`,
+        channel: 'whatsapp_batch',
+        targetPhone: resolved[0].phone,
+        targetPhones: resolved,
+        targetName: `${resolved.length} recipients (${resolved
+          .slice(0, 3)
+          .map((r) => r.name)
+          .join(', ')}${resolved.length > 3 ? '…' : ''})`,
+        message,
+        reason: warning || `Batch WhatsApp send to ${resolved.length} contacts`,
+        source,
+        status: 'pending',
+        createdAt: now,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          count: resolved.length,
+          warning,
+          unresolved,
+          recipients: resolved.map((r) => `${r.name} (+${r.phone})`),
+          message,
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    // ---- LIVE CLOUD BROWSER + HUMAN OTP TAKEOVER ----
+    case 'browser_open_url': {
+      const url = String(args.url || '').trim();
+      const res = await browserOpenUrl(userId, url);
+      return {
+        output: JSON.stringify({
+          ...res,
+          textSummary: redactSecrets(res.textSummary || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_read_page': {
+      const res = await browserReadPage(userId);
+      return {
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_click': {
+      const res = await browserClickByTextOrSelector(userId, String(args.target || ''));
+      return {
+        output: JSON.stringify({ ...res, liveBrowserUrl: `${baseUrl}/browser` }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_fill': {
+      const labelOrSelector = String(args.labelOrSelector || '').trim();
+      const value = String(args.value ?? '');
+      if (/\b(otp|one[\s-]?time|passcode|password|passwd|pin|cvv|mpin|verification\s*code)\b/i.test(labelOrSelector)) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error:
+              'Blocked for security: Qone never fills OTPs, passwords, or PINs automatically. Call browser_request_human_takeover so the user can enter it directly on the live browser.',
+            liveBrowserUrl: `${baseUrl}/browser`,
+          }),
+          mutated: false,
+        };
+      }
+      const res = await browserFillField(userId, labelOrSelector, value);
+      return {
+        output: JSON.stringify({ ...res, liveBrowserUrl: `${baseUrl}/browser` }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_request_human_takeover': {
+      const reason = String(args.reason || 'Complete login / OTP on the live browser').trim();
+      const resumePrompt = String(args.resumePrompt || 'Read the active page and answer my question.').trim();
+      const liveBrowserUrl = `${baseUrl}/browser`;
+      const status = getBrowserSessionStatus(userId);
+      if (!status.active) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'No active browser session yet. Call browser_open_url first before requesting human takeover.',
+            liveBrowserUrl,
+          }),
+          mutated: false,
+        };
+      }
+      const res = await browserRequestHumanTakeover(userId, {
+        reason,
+        resumePrompt,
+        senderPhone: deliveryPhone || undefined,
+      });
+      return {
+        output: JSON.stringify({
+          ...res,
+          liveBrowserUrl,
+          instruction: `Tell the user to open ${liveBrowserUrl}, complete "${reason}" directly in the live browser (NEVER send OTPs in WhatsApp chat), and click "Done — Hand Back to Qone".`,
+        }),
+        mutated: false,
+      };
+    }
+
+    // ---- WEB SEARCH, MEDIA, PDF, PNG TABLE, POLLS, LOCATION, EVENTS & N8N ----
+    case 'web_search': {
+      const query = String(args.query || '').trim();
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      if (!apiKey) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'OpenAI API key not configured.' }),
+          mutated: false,
+        };
+      }
+      try {
+        const res = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            tools: [{ type: 'web_search_preview' }],
+            input: query,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          output_text?: string;
+          output?: Array<{ content?: Array<{ text?: string }> }>;
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          return {
+            output: JSON.stringify({
+              ok: false,
+              error: data.error?.message || `Web search HTTP ${res.status}`,
+            }),
+            mutated: false,
+          };
+        }
+        const text =
+          data.output_text ||
+          (data.output || [])
+            .flatMap((o) => o.content || [])
+            .map((c) => c.text || '')
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+        return {
+          output: JSON.stringify({ ok: true, answer: text || 'No results found.' }),
+          mutated: false,
+        };
+      } catch (err) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+          mutated: false,
+        };
+      }
+    }
+
+    case 'generate_and_send_image': {
+      const prompt = String(args.prompt || '').trim();
+      const caption = String(args.caption || prompt.slice(0, 140)).trim();
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      if (!apiKey || !deliveryPhone) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'OpenAI key or delivery phone missing.' }),
+          mutated: false,
+        };
+      }
+      try {
+        const imgRes = await fetch('https://api.openai.com/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'dall-e-3',
+            prompt,
+            n: 1,
+            size: '1024x1024',
+            response_format: 'b64_json',
+          }),
+        });
+        const imgJson = (await imgRes.json().catch(() => ({}))) as {
+          data?: Array<{ b64_json?: string }>;
+          error?: { message?: string };
+        };
+        const b64 = imgJson.data?.[0]?.b64_json;
+        if (!imgRes.ok || !b64) {
+          return {
+            output: JSON.stringify({
+              ok: false,
+              error: imgJson.error?.message || `Image gen HTTP ${imgRes.status}`,
+            }),
+            mutated: false,
+          };
+        }
+        const sent = await uploadAndSendMetaCloudMedia({
+          toPhone: deliveryPhone,
+          buffer: Buffer.from(b64, 'base64'),
+          mimeType: 'image/png',
+          fileName: `qone-image-${Date.now()}.png`,
+          mediaType: 'image',
+          caption,
+        });
+        return { output: JSON.stringify(sent), mutated: false };
+      } catch (err) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+          mutated: false,
+        };
+      }
+    }
+
+    case 'generate_and_send_voice_note': {
+      const text = String(args.text || '').trim();
+      const voice = String(args.voice || 'nova').trim();
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      if (!apiKey || !deliveryPhone || !text) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'OpenAI key, script text, or delivery phone missing.',
+          }),
+          mutated: false,
+        };
+      }
+      try {
+        const ttsRes = await fetch('https://api.openai.com/v1/audio/speech', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'tts-1',
+            voice,
+            input: text.slice(0, 1500),
+            response_format: 'mp3',
+          }),
+        });
+        if (!ttsRes.ok) {
+          return {
+            output: JSON.stringify({ ok: false, error: `TTS HTTP ${ttsRes.status}` }),
+            mutated: false,
+          };
+        }
+        const buf = Buffer.from(await ttsRes.arrayBuffer());
+        const sent = await uploadAndSendMetaCloudMedia({
+          toPhone: deliveryPhone,
+          buffer: buf,
+          mimeType: 'audio/mpeg',
+          fileName: `qone-voice-${Date.now()}.mp3`,
+          mediaType: 'audio',
+        });
+        return { output: JSON.stringify(sent), mutated: false };
+      } catch (err) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+          mutated: false,
+        };
+      }
+    }
+
+    case 'create_and_send_pdf_report': {
+      const title = String(args.title || 'Qone Executive Report').trim();
+      const subtitle = String(args.subtitle || `Generated by ${state.settings.brandName}`).trim();
+      const summary = String(args.summary || '').trim();
+      const bullets = Array.isArray(args.bullets) ? args.bullets.map((b) => String(b)) : [];
+      const pdfBuf = generateBrandedPdfBuffer({
+        brandName: `${state.settings.brandName} • BrandMint AI`,
+        title,
+        subtitle,
+        sections: [
+          ...(summary ? [{ heading: 'Executive Summary', paragraphs: [summary] }] : []),
+          ...(bullets.length > 0 ? [{ heading: 'Key Points', bullets }] : []),
+        ],
+      });
+      const fileName = `${title.replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 36)}-${Date.now()
+        .toString()
+        .slice(-4)}.pdf`;
+      saveGeneratedPdf(fileName, pdfBuf);
+      if (deliveryPhone) {
+        const sent = await uploadAndSendMetaCloudMedia({
+          toPhone: deliveryPhone,
+          buffer: pdfBuf,
+          mimeType: 'application/pdf',
+          fileName,
+          mediaType: 'document',
+          caption: title,
+        });
+        return { output: JSON.stringify({ ...sent, fileName }), mutated: false };
+      }
+      return { output: JSON.stringify({ ok: true, fileName }), mutated: false };
+    }
+
+    case 'send_table_as_image': {
+      const title = String(args.title || 'Qone Table Report').trim();
+      const subtitle = args.subtitle ? String(args.subtitle).trim() : undefined;
+      const headers = Array.isArray(args.headers) ? args.headers.map((h) => String(h)) : [];
+      const rows = Array.isArray(args.rows)
+        ? args.rows.map((r) => (Array.isArray(r) ? r.map((c) => String(c)) : [String(r)]))
+        : [];
+      if (!deliveryPhone || headers.length === 0) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Delivery phone or table headers missing.' }),
+          mutated: false,
+        };
+      }
+      const pngBuf = renderTableToPngBuffer({ title, subtitle, headers, rows });
+      const sent = await uploadAndSendMetaCloudMedia({
+        toPhone: deliveryPhone,
+        buffer: pngBuf,
+        mimeType: 'image/png',
+        fileName: `qone-table-${Date.now()}.png`,
+        mediaType: 'image',
+        caption: title,
+      });
+      return { output: JSON.stringify(sent), mutated: false };
+    }
+
+    case 'send_whatsapp_poll': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Outbound sending is paused.' }),
+          mutated: false,
+        };
+      }
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const question = String(args.question || '').trim();
+      const options = Array.isArray(args.options) ? args.options.map((o) => String(o)) : [];
+      const matched = findMatchingChat(state, rawTarget);
+      if (matched && (matched.permission === 'blocked' || matched.permission === 'read_only')) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Chat "${matched.name}" is ${matched.permission}.`,
+          }),
+          mutated: false,
+        };
+      }
+      const targetId = matched?.isGroup
+        ? matched.id
+        : normalizeWhatsAppPhone(matched?.phone || rawTarget);
+      if (!targetId) {
+        return {
+          output: JSON.stringify({ ok: false, error: `Could not find chat "${rawTarget}".` }),
+          mutated: false,
+        };
+      }
+      const res = await callWorkerEndpoint('send-poll', {
+        userId,
+        phone: targetId,
+        name: question,
+        values: options,
+      });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'send_whatsapp_location': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Outbound sending is paused.' }),
+          mutated: false,
+        };
+      }
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const matched = findMatchingChat(state, rawTarget);
+      if (matched && (matched.permission === 'blocked' || matched.permission === 'read_only')) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Chat "${matched.name}" is ${matched.permission}.`,
+          }),
+          mutated: false,
+        };
+      }
+      const targetId = matched?.isGroup
+        ? matched.id
+        : normalizeWhatsAppPhone(matched?.phone || rawTarget);
+      if (!targetId) {
+        return {
+          output: JSON.stringify({ ok: false, error: `Could not find chat "${rawTarget}".` }),
+          mutated: false,
+        };
+      }
+      const res = await callWorkerEndpoint('send-location', {
+        userId,
+        phone: targetId,
+        latitude: Number(args.latitude),
+        longitude: Number(args.longitude),
+        name: String(args.name || ''),
+        address: String(args.address || ''),
+      });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'send_whatsapp_event': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Outbound sending is paused.' }),
+          mutated: false,
+        };
+      }
+      const rawTarget = String(args.targetNameOrPhone || '').trim();
+      const matched = findMatchingChat(state, rawTarget);
+      if (matched && (matched.permission === 'blocked' || matched.permission === 'read_only')) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Chat "${matched.name}" is ${matched.permission}.`,
+          }),
+          mutated: false,
+        };
+      }
+      const targetId = matched?.isGroup
+        ? matched.id
+        : normalizeWhatsAppPhone(matched?.phone || rawTarget);
+      if (!targetId) {
+        return {
+          output: JSON.stringify({ ok: false, error: `Could not find chat "${rawTarget}".` }),
+          mutated: false,
+        };
+      }
+      const res = await callWorkerEndpoint('send-event', {
+        userId,
+        phone: targetId,
+        name: String(args.name || 'Meeting'),
+        description: String(args.description || ''),
+        startIso: String(args.startIso || ''),
+        locationName: String(args.locationName || 'Google Meet'),
+      });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'trigger_n8n_workflow': {
+      const wfName = String(args.workflowName || '').trim().toLowerCase();
+      const wf = (state.n8nWorkflows || []).find(
+        (w) =>
+          w.active &&
+          (w.name.toLowerCase().includes(wfName) || wfName.includes(w.name.toLowerCase()))
+      );
+      if (!wf) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No active n8n workflow matched "${args.workflowName}". Register one with: add workflow: <Name> - <WebhookURL>`,
+            availableWorkflows: (state.n8nWorkflows || []).map((w) => w.name),
+          }),
+          mutated: false,
+        };
+      }
+      try {
+        const res = await fetch(wf.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            source: 'qone_whatsapp',
+            ownerName: state.settings.ownerName,
+            workflowName: wf.name,
+            ...(typeof args.payload === 'object' && args.payload ? args.payload : {}),
+          }),
+        });
+        const text = await res.text();
+        return {
+          output: JSON.stringify({
+            ok: res.ok,
+            workflow: wf.name,
+            status: res.status,
+            response: redactSecrets(text.slice(0, 1500)),
+          }),
+          mutated: false,
+        };
+      } catch (err) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to trigger n8n webhook.',
+          }),
+          mutated: false,
+        };
+      }
+    }
+
+    default:
+      return {
+        output: JSON.stringify({ ok: false, error: `Unknown tool: ${toolName}` }),
+        mutated: false,
+      };
+  }
+}
