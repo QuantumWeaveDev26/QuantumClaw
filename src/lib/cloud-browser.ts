@@ -218,6 +218,12 @@ async function getOrLaunchSession(userId: string): Promise<BrowserSession> {
         '--no-sandbox',
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--disable-software-rasterizer',
+        '--renderer-process-limit=1',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--no-first-run',
         '--disable-blink-features=AutomationControlled',
       ],
     });

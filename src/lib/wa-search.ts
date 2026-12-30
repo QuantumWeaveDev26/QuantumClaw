@@ -1575,6 +1575,7 @@ export function validateAndSanitizeReply(reply: string, now?: Date): string {
 
   return cleanedLines
     .join('\n')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '*$1*')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
