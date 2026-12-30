@@ -40,18 +40,36 @@ function getIstClock() {
   return { dateStr, timeStr, day };
 }
 
+async function deliverProactiveToOwner(
+  ownerPhone: string,
+  text: string,
+  userId: string
+): Promise<{ ok: boolean; messageId?: string; via?: 'meta' | 'baileys'; error?: string }> {
+  if (isMetaCloudConfigured()) {
+    const metaRes = await sendMetaCloudProactive(ownerPhone, text).catch((err) => ({
+      ok: false,
+      messageId: undefined,
+      error: err instanceof Error ? err.message : 'Meta Cloud error',
+    }));
+    if (metaRes.ok) {
+      return { ok: true, messageId: metaRes.messageId, via: 'meta' };
+    }
+  }
+  // Automatic Baileys self-chat fallback so morning briefs, reminders & alerts NEVER silently drop outside Meta's 24h window!
+  const bRes = await dispatchWhatsAppSend(ownerPhone, text, userId).catch((err) => ({
+    ok: false,
+    error: err instanceof Error ? err.message : 'Baileys fallback error',
+  }));
+  if (bRes.ok) {
+    return { ok: true, via: 'baileys' };
+  }
+  return { ok: false, error: bRes.error || 'Proactive delivery failed' };
+}
+
 export async function POST(req: NextRequest) {
   const forceBriefing = req.nextUrl.searchParams.get('forceBriefing') === '1';
   const automationIdParam = req.nextUrl.searchParams.get('automationId') || '';
   const singleUserIdParam = req.nextUrl.searchParams.get('userId') || req.headers.get('x-qone-user-id') || '';
-
-  if (!isMetaCloudConfigured()) {
-    return NextResponse.json({
-      ok: true,
-      skipped: true,
-      reason: 'Meta Cloud API not configured',
-    });
-  }
 
   const tenantIds = singleUserIdParam ? [sanitizeUserId(singleUserIdParam)] : listAllTenantIds();
   const ist = getIstClock();
@@ -100,11 +118,9 @@ export async function POST(req: NextRequest) {
       for (const rawTarget of targets) {
         const targetPhone = String(rawTarget || '').replace(/[^\d]/g, '');
         if (!targetPhone) continue;
-        const sent = await sendMetaCloudProactive(targetPhone, agentRes.reply).catch(() => ({
-          ok: false,
-        }));
+        const sent = await deliverProactiveToOwner(targetPhone, agentRes.reply, userId);
         if (sent.ok) {
-          actions.push(`${userId}:briefing:${auto.name}->${targetPhone}`);
+          actions.push(`${userId}:briefing:${auto.name}->${targetPhone}(${sent.via})`);
         }
       }
 
@@ -144,9 +160,10 @@ export async function POST(req: NextRequest) {
         mission.lastActionAt = nowIso;
         mission.log = mission.log || [];
         mission.log.push({ time: nowIso, note: 'Escalated to owner after 2 unanswered nudges.' });
-        await sendMetaCloudProactive(
+        await deliverProactiveToOwner(
           ownerPhone,
-          `⚠️ *Mission Escalation — ${mission.title}*\n*${mission.targetName}* hasn't replied after ${nudges} follow-ups.\n\nWant me to try another angle, message someone else, or mark this mission done?`
+          `⚠️ *Mission Escalation — ${mission.title}*\n*${mission.targetName}* hasn't replied after ${nudges} follow-ups.\n\nWant me to try another angle, message someone else, or mark this mission done?`,
+          userId
         ).catch(() => {});
         actions.push(`${userId}:mission_escalated:${mission.title}`);
         mutated = true;
@@ -166,10 +183,7 @@ export async function POST(req: NextRequest) {
         createdAt: nowIso,
       };
 
-      const sent = await sendMetaCloudProactive(ownerPhone, formatPerisclawDraftCard(draft)).catch(() => ({
-        ok: false,
-        messageId: undefined,
-      }));
+      const sent = await deliverProactiveToOwner(ownerPhone, formatPerisclawDraftCard(draft), userId);
       if (sent.ok) {
         draft.metaMessageId = sent.messageId;
         draft.notifiedAt = nowIso;
@@ -203,7 +217,7 @@ export async function POST(req: NextRequest) {
           ? `\n_(Repeating every ${rem.repeatMinutes} min — reply *stop reminder* when done)_`
           : '';
         const text = `🔔 *Qone Reminder* (${rem.dueLabelIst || ist.timeStr + ' IST'})\n\n${rem.message}${repeatNote}`;
-        const sent = await sendMetaCloudProactive(ownerPhone, text).catch(() => ({ ok: false }));
+        const sent = await deliverProactiveToOwner(ownerPhone, text, userId);
         if (sent.ok) {
           if (rem.repeatMinutes && rem.repeatMinutes >= 5) {
             rem.dueAtIso = new Date(nowMs + rem.repeatMinutes * 60_000).toISOString();
@@ -220,16 +234,18 @@ export async function POST(req: NextRequest) {
         rem.sentAt = nowIso;
         if (sendRes.ok) {
           rem.status = 'sent';
-          await sendMetaCloudProactive(
+          await deliverProactiveToOwner(
             ownerPhone,
-            `✅ *Scheduled WhatsApp Sent* to *${rem.targetName || rem.targetPhone}* (+${rem.targetPhone}):\n"${rem.message}"`
+            `✅ *Scheduled WhatsApp Sent* to *${rem.targetName || rem.targetPhone}* (+${rem.targetPhone}):\n"${rem.message}"`,
+            userId
           ).catch(() => {});
           actions.push(`${userId}:scheduled_wa:${rem.targetPhone}`);
         } else {
           rem.error = sendRes.error;
-          await sendMetaCloudProactive(
+          await deliverProactiveToOwner(
             ownerPhone,
-            `⚠️ *Scheduled WhatsApp Failed* for *${rem.targetName || rem.targetPhone}*: ${sendRes.error}`
+            `⚠️ *Scheduled WhatsApp Failed* for *${rem.targetName || rem.targetPhone}*: ${sendRes.error}`,
+            userId
           ).catch(() => {});
         }
         mutated = true;
@@ -252,7 +268,7 @@ export async function POST(req: NextRequest) {
             ev.attendees && ev.attendees.length > 0 ? `• Attendees: ${ev.attendees.join(', ')}` : '',
             ev.meetLink ? `• Google Meet: ${ev.meetLink}` : '',
           ].filter(Boolean);
-          await sendMetaCloudProactive(ownerPhone, lines.join('\n')).catch(() => {});
+          await deliverProactiveToOwner(ownerPhone, lines.join('\n'), userId).catch(() => {});
           actions.push(`${userId}:precall_brief:${ev.id}`);
           mutated = true;
         }
@@ -335,7 +351,7 @@ export async function POST(req: NextRequest) {
               titleHint: tr.name,
             });
             state.syncedMeetDriveFileIds.push(tr.id);
-            await sendMetaCloudProactive(ownerPhone, formatPostMeetingActionCard(entry)).catch(() => {});
+            await deliverProactiveToOwner(ownerPhone, formatPostMeetingActionCard(entry), userId).catch(() => {});
             actions.push(`${userId}:meet_sync:${tr.id}`);
           }
           if (state.syncedMeetDriveFileIds.length > 100) {
@@ -366,9 +382,10 @@ export async function POST(req: NextRequest) {
             state.settings.publicBaseUrl ||
             'https://qone.agentarjun.tech'
           ).replace(/\/+$/, '');
-          await sendMetaCloudProactive(
+          await deliverProactiveToOwner(
             ownerPhone,
-            `⚠️ *Qone WhatsApp Session Disconnected*\nYour linked WhatsApp needs a quick 5-second QR scan so Qone can keep syncing & sending messages.\n\nReconnect here: ${baseUrl}/today`
+            `⚠️ *Qone WhatsApp Session Disconnected*\nYour linked WhatsApp needs a quick 5-second QR scan so Qone can keep syncing & sending messages.\n\nReconnect here: ${baseUrl}/today`,
+            userId
           ).catch(() => {});
           state.settings.lastDisconnectAlertAt = nowIso;
           actions.push(`${userId}:disconnect_alert`);
@@ -382,10 +399,7 @@ export async function POST(req: NextRequest) {
     // 3. Push any unnotified pending approval drafts to tenant owner via Qone (+91 91879 51540)
     const unnotified = (state.approvals || []).filter((a) => a.status === 'pending' && !a.notifiedAt).slice(0, 2);
     for (const draft of unnotified) {
-      const sent = await sendMetaCloudProactive(ownerPhone, formatPerisclawDraftCard(draft)).catch(() => ({
-        ok: false,
-        messageId: undefined,
-      }));
+      const sent = await deliverProactiveToOwner(ownerPhone, formatPerisclawDraftCard(draft), userId);
       if (sent.ok) {
         draft.metaMessageId = sent.messageId;
         draft.notifiedAt = nowIso;

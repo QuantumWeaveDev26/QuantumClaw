@@ -45,7 +45,13 @@ export default function QoneLoginPage() {
         setError(json.error || (mode === 'signup' ? 'Could not create account.' : 'Could not sign in.'));
         return;
       }
-      router.push('/today');
+      const nextParam =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('next') || ''
+          : '';
+      const safeNext =
+        nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/today';
+      router.push(safeNext);
     } catch {
       setError('Network error — please try again.');
     } finally {

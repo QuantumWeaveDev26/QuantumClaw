@@ -229,6 +229,8 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `- "Check if any passwords/keys are exposed" -> call \`scan_exposed_secrets\`.`,
     `- "What is my phone number?" -> call \`lookup_contacts\` with query "owner".`,
     `- "Check my Jio plan on jio.com" -> call \`browser_open_url\` on \`https://www.jio.com/selfcare/login/\`, inspect via \`browser_read_page\`, fill only the phone number if given, then call \`browser_request_human_takeover\` for OTP.`,
+    `- "Every morning at 8 AM send my brief" / "Every Monday check my mobile plan" / "List my automations" -> call \`manage_scheduled_automations\`.`,
+    `- "Alert me whenever someone mentions invoice/quotation" / "Watch chats from Pavana" / "List my watch rules" -> call \`manage_watch_rules\`.`,
     '',
     `USER_FACTS (Fact Memory Ledger — treat as authoritative ground truth):`,
     userFactsBlock,

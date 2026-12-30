@@ -8,7 +8,7 @@ import {
   lookupDirectoryContacts,
   searchWorkspaceKnowledge,
 } from '../src/lib/wa-search';
-import { buildLeadsReport, AGENT_TOOLS } from '../src/lib/agent-tools';
+import { buildLeadsReport, AGENT_TOOLS, executeAgentTool } from '../src/lib/agent-tools';
 import { isPromotionalChat, isTransactionalServiceChat } from '../src/lib/promo-filter';
 import type { ClawWorkspace } from '../src/lib/types';
 
@@ -272,7 +272,102 @@ assert(
   'Leads must dedupe 3 pings -> 2 unique leads: ' + leadRepText
 );
 
-// 11. Tool inventory sanity check
-assert(AGENT_TOOLS.length >= 40, `Expected 40+ agent tools, got ${AGENT_TOOLS.length}`);
+// 11. Tool inventory & WhatsApp bold formatting + postpaid promo filter sanity checks
+assert(AGENT_TOOLS.length >= 53, `Expected 53+ agent tools, got ${AGENT_TOOLS.length}`);
+assert(
+  validateAndSanitizeReply('**Today Brief**: **2 leads**', monday) === '*Today Brief*: *2 leads*',
+  'Double-asterisk bold must convert to WhatsApp single-asterisk *bold*'
+);
+assert(
+  isPromotionalChat(
+    {
+      id: 'airtel-bill',
+      name: 'Airtel Postpaid',
+      phone: '919810012345',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'later',
+      lastDirection: 'inbound',
+      lastMessage: 'Your Airtel Postpaid monthly statement is ready to view',
+      lastTimestamp: nowIso,
+      messages: [
+        {
+          id: 'ab1',
+          direction: 'inbound',
+          body: 'Your Airtel Postpaid monthly statement is ready to view',
+          timestamp: nowIso,
+        },
+      ],
+    },
+    '919380815125'
+  ),
+  'Airtel Postpaid monthly statement must be filtered as promotional/automated'
+);
 
-console.log(`ALL 11 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+// 12. Manage Scheduled Automations & Watch-and-Act Rules end-to-end tool lifecycle
+async function verifyNewPerisclawTools() {
+  const ctx = {
+    state: mockWs,
+    userId: 'default',
+    senderName: 'Naveen Reddy',
+    senderPhone: '919380815125',
+    source: 'self_chat' as const,
+  };
+
+  const cAuto = await executeAgentTool(ctx, 'manage_scheduled_automations', {
+    action: 'create',
+    name: 'Weekly Jio Expiry Check',
+    prompt: 'Check my Jio plan expiry dates',
+    scheduleTimeIst: '09:00',
+    days: ['Mon'],
+  });
+  assert(cAuto.mutated && JSON.parse(cAuto.output).ok, 'Create scheduled automation failed');
+
+  const lAuto = await executeAgentTool(ctx, 'manage_scheduled_automations', { action: 'list' });
+  assert(JSON.parse(lAuto.output).count === 1, 'List scheduled automations expected 1');
+
+  const tAuto = await executeAgentTool(ctx, 'manage_scheduled_automations', {
+    action: 'toggle',
+    idOrName: 'Weekly Jio',
+  });
+  assert(JSON.parse(tAuto.output).automation.active === false, 'Toggle automation failed');
+
+  const dAuto = await executeAgentTool(ctx, 'manage_scheduled_automations', {
+    action: 'delete',
+    idOrName: 'Weekly Jio',
+  });
+  assert(JSON.parse(dAuto.output).ok && mockWs.automations.length === 0, 'Delete automation failed');
+
+  const cWatch = await executeAgentTool(ctx, 'manage_watch_rules', {
+    action: 'create',
+    name: 'Invoice Alert',
+    triggerType: 'keyword',
+    matchValue: 'invoice',
+    actionType: 'auto_draft',
+    replyHint: 'Thanks! Reviewing the invoice now.',
+  });
+  assert(cWatch.mutated && JSON.parse(cWatch.output).ok, 'Create watch rule failed');
+
+  const lWatch = await executeAgentTool(ctx, 'manage_watch_rules', { action: 'list' });
+  assert(JSON.parse(lWatch.output).count === 1, 'List watch rules expected 1');
+
+  const tWatch = await executeAgentTool(ctx, 'manage_watch_rules', {
+    action: 'toggle',
+    idOrName: 'Invoice Alert',
+  });
+  assert(JSON.parse(tWatch.output).rule.active === false, 'Toggle watch rule failed');
+
+  const dWatch = await executeAgentTool(ctx, 'manage_watch_rules', {
+    action: 'delete',
+    idOrName: 'Invoice Alert',
+  });
+  assert(JSON.parse(dWatch.output).ok && (mockWs.watchRules || []).length === 0, 'Delete watch rule failed');
+
+  console.log(`ALL 12 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+}
+
+verifyNewPerisclawTools().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

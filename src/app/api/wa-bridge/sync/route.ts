@@ -7,6 +7,7 @@ import {
   isMetaCloudConfigured,
   sendMetaCloudProactive,
 } from '@/lib/meta-cloud-wa';
+import { dispatchWhatsAppSend } from '@/lib/agent-brain';
 import { appendGoogleSheetRow, searchGoogleDriveFiles } from '@/lib/google-workspace';
 import { buildOwnerWritingVoice } from '@/lib/writing-voice';
 import {
@@ -18,6 +19,24 @@ import {
 import { redactSecrets } from '@/lib/secret-guard';
 
 export const dynamic = 'force-dynamic';
+
+async function deliverProactiveToOwner(
+  ownerPhone: string,
+  text: string,
+  userId: string
+): Promise<{ ok: boolean; messageId?: string; via?: 'meta' | 'baileys' }> {
+  if (!ownerPhone) return { ok: false };
+  if (isMetaCloudConfigured()) {
+    const metaRes = await sendMetaCloudProactive(ownerPhone, text).catch(() => ({
+      ok: false,
+      messageId: undefined,
+    }));
+    if (metaRes.ok) return { ok: true, messageId: metaRes.messageId, via: 'meta' };
+  }
+  const bRes = await dispatchWhatsAppSend(ownerPhone, text, userId).catch(() => ({ ok: false }));
+  if (bRes.ok) return { ok: true, via: 'baileys' };
+  return { ok: false };
+}
 
 interface IncomingChatMessage {
   id?: string;
@@ -320,10 +339,11 @@ export async function POST(req: NextRequest) {
             time: new Date().toISOString(),
             note: `Auto-woke on reply from ${name}: "${lastMessage.slice(0, 120)}"`,
           });
-          if (ownerPhone && isMetaCloudConfigured()) {
-            await sendMetaCloudProactive(
+          if (ownerPhone) {
+            await deliverProactiveToOwner(
               ownerPhone,
-              `⚡ *Mission Update — ${mission.title}*\n*${name}* just replied:\n> ${lastMessage.slice(0, 260)}\n\nReply to tell me how to respond or say *"mark mission done"*.`
+              `⚡ *Mission Update — ${mission.title}*\n*${name}* just replied:\n> ${lastMessage.slice(0, 260)}\n\nReply to tell me how to respond or say *"mark mission done"*.`,
+              userId
             ).catch(() => {});
           }
         }
@@ -372,12 +392,39 @@ export async function POST(req: NextRequest) {
               rule.name,
             ]).catch(() => {});
           }
+        } else if (rule.actionType === 'auto_draft' && !isGroup && phone.length >= 10) {
+          const draftBody =
+            (rule.actionConfig?.replyHint || '').trim() ||
+            `Hi ${name}, thanks for your message! I've noted this and will get back to you shortly.`;
+          const ruleDraft: ApprovalDraft = {
+            id: `watchdraft-${Date.now()}`,
+            channel: 'whatsapp',
+            targetPhone: phone.length === 10 ? `91${phone}` : phone,
+            targetName: name,
+            message: draftBody,
+            reason: `Watch rule auto-draft (${rule.name}): "${lastMessage.slice(0, 90)}"`,
+            source: 'automation',
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          };
+          const sentRuleDraft = await deliverProactiveToOwner(
+            ownerPhone,
+            `👁️ *Watch Rule Auto-Draft (${rule.name})*\n_From ${name}:_ "${lastMessage.slice(0, 140)}"\n\n${formatPerisclawDraftCard(ruleDraft)}`,
+            userId
+          ).catch(() => ({ ok: false, messageId: undefined }));
+          if (sentRuleDraft.ok) {
+            ruleDraft.metaMessageId = sentRuleDraft.messageId;
+            ruleDraft.notifiedAt = new Date().toISOString();
+          }
+          workspace.approvals.unshift(ruleDraft);
+          continue;
         }
 
-        if (ownerPhone && isMetaCloudConfigured()) {
-          await sendMetaCloudProactive(
+        if (ownerPhone) {
+          await deliverProactiveToOwner(
             ownerPhone,
-            `👁️ *Watch Rule Triggered: ${rule.name}*\n• From: *${name}*\n• Message: "${lastMessage.slice(0, 220)}"\n• Action: ${rule.actionType.replace('_', ' ')}`
+            `👁️ *Watch Rule Triggered: ${rule.name}*\n• From: *${name}*\n• Message: "${lastMessage.slice(0, 220)}"\n• Action: ${rule.actionType.replace('_', ' ')}`,
+            userId
           ).catch(() => {});
         }
       }
@@ -423,8 +470,7 @@ export async function POST(req: NextRequest) {
         looksReplyWorthy &&
         !alreadySuggested &&
         ownerPhone &&
-        openaiKey &&
-        isMetaCloudConfigured()
+        openaiKey
       ) {
         workspace.proactiveSuggestedChatKeys.push(dedupeKey);
         if (workspace.proactiveSuggestedChatKeys.length > 100) {
@@ -468,7 +514,7 @@ export async function POST(req: NextRequest) {
                 createdAt: new Date().toISOString(),
               };
               const cardText = `💡 *Suggested Reply for ${name}*\n_They wrote:_ "${lastMessage.slice(0, 140)}"\n\n${formatPerisclawDraftCard(draft)}`;
-              const sent = await sendMetaCloudProactive(ownerPhone, cardText).catch(() => ({
+              const sent = await deliverProactiveToOwner(ownerPhone, cardText, userId).catch(() => ({
                 ok: false,
                 messageId: undefined,
               }));

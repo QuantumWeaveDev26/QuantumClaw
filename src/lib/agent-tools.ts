@@ -1635,6 +1635,99 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_scheduled_automations',
+      description:
+        'List, create, pause/resume, or delete recurring scheduled Qone automations (daily morning briefs, weekly Jio/Airtel mobile plan expiry checks, evening lead digests, or any custom recurring prompt at an IST time).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'create', 'toggle', 'delete'],
+            description: 'Operation to perform on recurring scheduled automations.',
+          },
+          idOrName: {
+            type: 'string',
+            description: 'Automation ID or name (required for toggle/delete).',
+          },
+          name: {
+            type: 'string',
+            description: 'Short title for the recurring automation (required for create).',
+          },
+          prompt: {
+            type: 'string',
+            description: 'Exact instruction Qone should execute automatically on schedule (required for create).',
+          },
+          scheduleTimeIst: {
+            type: 'string',
+            description: '24-hour IST time HH:MM, e.g. "08:30" or "18:00" (default "09:00").',
+          },
+          days: {
+            type: 'array',
+            items: { type: 'string', enum: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] },
+            description: 'Days of week to run (omit for every day).',
+          },
+          active: {
+            type: 'boolean',
+            description: 'For toggle: explicit active state (if omitted, flips current state).',
+          },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_watch_rules',
+      description:
+        'List, create, toggle, or delete real-time Watch-and-Act WhatsApp inbox rules (e.g., alert owner, auto-draft reply, save to wiki, or log to Google Sheet whenever a specific keyword, sender, or PDF/document arrives).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'create', 'toggle', 'delete'],
+            description: 'Operation to perform on Watch-and-Act rules.',
+          },
+          idOrName: {
+            type: 'string',
+            description: 'Rule ID or name (required for toggle/delete).',
+          },
+          name: {
+            type: 'string',
+            description: 'Rule name (required for create).',
+          },
+          triggerType: {
+            type: 'string',
+            enum: ['keyword', 'sender', 'media_document', 'any_inbound'],
+            description: 'What triggers this watch rule (default "keyword").',
+          },
+          matchValue: {
+            type: 'string',
+            description: 'Keyword(s) or sender name to match (e.g. "quotation, invoice, payment").',
+          },
+          actionType: {
+            type: 'string',
+            enum: ['alert_owner', 'save_to_wiki', 'log_to_sheet', 'auto_draft'],
+            description: 'Action to execute when triggered (default "alert_owner").',
+          },
+          sheetName: {
+            type: 'string',
+            description: 'Optional Google Sheet title when actionType is "log_to_sheet".',
+          },
+          replyHint: {
+            type: 'string',
+            description: 'Optional drafting hint when actionType is "auto_draft".',
+          },
+        },
+        required: ['action'],
+      },
+    },
+  },
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -3314,6 +3407,196 @@ export async function executeAgentTool(
           mutated: false,
         };
       }
+    }
+
+    case 'manage_scheduled_automations': {
+      if (!Array.isArray(state.automations)) state.automations = [];
+      const act = String(args.action || 'list').toLowerCase();
+      const validDays = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+
+      if (act === 'list') {
+        return {
+          output: JSON.stringify({
+            ok: true,
+            count: state.automations.length,
+            automations: state.automations.map((a) => ({
+              id: a.id,
+              name: a.name,
+              active: a.active,
+              scheduleTimeIst: a.scheduleTimeIst,
+              days: a.days,
+              prompt: a.prompt,
+              lastRunDateIst: a.lastRunDateIst || null,
+            })),
+          }),
+          mutated: false,
+        };
+      }
+
+      if (act === 'create') {
+        const name = String(args.name || '').trim() || 'Scheduled Qone Check';
+        const prompt = String(args.prompt || '').trim();
+        if (!prompt) {
+          return {
+            output: JSON.stringify({ ok: false, error: 'prompt is required to create an automation.' }),
+            mutated: false,
+          };
+        }
+        const rawTime = String(args.scheduleTimeIst || '09:00').trim();
+        const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})$/);
+        const scheduleTimeIst = timeMatch
+          ? `${String(Math.min(23, Number(timeMatch[1]))).padStart(2, '0')}:${String(Math.min(59, Number(timeMatch[2]))).padStart(2, '0')}`
+          : '09:00';
+        const parsedDays = Array.isArray(args.days)
+          ? (args.days
+              .map((d) => String(d || '').trim().slice(0, 3))
+              .map((d) => d.charAt(0).toUpperCase() + d.slice(1).toLowerCase())
+              .filter((d) => validDays.has(d)) as ('Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun')[])
+          : (['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as ('Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun')[]);
+
+        const created = {
+          id: `auto-${Date.now().toString(36)}`,
+          name,
+          description: prompt.slice(0, 120),
+          scheduleTimeIst,
+          days: parsedDays.length > 0 ? parsedDays : (['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as ('Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun')[]),
+          type: 'custom_prompt' as const,
+          targetPhones: deliveryPhone ? [deliveryPhone] : [],
+          prompt,
+          active: true,
+        };
+        state.automations.unshift(created);
+        return {
+          output: JSON.stringify({ ok: true, created }),
+          mutated: true,
+        };
+      }
+
+      const key = String(args.idOrName || args.name || '').trim().toLowerCase();
+      const idx = state.automations.findIndex(
+        (a) => a.id.toLowerCase() === key || a.name.toLowerCase().includes(key)
+      );
+      if (idx === -1) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No scheduled automation matched "${args.idOrName || args.name}".`,
+            available: state.automations.map((a) => ({ id: a.id, name: a.name })),
+          }),
+          mutated: false,
+        };
+      }
+
+      if (act === 'toggle') {
+        const target = state.automations[idx];
+        target.active = typeof args.active === 'boolean' ? args.active : !target.active;
+        return {
+          output: JSON.stringify({ ok: true, automation: target }),
+          mutated: true,
+        };
+      }
+
+      if (act === 'delete') {
+        const [removed] = state.automations.splice(idx, 1);
+        return {
+          output: JSON.stringify({ ok: true, deleted: removed.name, id: removed.id }),
+          mutated: true,
+        };
+      }
+
+      return { output: JSON.stringify({ ok: false, error: `Unsupported action: ${act}` }), mutated: false };
+    }
+
+    case 'manage_watch_rules': {
+      if (!Array.isArray(state.watchRules)) state.watchRules = [];
+      const act = String(args.action || 'list').toLowerCase();
+
+      if (act === 'list') {
+        return {
+          output: JSON.stringify({
+            ok: true,
+            count: state.watchRules.length,
+            rules: state.watchRules,
+          }),
+          mutated: false,
+        };
+      }
+
+      if (act === 'create') {
+        const name = String(args.name || '').trim() || `Watch: ${String(args.matchValue || 'inbound').slice(0, 32)}`;
+        const triggerType =
+          args.triggerType === 'sender' ||
+          args.triggerType === 'media_document' ||
+          args.triggerType === 'any_inbound'
+            ? args.triggerType
+            : 'keyword';
+        const actionType =
+          args.actionType === 'save_to_wiki' ||
+          args.actionType === 'log_to_sheet' ||
+          args.actionType === 'auto_draft'
+            ? args.actionType
+            : 'alert_owner';
+        const matchValue = String(args.matchValue || '').trim();
+        if (triggerType !== 'any_inbound' && triggerType !== 'media_document' && !matchValue) {
+          return {
+            output: JSON.stringify({ ok: false, error: 'matchValue is required for keyword or sender watch rules.' }),
+            mutated: false,
+          };
+        }
+
+        const rule = {
+          id: `watch-${Date.now().toString(36)}`,
+          name,
+          triggerType,
+          matchValue,
+          actionType,
+          actionConfig: {
+            ...(args.sheetName ? { sheetName: String(args.sheetName) } : {}),
+            ...(args.replyHint ? { replyHint: String(args.replyHint) } : {}),
+          },
+          active: true,
+          triggerCount: 0,
+          createdAt: now,
+        } as const;
+        state.watchRules.unshift({ ...rule });
+        return {
+          output: JSON.stringify({ ok: true, rule }),
+          mutated: true,
+        };
+      }
+
+      const key = String(args.idOrName || args.name || '').trim().toLowerCase();
+      const idx = state.watchRules.findIndex(
+        (r) => r.id.toLowerCase() === key || r.name.toLowerCase().includes(key)
+      );
+      if (idx === -1) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No watch rule matched "${args.idOrName || args.name}".`,
+            available: state.watchRules.map((r) => ({ id: r.id, name: r.name })),
+          }),
+          mutated: false,
+        };
+      }
+
+      if (act === 'toggle') {
+        state.watchRules[idx].active = !state.watchRules[idx].active;
+        return {
+          output: JSON.stringify({ ok: true, rule: state.watchRules[idx] }),
+          mutated: true,
+        };
+      }
+
+      if (act === 'delete') {
+        const [removed] = state.watchRules.splice(idx, 1);
+        return {
+          output: JSON.stringify({ ok: true, deleted: removed.name, id: removed.id }),
+          mutated: true,
+        };
+      }
+
+      return { output: JSON.stringify({ ok: false, error: `Unsupported action: ${act}` }), mutated: false };
     }
 
     default:

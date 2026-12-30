@@ -52,7 +52,7 @@ const QUICK_LAUNCH_SITES = [
   {
     name: 'MyJio',
     url: 'https://www.jio.com/selfcare/login/',
-    subtitle: 'Mobile & Fiber billing',
+    subtitle: 'Mobile & JioFiber plans',
   },
   {
     name: 'Airtel',
@@ -60,9 +60,24 @@ const QUICK_LAUNCH_SITES = [
     subtitle: 'Postpaid & broadband',
   },
   {
+    name: 'Vi (Vodafone Idea)',
+    url: 'https://www.myvi.in/',
+    subtitle: 'Vi plans & expiry',
+  },
+  {
+    name: 'ACT Fibernet',
+    url: 'https://selfcare.actcorp.in/',
+    subtitle: 'Broadband billing',
+  },
+  {
     name: 'Google',
     url: 'https://www.google.com',
     subtitle: 'Search & web portals',
+  },
+  {
+    name: 'LinkedIn',
+    url: 'https://www.linkedin.com/login',
+    subtitle: 'Leads & outreach',
   },
 ];
 
