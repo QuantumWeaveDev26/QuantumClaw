@@ -115,6 +115,186 @@ function formatIstTimestamp(isoOrDate?: string | Date): string {
   return `${get('weekday')} ${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} ${get('dayPeriod')} IST`;
 }
 
+function formatIstDateOnly(isoOrDate?: string | Date): string {
+  if (!isoOrDate) return '';
+  const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return String(isoOrDate);
+
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: IST_TIMEZONE,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  return `${get('day')} ${get('month')} ${get('year')}`;
+}
+
+function getIstMonthInfo(isoOrDate?: string | Date): { monthKey: string; monthLabel: string } {
+  const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate || '');
+  if (Number.isNaN(d.getTime())) {
+    return { monthKey: '0000-00', monthLabel: 'Unknown' };
+  }
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: 'short',
+  }).formatToParts(d);
+  const year = parts.find((p) => p.type === 'year')?.value || '0000';
+  const monthShort = parts.find((p) => p.type === 'month')?.value || 'Jan';
+  const monthIdx = MONTH_INDEX[monthShort.toLowerCase()] ?? 0;
+  const monthNum = String(monthIdx + 1).padStart(2, '0');
+  return {
+    monthKey: `${year}-${monthNum}`,
+    monthLabel: `${monthShort} ${year}`,
+  };
+}
+
+const FILLER_MSG_REGEX =
+  /^(?:ok(?:ay)?|kk?|yes|yeah|yep|yup|no|nope|nah|sure|noted|done|fine|cool|great|nice|thanks?|thx|ty|welcome|np|good\s*(?:morning|night|evening|afternoon)|gm|gn|hi+|hello+|hey+|hmm+|hm+|haan|ha|ji|thik\s*hai|theek\s*hai|s|👍|👌|🙏|😂|❤️|✅|🔥|\.+|!+|\?+)$/i;
+
+function scoreMessageSubstantiveness(msg: ClawChat['messages'][number]): number {
+  const body = (msg.body || '').trim();
+  const hasFile = Boolean(msg.fileName || msg.mediaType === 'document');
+  if (!body && !hasFile) return 0;
+  if (body && FILLER_MSG_REGEX.test(body)) return 1;
+
+  let score = 10;
+  score += Math.min(40, Math.floor(body.length / 4));
+  const words = body.split(/\s+/).filter(Boolean).length;
+  if (words >= 4) score += 12;
+  if (words >= 10) score += 10;
+  if (/https?:\/\/\S+/i.test(body)) score += 18;
+  if (hasFile) score += 16;
+  if (/₹|\brs\.?\s*\d|\binr\b|\b\d+(?:\.\d+)?\s*(?:k|lakh|lakhs|cr|crore)\b/i.test(body)) {
+    score += 14;
+  }
+  if (
+    /\b(signed|approved|delivered|invoice|proposal|mou|contract|agreement|prototype|milestone|deadline|launch|deploy|meeting|confirm|confirmed|paid|payment|budget|quote|quotation|final|report|demo|client|project)\b/i.test(
+      body
+    )
+  ) {
+    score += 18;
+  }
+  return score;
+}
+
+function pickBestFromSlice<T>(items: T[], getScore: (item: T) => number): T {
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+  for (let i = 0; i < items.length; i++) {
+    const sc = getScore(items[i]);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestIdx = i;
+    }
+  }
+  return items[bestIdx];
+}
+
+/**
+ * Sample evenly across a chronologically sorted sequence when a multi-week/multi-month
+ * window exceeds `limit`:
+ * - Keeps the earliest ~20% of slots
+ * - Samples evenly spaced middle checkpoints across every active week/month (preferring
+ *   substantive messages over 1-word filler)
+ * - Keeps the most recent ~40% of slots
+ */
+function sampleChronologicallyAcrossRange<T>(
+  items: T[],
+  limit: number,
+  getTs: (item: T) => number,
+  getScore: (item: T) => number
+): T[] {
+  if (limit <= 0) return [];
+  if (items.length <= limit) return items;
+  if (limit === 1) return [items[items.length - 1]];
+  if (limit === 2) return [items[0], items[items.length - 1]];
+
+  let firstCount = Math.max(1, Math.floor(limit * 0.2));
+  let lastCount = Math.max(1, Math.floor(limit * 0.4));
+  if (firstCount + lastCount >= limit) {
+    lastCount = Math.max(1, limit - firstCount - 1);
+    if (firstCount + lastCount >= limit) {
+      firstCount = Math.max(1, limit - lastCount - 1);
+    }
+  }
+  const midCount = limit - firstCount - lastCount;
+
+  const indexed = items.map((item, idx) => ({ item, idx }));
+  const firstSlice = indexed.slice(0, firstCount);
+  const lastSlice = indexed.slice(indexed.length - lastCount);
+  const middlePool = indexed.slice(firstCount, indexed.length - lastCount);
+
+  let midSelected: Array<{ item: T; idx: number }> = [];
+  if (middlePool.length <= midCount) {
+    midSelected = middlePool;
+  } else if (midCount > 0) {
+    // Group middlePool into chronological 7-day IST-aligned buckets
+    const weekBuckets: Array<Array<{ item: T; idx: number }>> = [];
+    const weekKeyToBucketIdx = new Map<number, number>();
+    for (const entry of middlePool) {
+      const ts = getTs(entry.item);
+      const weekKey = ts > 0 ? Math.floor((ts + 19800_000) / (7 * 86400_000)) : 0;
+      const bIdx = weekKeyToBucketIdx.get(weekKey);
+      if (bIdx !== undefined) {
+        weekBuckets[bIdx].push(entry);
+      } else {
+        weekKeyToBucketIdx.set(weekKey, weekBuckets.length);
+        weekBuckets.push([entry]);
+      }
+    }
+
+    if (weekBuckets.length <= midCount) {
+      const alloc = weekBuckets.map(() => 1);
+      let rem = midCount - weekBuckets.length;
+      while (rem > 0) {
+        let bestI = -1;
+        let bestWeight = -1;
+        for (let i = 0; i < weekBuckets.length; i++) {
+          const capacity = weekBuckets[i].length - alloc[i];
+          if (capacity <= 0) continue;
+          const weight = capacity / alloc[i];
+          if (weight > bestWeight) {
+            bestWeight = weight;
+            bestI = i;
+          }
+        }
+        if (bestI < 0) break;
+        alloc[bestI]++;
+        rem--;
+      }
+
+      for (let i = 0; i < weekBuckets.length; i++) {
+        const bucket = weekBuckets[i];
+        const k = alloc[i];
+        if (k >= bucket.length) {
+          midSelected.push(...bucket);
+        } else {
+          for (let s = 0; s < k; s++) {
+            const start = Math.floor((s * bucket.length) / k);
+            const end = Math.max(start + 1, Math.floor(((s + 1) * bucket.length) / k));
+            midSelected.push(pickBestFromSlice(bucket.slice(start, end), (e) => getScore(e.item)));
+          }
+        }
+      }
+    } else {
+      for (let s = 0; s < midCount; s++) {
+        const start = Math.floor((s * weekBuckets.length) / midCount);
+        const end = Math.max(start + 1, Math.floor(((s + 1) * weekBuckets.length) / midCount));
+        const combined = weekBuckets.slice(start, end).flat();
+        if (combined.length > 0) {
+          midSelected.push(pickBestFromSlice(combined, (e) => getScore(e.item)));
+        }
+      }
+    }
+  }
+
+  return [...firstSlice, ...midSelected, ...lastSlice]
+    .sort((a, b) => a.idx - b.idx)
+    .map((e) => e.item);
+}
+
 function parseDateBound(iso: string | undefined, bound: 'from' | 'to'): number | null {
   if (!iso || !iso.trim()) return null;
   const trimmed = iso.trim();
@@ -219,6 +399,11 @@ function buildPhonebookMaps(state: ClawWorkspace): {
   for (const tm of state.teamDirectory || []) {
     register(tm.name, tm.phone);
   }
+  for (const ch of state.chats || []) {
+    if (!ch.isGroup && ch.phone && ch.name && !/^\+?[\d\s\-()∙•·*]+$/.test(ch.name.trim())) {
+      register(ch.name, ch.phone);
+    }
+  }
 
   return { phoneToName, nameToPhones };
 }
@@ -226,15 +411,25 @@ function buildPhonebookMaps(state: ClawWorkspace): {
 function resolveSenderName(
   msg: ClawChat['messages'][number],
   chat: ClawChat,
-  ownerName: string
+  ownerName: string,
+  phoneToName?: Map<string, string>
 ): string {
   if (msg.direction === 'outbound') return ownerName || 'You';
-  return msg.senderName || chat.name || chat.phone || chat.id;
+  const rawName = (msg.senderName || '').trim();
+  const isRawPhone = !rawName || /^\+?[\d\s\-()∙•·*]+$/.test(rawName);
+  const p10 = last10(msg.senderPhone || (isRawPhone ? rawName : ''));
+  if (isRawPhone && p10.length >= 7 && phoneToName?.has(p10)) {
+    return phoneToName.get(p10)!;
+  }
+  if (rawName) return rawName;
+  if (msg.senderPhone) return `+${normalizeDigits(msg.senderPhone)}`;
+  return chat.isGroup ? 'Group member' : chat.name || chat.phone || chat.id;
 }
 
 export interface SearchMessageNeighbor {
   direction: 'inbound' | 'outbound';
   senderName: string;
+  senderPhone?: string;
   timestampIst: string;
   body: string;
 }
@@ -243,6 +438,7 @@ export interface SearchMessageHit {
   messageId: string;
   direction: 'inbound' | 'outbound';
   senderName: string;
+  senderPhone?: string;
   timestamp: string;
   timestampIst: string;
   body: string;
@@ -290,8 +486,8 @@ export function searchWhatsAppMessages(
   const includePromotional = params.includePromotional ?? false;
   const includeArchived = params.includeArchived ?? false;
   const direction = params.direction ?? 'all';
-  const maxChats = Math.min(Math.max(1, params.maxChats ?? 10), 30);
-  const maxMessagesPerChat = Math.min(Math.max(1, params.maxMessagesPerChat ?? 5), 20);
+  const maxChats = Math.min(Math.max(1, params.maxChats ?? 10), 50);
+  const maxMessagesPerChat = Math.min(Math.max(1, params.maxMessagesPerChat ?? 5), 40);
   const fromMs = parseDateBound(params.dateFromIso, 'from');
   const toMs = parseDateBound(params.dateToIso, 'to');
   const senderFilterLower = (params.senderFilter || '').trim().toLowerCase();
@@ -469,6 +665,18 @@ export function searchWhatsAppMessages(
         .sort((a, b) => b.score - a.score || b.tsMs - a.tsMs)
         .slice(0, maxMessagesPerChat)
         .sort((a, b) => a.tsMs - b.tsMs);
+    } else if (
+      expandedQueries.length === 0 &&
+      fromMs !== null &&
+      eligibleIndices.length > maxMessagesPerChat
+    ) {
+      // Wildcard / date-range scan -> spread across earliest + middle + latest in window
+      selected = sampleChronologicallyAcrossRange(
+        eligibleIndices,
+        maxMessagesPerChat,
+        (item) => item.tsMs,
+        (item) => scoreMessageSubstantiveness(item.msg)
+      );
     } else {
       // Matched via contact/brand name or filter-only search -> return latest eligible messages
       selected = eligibleIndices.slice(-maxMessagesPerChat);
@@ -487,7 +695,8 @@ export function searchWhatsAppMessages(
       const nb = sortedMsgs[idx];
       return {
         direction: nb.direction,
-        senderName: resolveSenderName(nb, chat, ownerName),
+        senderName: resolveSenderName(nb, chat, ownerName, phoneToName),
+        ...(nb.senderPhone ? { senderPhone: nb.senderPhone } : {}),
         timestampIst: formatIstTimestamp(nb.timestamp),
         body: redactSecrets(nb.body || ''),
       };
@@ -496,7 +705,8 @@ export function searchWhatsAppMessages(
     const hits: SearchMessageHit[] = selected.map(({ index, msg }) => ({
       messageId: msg.id,
       direction: msg.direction,
-      senderName: resolveSenderName(msg, chat, ownerName),
+      senderName: resolveSenderName(msg, chat, ownerName, phoneToName),
+      ...(msg.senderPhone ? { senderPhone: msg.senderPhone } : {}),
       timestamp: msg.timestamp,
       timestampIst: formatIstTimestamp(msg.timestamp),
       body: redactSecrets(msg.body || ''),
@@ -537,6 +747,7 @@ export interface ReadThreadMessage {
   id: string;
   direction: 'inbound' | 'outbound';
   senderName: string;
+  senderPhone?: string;
   timestamp: string;
   timestampIst: string;
   body: string;
@@ -553,38 +764,36 @@ export interface ReadThreadResult {
   savedContactName?: string;
   phone?: string;
   isGroup?: boolean;
+  participants?: string[];
   isPromotional?: boolean;
   isTransactional?: boolean;
   triage?: TriageBucket;
   totalMessages?: number;
+  totalMessagesInRange?: number;
   returnedMessages?: number;
+  oldestSyncedTimestamp?: string;
+  oldestSyncedTimestampIst?: string;
+  newestSyncedTimestampIst?: string;
+  sampledAcrossRange?: boolean;
   archived?: boolean;
   existsInArchived?: boolean;
   messages?: ReadThreadMessage[];
   suggestions?: Array<{ chatId: string; chatName: string; phone: string }>;
 }
 
-export function readWhatsAppThread(
+function findBestChatMatch(
   state: ClawWorkspace,
-  params: {
-    chatIdOrNameOrPhone: string;
-    limit?: number;
-    searchWithin?: string;
-    includeArchived?: boolean;
-  }
-): ReadThreadResult {
-  const rawQuery = String(params.chatIdOrNameOrPhone || '').trim();
-  const limit = Math.min(Math.max(1, params.limit ?? 30), 80);
-  const includeArchived = Boolean(params.includeArchived);
+  rawQuery: string,
+  includeArchived: boolean,
+  phoneToName: Map<string, string>
+): {
+  bestChat: ClawChat | null;
+  bestScore: number;
+  candidateScores: Array<{ chat: ClawChat; score: number }>;
+  qLower: string;
+  qLast10: string;
+} {
   const accessible = getAccessibleChats(state, includeArchived);
-  const { phoneToName } = buildPhonebookMaps(state);
-  const ownerName = state.settings.ownerName || 'You';
-  const ownerPhone = state.settings.ownerPhone || '';
-
-  if (!rawQuery) {
-    return { found: false, query: rawQuery, suggestions: [] };
-  }
-
   const qLower = rawQuery.toLowerCase();
   const qDigits = normalizeDigits(rawQuery);
   const qLast10 = qDigits.length >= 10 ? qDigits.slice(-10) : qDigits;
@@ -650,6 +859,43 @@ export function readWhatsAppThread(
     }
   }
 
+  return { bestChat, bestScore, candidateScores, qLower, qLast10 };
+}
+
+export function readWhatsAppThread(
+  state: ClawWorkspace,
+  params: {
+    chatIdOrNameOrPhone: string;
+    limit?: number;
+    offset?: number;
+    dateFromIso?: string;
+    dateToIso?: string;
+    searchWithin?: string;
+    includeArchived?: boolean;
+  }
+): ReadThreadResult {
+  const rawQuery = String(params.chatIdOrNameOrPhone || '').trim();
+  const fromMs = parseDateBound(params.dateFromIso, 'from');
+  const toMs = parseDateBound(params.dateToIso, 'to');
+  const defaultLimit = fromMs !== null ? 150 : 50;
+  const limit = Math.min(Math.max(1, params.limit ?? defaultLimit), 300);
+  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+  const includeArchived = Boolean(params.includeArchived);
+  const { phoneToName } = buildPhonebookMaps(state);
+  const ownerName = state.settings.ownerName || 'You';
+  const ownerPhone = state.settings.ownerPhone || '';
+
+  if (!rawQuery) {
+    return { found: false, query: rawQuery, suggestions: [] };
+  }
+
+  const { bestChat, bestScore, candidateScores, qLower, qLast10 } = findBestChatMatch(
+    state,
+    rawQuery,
+    includeArchived,
+    phoneToName
+  );
+
   if (!bestChat || bestScore < 35) {
     const suggestions = candidateScores
       .sort((a, b) => b.score - a.score)
@@ -677,14 +923,27 @@ export function readWhatsAppThread(
   }
 
   const sorted = getSortedMessages(bestChat);
-  let chosen = sorted;
+  const oldestSynced = sorted[0];
+  const newestSynced = sorted[sorted.length - 1];
+
+  let dateFiltered = sorted;
+  if (fromMs !== null || toMs !== null) {
+    dateFiltered = sorted.filter((m) => {
+      const tsMs = Date.parse(m.timestamp || '') || 0;
+      if (fromMs !== null && tsMs < fromMs) return false;
+      if (toMs !== null && tsMs > toMs) return false;
+      return true;
+    });
+  }
+
+  let chosen = dateFiltered;
 
   const searchWithin = (params.searchWithin || '').trim();
   if (searchWithin) {
     const expanded = buildExpandedQueries([searchWithin])[0];
     const matchedIdx = new Set<number>();
-    for (let i = 0; i < sorted.length; i++) {
-      const hay = `${sorted[i].body || ''} ${sorted[i].fileName || ''} ${sorted[i].senderName || ''}`.toLowerCase();
+    for (let i = 0; i < dateFiltered.length; i++) {
+      const hay = `${dateFiltered[i].body || ''} ${dateFiltered[i].fileName || ''} ${dateFiltered[i].senderName || ''}`.toLowerCase();
       const hit =
         hay.includes(expanded.lower) ||
         (expanded.tokenGroups.length > 0 &&
@@ -692,15 +951,36 @@ export function readWhatsAppThread(
       if (hit) {
         if (i > 0) matchedIdx.add(i - 1);
         matchedIdx.add(i);
-        if (i < sorted.length - 1) matchedIdx.add(i + 1);
+        if (i < dateFiltered.length - 1) matchedIdx.add(i + 1);
       }
     }
     chosen = Array.from(matchedIdx)
       .sort((a, b) => a - b)
-      .map((idx) => sorted[idx]);
+      .map((idx) => dateFiltered[idx]);
   }
 
-  const sliced = chosen.slice(-limit);
+  let sampledAcrossRange = false;
+  let sliced: ClawChat['messages'];
+  if (offset > 0) {
+    if (fromMs !== null) {
+      sliced = chosen.slice(offset, offset + limit);
+    } else {
+      const end = Math.max(0, chosen.length - offset);
+      const start = Math.max(0, end - limit);
+      sliced = chosen.slice(start, end);
+    }
+  } else if (chosen.length > limit && fromMs !== null) {
+    sliced = sampleChronologicallyAcrossRange(
+      chosen,
+      limit,
+      (m) => Date.parse(m.timestamp || '') || 0,
+      scoreMessageSubstantiveness
+    );
+    sampledAcrossRange = true;
+  } else {
+    sliced = chosen.slice(-limit);
+  }
+
   const cLast10 = last10(bestChat.phone || bestChat.id);
   const savedContactName = cLast10 ? phoneToName.get(cLast10) : undefined;
 
@@ -714,16 +994,31 @@ export function readWhatsAppThread(
       : {}),
     phone: bestChat.phone || '',
     isGroup: Boolean(bestChat.isGroup),
+    ...(bestChat.isGroup && Array.isArray(bestChat.participants) && bestChat.participants.length > 0
+      ? { participants: bestChat.participants }
+      : {}),
     ...(bestChat.archived ? { archived: true } : {}),
     isPromotional: isPromotionalChat(bestChat, ownerPhone),
     isTransactional: isTransactionalServiceChat(bestChat),
     triage: bestChat.triage,
     totalMessages: sorted.length,
+    ...(fromMs !== null || toMs !== null ? { totalMessagesInRange: dateFiltered.length } : {}),
     returnedMessages: sliced.length,
+    ...(oldestSynced?.timestamp
+      ? {
+          oldestSyncedTimestamp: oldestSynced.timestamp,
+          oldestSyncedTimestampIst: formatIstTimestamp(oldestSynced.timestamp),
+        }
+      : {}),
+    ...(newestSynced?.timestamp
+      ? { newestSyncedTimestampIst: formatIstTimestamp(newestSynced.timestamp) }
+      : {}),
+    ...(sampledAcrossRange ? { sampledAcrossRange: true } : {}),
     messages: sliced.map((m) => ({
       id: m.id,
       direction: m.direction,
-      senderName: resolveSenderName(m, bestChat!, ownerName),
+      senderName: resolveSenderName(m, bestChat!, ownerName, phoneToName),
+      ...(m.senderPhone ? { senderPhone: m.senderPhone } : {}),
       timestamp: m.timestamp,
       timestampIst: formatIstTimestamp(m.timestamp),
       body: redactSecrets(m.body || ''),
@@ -734,11 +1029,399 @@ export function readWhatsAppThread(
   };
 }
 
+export interface DigestMessageExcerpt {
+  id: string;
+  month: string;
+  direction: 'inbound' | 'outbound';
+  senderName: string;
+  senderPhone?: string;
+  timestamp: string;
+  timestampIst: string;
+  body: string;
+  fileName?: string;
+  mediaType?: ClawChat['messages'][number]['mediaType'];
+}
+
+export interface DigestChatEntry {
+  chatId: string;
+  chatName: string;
+  savedContactName?: string;
+  phone: string;
+  isGroup: boolean;
+  archived?: boolean;
+  triage: TriageBucket;
+  messagesInRange: number;
+  totalSyncedMessages: number;
+  earliestMessageIst: string;
+  latestMessageIst: string;
+  oldestSyncedTimestamp?: string;
+  oldestSyncedTimestampIst?: string;
+  monthlyBreakdown: string;
+  monthlyCounts: Array<{ month: string; monthKey: string; count: number }>;
+  topSenders?: Array<{ name: string; phone?: string; messageCount: number }>;
+  keyExcerpts: DigestMessageExcerpt[];
+}
+
+export interface WhatsAppHistoryDigestResult {
+  dateFromIso: string;
+  dateToIso: string;
+  dateRangeIst: string;
+  daysBack: number;
+  totalChatsInRange: number;
+  returnedChats: number;
+  totalMessagesInRange: number;
+  oldestSyncedOverallTimestamp?: string;
+  oldestSyncedOverallIst?: string;
+  overallMonthlyBreakdown: string;
+  chats: DigestChatEntry[];
+}
+
+function selectDigestKeyExcerpts(
+  inRange: ClawChat['messages'],
+  maxExcerpts: number
+): ClawChat['messages'] {
+  if (inRange.length <= maxExcerpts) return inRange;
+
+  // Group chronologically by IST month so every single month in the span gets coverage
+  const monthBuckets: Array<{
+    monthKey: string;
+    items: Array<{ msg: ClawChat['messages'][number]; idx: number; tsMs: number }>;
+  }> = [];
+  const monthMap = new Map<string, number>();
+
+  for (let i = 0; i < inRange.length; i++) {
+    const msg = inRange[i];
+    const tsMs = Date.parse(msg.timestamp || '') || 0;
+    const { monthKey } = getIstMonthInfo(msg.timestamp);
+    const existingIdx = monthMap.get(monthKey);
+    if (existingIdx !== undefined) {
+      monthBuckets[existingIdx].items.push({ msg, idx: i, tsMs });
+    } else {
+      monthMap.set(monthKey, monthBuckets.length);
+      monthBuckets.push({ monthKey, items: [{ msg, idx: i, tsMs }] });
+    }
+  }
+
+  const picked: Array<{ msg: ClawChat['messages'][number]; idx: number }> = [];
+
+  if (monthBuckets.length <= maxExcerpts) {
+    // Give every month at least 1 slot (and 2+ when budget permits), then distribute rest by volume
+    const alloc = monthBuckets.map(() => 1);
+    let rem = maxExcerpts - monthBuckets.length;
+    while (rem > 0) {
+      let bestM = -1;
+      let bestWeight = -1;
+      for (let m = 0; m < monthBuckets.length; m++) {
+        const cap = monthBuckets[m].items.length - alloc[m];
+        if (cap <= 0) continue;
+        const weight = cap / alloc[m];
+        if (weight > bestWeight) {
+          bestWeight = weight;
+          bestM = m;
+        }
+      }
+      if (bestM < 0) break;
+      alloc[bestM]++;
+      rem--;
+    }
+
+    for (let m = 0; m < monthBuckets.length; m++) {
+      const mItems = monthBuckets[m].items;
+      const k = alloc[m];
+      if (k >= mItems.length) {
+        picked.push(...mItems);
+        continue;
+      }
+
+      // Within each month, group by 7-day IST weeks so every active week gets a substantive excerpt
+      const weeks: Array<typeof mItems> = [];
+      const weekMap = new Map<number, number>();
+      for (const entry of mItems) {
+        const wk = entry.tsMs > 0 ? Math.floor((entry.tsMs + 19800_000) / (7 * 86400_000)) : 0;
+        const wIdx = weekMap.get(wk);
+        if (wIdx !== undefined) {
+          weeks[wIdx].push(entry);
+        } else {
+          weekMap.set(wk, weeks.length);
+          weeks.push([entry]);
+        }
+      }
+
+      if (weeks.length <= k) {
+        const wAlloc = weeks.map(() => 1);
+        let wRem = k - weeks.length;
+        while (wRem > 0) {
+          let bestW = -1;
+          let bestWeight = -1;
+          for (let w = 0; w < weeks.length; w++) {
+            const cap = weeks[w].length - wAlloc[w];
+            if (cap <= 0) continue;
+            const weight = cap / wAlloc[w];
+            if (weight > bestWeight) {
+              bestWeight = weight;
+              bestW = w;
+            }
+          }
+          if (bestW < 0) break;
+          wAlloc[bestW]++;
+          wRem--;
+        }
+        for (let w = 0; w < weeks.length; w++) {
+          const wItems = weeks[w];
+          const wkSlots = wAlloc[w];
+          if (wkSlots >= wItems.length) {
+            picked.push(...wItems);
+          } else {
+            for (let s = 0; s < wkSlots; s++) {
+              const start = Math.floor((s * wItems.length) / wkSlots);
+              const end = Math.max(start + 1, Math.floor(((s + 1) * wItems.length) / wkSlots));
+              picked.push(
+                pickBestFromSlice(wItems.slice(start, end), (e) =>
+                  scoreMessageSubstantiveness(e.msg)
+                )
+              );
+            }
+          }
+        }
+      } else {
+        for (let s = 0; s < k; s++) {
+          const start = Math.floor((s * weeks.length) / k);
+          const end = Math.max(start + 1, Math.floor(((s + 1) * weeks.length) / k));
+          const pool = weeks.slice(start, end).flat();
+          if (pool.length > 0) {
+            picked.push(pickBestFromSlice(pool, (e) => scoreMessageSubstantiveness(e.msg)));
+          }
+        }
+      }
+    }
+  } else {
+    for (let s = 0; s < maxExcerpts; s++) {
+      const start = Math.floor((s * monthBuckets.length) / maxExcerpts);
+      const end = Math.max(start + 1, Math.floor(((s + 1) * monthBuckets.length) / maxExcerpts));
+      const pool = monthBuckets.slice(start, end).flatMap((mb) => mb.items);
+      if (pool.length > 0) {
+        picked.push(pickBestFromSlice(pool, (e) => scoreMessageSubstantiveness(e.msg)));
+      }
+    }
+  }
+
+  return picked.sort((a, b) => a.idx - b.idx).map((p) => p.msg);
+}
+
+export function buildWhatsAppHistoryDigest(
+  state: ClawWorkspace,
+  params: {
+    daysBack?: number;
+    dateFromIso?: string;
+    dateToIso?: string;
+    chatNameOrPhone?: string;
+    includeGroups?: boolean;
+    includeArchived?: boolean;
+    includePromotional?: boolean;
+    maxChats?: number;
+  } = {}
+): WhatsAppHistoryDigestResult {
+  const nowMs = Date.now();
+  const daysBack = Math.min(Math.max(1, params.daysBack ?? 60), 365);
+  const toMs = parseDateBound(params.dateToIso, 'to') ?? nowMs;
+  const fromMs = parseDateBound(params.dateFromIso, 'from') ?? toMs - daysBack * 86400_000;
+  const includeGroups = params.includeGroups ?? true;
+  const includeArchived = params.includeArchived ?? false;
+  const includePromotional = params.includePromotional ?? false;
+  const maxChats = Math.min(Math.max(1, params.maxChats ?? 25), 60);
+  const targetQuery = String(params.chatNameOrPhone || '').trim();
+
+  const ownerPhone = state.settings.ownerPhone || '';
+  const ownerName = state.settings.ownerName || 'You';
+  const { phoneToName } = buildPhonebookMaps(state);
+
+  let candidateChats = getAccessibleChats(state, includeArchived);
+  if (targetQuery) {
+    const match = findBestChatMatch(state, targetQuery, includeArchived, phoneToName);
+    candidateChats = match.bestChat && match.bestScore >= 35 ? [match.bestChat] : [];
+  }
+
+  let oldestOverallMs = Infinity;
+  let oldestOverallIso: string | undefined;
+  let totalMessagesInRange = 0;
+  const overallMonthTotals = new Map<string, { month: string; monthKey: string; count: number }>();
+
+  const scoredEntries: Array<{ entry: DigestChatEntry; rankScore: number; latestMs: number }> = [];
+
+  for (const chat of candidateChats) {
+    const isPromo = isPromotionalChat(chat, ownerPhone);
+    if (!includePromotional && isPromo) continue;
+    if (!includeGroups && chat.isGroup) continue;
+
+    const sorted = getSortedMessages(chat);
+    if (sorted.length > 0) {
+      const oldestTs = Date.parse(sorted[0].timestamp || '');
+      if (!Number.isNaN(oldestTs) && oldestTs < oldestOverallMs) {
+        oldestOverallMs = oldestTs;
+        oldestOverallIso = sorted[0].timestamp;
+      }
+    }
+
+    const inRange = sorted.filter((m) => {
+      const tsMs = Date.parse(m.timestamp || '') || 0;
+      return tsMs >= fromMs && tsMs <= toMs;
+    });
+    if (inRange.length === 0) continue;
+
+    totalMessagesInRange += inRange.length;
+
+    // Monthly breakdown per chat + overall rollup
+    const monthTotals = new Map<string, { month: string; monthKey: string; count: number }>();
+    for (const m of inRange) {
+      const { monthKey, monthLabel } = getIstMonthInfo(m.timestamp);
+      const cur = monthTotals.get(monthKey);
+      if (cur) cur.count++;
+      else monthTotals.set(monthKey, { month: monthLabel, monthKey, count: 1 });
+
+      const ov = overallMonthTotals.get(monthKey);
+      if (ov) ov.count++;
+      else overallMonthTotals.set(monthKey, { month: monthLabel, monthKey, count: 1 });
+    }
+    const monthlyCounts = Array.from(monthTotals.values()).sort((a, b) =>
+      a.monthKey.localeCompare(b.monthKey)
+    );
+    const monthlyBreakdown = monthlyCounts.map((mc) => `${mc.month}: ${mc.count} msgs`).join(', ');
+
+    // Top group senders with resolved names & phones
+    let topSenders: Array<{ name: string; phone?: string; messageCount: number }> | undefined;
+    if (chat.isGroup) {
+      const senderMap = new Map<string, { name: string; phone?: string; messageCount: number }>();
+      for (const m of inRange) {
+        const resolvedName = resolveSenderName(m, chat, ownerName, phoneToName);
+        const p10 = last10(m.senderPhone);
+        const key =
+          m.direction === 'outbound'
+            ? '__owner__'
+            : p10.length >= 7
+              ? `p:${p10}`
+              : `n:${resolvedName.toLowerCase()}`;
+        const existing = senderMap.get(key);
+        if (!existing) {
+          senderMap.set(key, {
+            name: resolvedName,
+            ...(m.senderPhone ? { phone: m.senderPhone } : {}),
+            messageCount: 1,
+          });
+        } else {
+          existing.messageCount++;
+          if (!existing.phone && m.senderPhone) existing.phone = m.senderPhone;
+          if (
+            /^\+?[\d\s\-()∙•·*]+$/.test(existing.name) &&
+            !/^\+?[\d\s\-()∙•·*]+$/.test(resolvedName)
+          ) {
+            existing.name = resolvedName;
+          }
+        }
+      }
+      topSenders = Array.from(senderMap.values())
+        .sort((a, b) => b.messageCount - a.messageCount)
+        .slice(0, 8);
+    }
+
+    // Select 6–12 chronologically distributed substantive key excerpts across every month/week
+    const targetExcerptCount = targetQuery
+      ? 12
+      : inRange.length >= 60
+        ? 12
+        : inRange.length >= 30
+          ? 10
+          : inRange.length >= 15
+            ? 8
+            : 6;
+    const pickedExcerpts = selectDigestKeyExcerpts(inRange, targetExcerptCount);
+
+    const keyExcerpts: DigestMessageExcerpt[] = pickedExcerpts.map((m) => ({
+      id: m.id,
+      month: getIstMonthInfo(m.timestamp).monthLabel,
+      direction: m.direction,
+      senderName: resolveSenderName(m, chat, ownerName, phoneToName),
+      ...(m.senderPhone ? { senderPhone: m.senderPhone } : {}),
+      timestamp: m.timestamp,
+      timestampIst: formatIstTimestamp(m.timestamp),
+      body: redactSecrets(m.body || '').slice(0, 280),
+      ...(m.fileName ? { fileName: m.fileName } : {}),
+      ...(m.mediaType ? { mediaType: m.mediaType } : {}),
+    }));
+
+    const latestMs = Date.parse(inRange[inRange.length - 1].timestamp || '') || 0;
+    const ageDays = latestMs > 0 ? Math.max(0, (toMs - latestMs) / 86400_000) : daysBack;
+    const recencyScore = ageDays <= 2 ? 25 : ageDays <= 7 ? 18 : ageDays <= 21 ? 11 : ageDays <= 45 ? 6 : 2;
+    const volumeScore = Math.log2(inRange.length + 1) * 20;
+    const rankScore = volumeScore + recencyScore;
+
+    const cLast10 = last10(chat.phone || chat.id);
+    const savedContactName = cLast10 ? phoneToName.get(cLast10) : undefined;
+
+    scoredEntries.push({
+      rankScore,
+      latestMs,
+      entry: {
+        chatId: chat.id,
+        chatName: chat.name,
+        ...(savedContactName && savedContactName.toLowerCase() !== (chat.name || '').toLowerCase()
+          ? { savedContactName }
+          : {}),
+        phone: chat.phone || '',
+        isGroup: Boolean(chat.isGroup),
+        ...(chat.archived ? { archived: true } : {}),
+        triage: chat.triage,
+        messagesInRange: inRange.length,
+        totalSyncedMessages: sorted.length,
+        earliestMessageIst: formatIstTimestamp(inRange[0].timestamp),
+        latestMessageIst: formatIstTimestamp(inRange[inRange.length - 1].timestamp),
+        ...(sorted[0]?.timestamp
+          ? {
+              oldestSyncedTimestamp: sorted[0].timestamp,
+              oldestSyncedTimestampIst: formatIstTimestamp(sorted[0].timestamp),
+            }
+          : {}),
+        monthlyBreakdown,
+        monthlyCounts,
+        ...(topSenders && topSenders.length > 0 ? { topSenders } : {}),
+        keyExcerpts,
+      },
+    });
+  }
+
+  scoredEntries.sort((a, b) => b.rankScore - a.rankScore || b.latestMs - a.latestMs);
+  const limitedChats = scoredEntries.slice(0, maxChats).map((s) => s.entry);
+  const overallMonthlyBreakdown = Array.from(overallMonthTotals.values())
+    .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+    .map((mc) => `${mc.month}: ${mc.count} msgs`)
+    .join(', ');
+
+  return {
+    dateFromIso: new Date(fromMs).toISOString(),
+    dateToIso: new Date(toMs).toISOString(),
+    dateRangeIst: `${formatIstDateOnly(new Date(fromMs))} to ${formatIstDateOnly(new Date(toMs))} (IST)`,
+    daysBack,
+    totalChatsInRange: scoredEntries.length,
+    returnedChats: limitedChats.length,
+    totalMessagesInRange,
+    ...(oldestOverallIso
+      ? {
+          oldestSyncedOverallTimestamp: oldestOverallIso,
+          oldestSyncedOverallIst: formatIstTimestamp(oldestOverallIso),
+        }
+      : {}),
+    overallMonthlyBreakdown,
+    chats: limitedChats,
+  };
+}
+
 export interface RecentChatSummary {
   chatId: string;
   chatName: string;
   phone: string;
   isGroup: boolean;
+  participantsCount?: number;
+  lastSenderName?: string;
+  lastSenderPhone?: string;
   triage: TriageBucket;
   isPromotional: boolean;
   isTransactional: boolean;
@@ -770,6 +1453,8 @@ export function listRecentWhatsAppChats(
   const fromMs = parseDateBound(params.dateFromIso, 'from');
   const toMs = parseDateBound(params.dateToIso, 'to');
   const ownerPhone = state.settings.ownerPhone || '';
+  const ownerName = state.settings.ownerName || 'You';
+  const { phoneToName } = buildPhonebookMaps(state);
 
   const accessible = getAccessibleChats(state, includeArchived);
   const matching: RecentChatSummary[] = [];
@@ -804,11 +1489,22 @@ export function listRecentWhatsAppChats(
       if (!anyMsgInRange) continue;
     }
 
+    const sortedMsgs = getSortedMessages(chat);
+    const latestMsg = sortedMsgs[sortedMsgs.length - 1];
+    const lastSenderName =
+      chat.isGroup && latestMsg
+        ? resolveSenderName(latestMsg, chat, ownerName, phoneToName)
+        : undefined;
+    const lastSenderPhone = chat.isGroup && latestMsg?.senderPhone ? latestMsg.senderPhone : undefined;
+
     matching.push({
       chatId: chat.id,
       chatName: chat.name,
       phone: chat.phone || '',
       isGroup: Boolean(chat.isGroup),
+      ...(chat.isGroup && Array.isArray(chat.participants) ? { participantsCount: chat.participants.length } : {}),
+      ...(lastSenderName ? { lastSenderName } : {}),
+      ...(lastSenderPhone ? { lastSenderPhone } : {}),
       triage: chat.triage,
       isPromotional: isPromo,
       isTransactional: isTrans,

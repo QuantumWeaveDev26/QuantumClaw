@@ -3,6 +3,7 @@ import { redactSecrets, scanExposedSecretsInChats } from '../src/lib/secret-guar
 import {
   searchWhatsAppMessages,
   readWhatsAppThread,
+  buildWhatsAppHistoryDigest,
   listRecentWhatsAppChats,
   rankTopNeedsYou,
   validateAndSanitizeReply,
@@ -712,9 +713,254 @@ async function verifyNewPerisclawTools() {
     `Expected >= 70 Perisclaw-grade agent tools registered, got ${AGENT_TOOLS.length}`
   );
 
+  // 19. WhatsApp Group Sender Resolution + Group Drafting + Native @Tag Mentions
+  mockWs.contacts = [
+    ...(mockWs.contacts || []),
+    { name: 'Krishna', phone: '917019624634' },
+    { name: 'Quantum Office Number', phone: '919187951539' },
+  ];
+  mockWs.chats.push({
+    id: 'group-120363428753583434',
+    name: 'Tech team - Interns_Quantum weave',
+    phone: '',
+    isGroup: true,
+    participants: ['Krishna (+917019624634)', 'Quantum Office Number (+919187951539)', 'You'],
+    permission: 'read_write',
+    archived: false,
+    triage: 'needs_you',
+    lastDirection: 'inbound',
+    lastMessage: 'https://www.litschool.in/ Take a look at this website.',
+    lastTimestamp: nowIso,
+    messages: [
+      {
+        id: 'grp-msg-1',
+        direction: 'inbound',
+        senderName: '+917019624634',
+        senderPhone: '917019624634',
+        body: 'https://www.litschool.in/ Take a look at this website.',
+        timestamp: nowIso,
+      },
+    ],
+  });
+
+  const grpThread = readWhatsAppThread(mockWs, {
+    chatIdOrNameOrPhone: 'Tech team - Interns_Quantum weave',
+  });
+  assert(
+    grpThread.found &&
+      grpThread.isGroup === true &&
+      grpThread.participants?.length === 3 &&
+      grpThread.messages?.[0]?.senderName === 'Krishna' &&
+      grpThread.messages?.[0]?.senderPhone === '917019624634',
+    'Group thread must resolve +917019624634 -> Krishna and include participants: ' +
+      JSON.stringify(grpThread.messages?.[0])
+  );
+
+  const grpRecent = listRecentWhatsAppChats(mockWs, { filter: 'groups' });
+  const techGrpSummary = grpRecent.chats.find((c) => c.chatId === 'group-120363428753583434');
+  assert(
+    techGrpSummary?.lastSenderName === 'Krishna' && techGrpSummary?.lastSenderPhone === '917019624634',
+    'listRecentWhatsAppChats must expose lastSenderName & lastSenderPhone on groups'
+  );
+
+  const grpDraftRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'draft_whatsapp_for_approval',
+    {
+      targetNameOrPhone: 'Tech team - Interns_Quantum weave',
+      message: 'Thanks @Krishna, checking out the LIT school website now!',
+      userIntentQuote: 'draft a reply in Tech team group tagging Krishna',
+      mentionPhones: ['Krishna'],
+      quotedMessageId: 'grp-msg-1',
+      quotedText: 'https://www.litschool.in/ Take a look at this website.',
+    }
+  );
+  const grpDraftData = JSON.parse(grpDraftRes.output);
+  assert(
+    grpDraftData.ok === true &&
+      grpDraftData.targetPhone === '120363428753583434@g.us' &&
+      grpDraftData.mentionPhones?.[0] === '917019624634' &&
+      grpDraftData.quotedMessageId === 'grp-msg-1',
+    'Group drafting + @mention tagging must succeed with canonical @g.us JID: ' + grpDraftRes.output
+  );
+
+  // 20. Deep Multi-Month WhatsApp History Reader & Digest
+  const multiMonthMessages: ClawWorkspace['chats'][number]['messages'] = [];
+  // Build 120 realistic messages spanning 75 days across Oct, Nov, and Dec 2026
+  // Anchor inside the last 74 days ending 2026-12-30 (Oct 18 -> Dec 30)
+  const rangeStartMs = Date.parse('2026-10-18T09:00:00+05:30');
+  const rangeEndMs = Date.parse('2026-12-30T18:00:00+05:30');
+  const stepMs = Math.floor((rangeEndMs - rangeStartMs) / 119);
+  for (let i = 0; i < 120; i++) {
+    const tsIso = new Date(rangeStartMs + i * stepMs).toISOString();
+    let body = i % 3 === 0 ? 'ok' : i % 3 === 1 ? 'noted' : `Routine check-in #${i + 1}`;
+    // Place distinct milestones in Oct (idx 12), Nov (idx 58), and Dec (idx 104)
+    if (i === 12) body = 'Oct: Signed Phase 1 MOU with enterprise client';
+    if (i === 58) body = 'Nov: Delivered Bengaluru prototype ahead of schedule';
+    if (i === 104) body = 'Dec: Final invoice approved for Rs 4.5 lakh';
+    multiMonthMessages.push({
+      id: `mm-${i + 1}`,
+      direction: i % 2 === 0 ? 'inbound' : 'outbound',
+      senderName: i % 2 === 0 ? 'Abhilash Bro Office' : 'Naveen Reddy',
+      senderPhone: i % 2 === 0 ? '919845011223' : '919380815125',
+      body,
+      timestamp: tsIso,
+    });
+  }
+
+  mockWs.chats.push({
+    id: '919845011223',
+    name: 'Abhilash Bro Office',
+    phone: '919845011223',
+    isGroup: false,
+    permission: 'read_write',
+    archived: false,
+    triage: 'waiting',
+    lastDirection: 'outbound',
+    lastMessage: multiMonthMessages[multiMonthMessages.length - 1].body,
+    lastTimestamp: multiMonthMessages[multiMonthMessages.length - 1].timestamp,
+    messages: multiMonthMessages,
+  });
+
+  // Also add an older Oct/Nov message to the Tech team group so group digest verifies sender resolution
+  const techGroupChat = mockWs.chats.find((c) => c.id === 'group-120363428753583434')!;
+  techGroupChat.messages.unshift(
+    {
+      id: 'grp-msg-oct',
+      direction: 'inbound',
+      senderName: '+919187951539',
+      senderPhone: '919187951539',
+      body: 'Oct: Kicked off sprint architecture review in Tech team',
+      timestamp: '2026-10-22T10:30:00+05:30',
+    },
+    {
+      id: 'grp-msg-nov',
+      direction: 'inbound',
+      senderName: '+917019624634',
+      senderPhone: '917019624634',
+      body: 'Nov: Completed staging deployment for Quantum Weave portal',
+      timestamp: '2026-11-18T14:15:00+05:30',
+    }
+  );
+
+  // 20a. readWhatsAppThread with 75-day dateFromIso & limit=30 MUST sample across Oct, Nov, and Dec!
+  const deepThread = readWhatsAppThread(mockWs, {
+    chatIdOrNameOrPhone: 'Abhilash Bro Office',
+    dateFromIso: '2026-10-17',
+    dateToIso: '2026-12-31',
+    limit: 30,
+  });
+  assert(
+    deepThread.found &&
+      deepThread.totalMessages === 120 &&
+      deepThread.returnedMessages === 30 &&
+      deepThread.sampledAcrossRange === true &&
+      Boolean(deepThread.oldestSyncedTimestamp) &&
+      Boolean(deepThread.oldestSyncedTimestampIst) &&
+      Boolean(deepThread.newestSyncedTimestampIst),
+    'readWhatsAppThread must set sampledAcrossRange=true & synced timestamps: ' +
+      JSON.stringify({
+        total: deepThread.totalMessages,
+        returned: deepThread.returnedMessages,
+        sampled: deepThread.sampledAcrossRange,
+      })
+  );
+  const deepBodies = (deepThread.messages || []).map((m) => m.body).join('\n');
+  assert(
+    deepBodies.includes('Oct: Signed Phase 1 MOU') &&
+      deepBodies.includes('Nov: Delivered Bengaluru prototype') &&
+      deepBodies.includes('Dec: Final invoice approved'),
+    'readWhatsAppThread(dateFromIso, limit: 30) MUST surface Oct, Nov, and Dec milestones (never slice(-30)!): ' +
+      deepBodies
+  );
+
+  // Verify wildcard date-range search spreads across the window too
+  const wildcardDateSearch = searchWhatsAppMessages(mockWs, {
+    queries: [],
+    senderFilter: 'Abhilash Bro Office',
+    dateFromIso: '2026-10-17',
+    dateToIso: '2026-12-31',
+    maxMessagesPerChat: 20,
+  });
+  const abhilashSearchHit = wildcardDateSearch.results.find(
+    (r) => r.chatName === 'Abhilash Bro Office'
+  );
+  const abhilashSearchBodies = (abhilashSearchHit?.matches || []).map((m) => m.body).join('\n');
+  assert(
+    abhilashSearchBodies.includes('Oct: Signed Phase 1 MOU') &&
+      abhilashSearchBodies.includes('Nov: Delivered Bengaluru prototype') &&
+      abhilashSearchBodies.includes('Dec: Final invoice approved'),
+    'searchWhatsAppMessages wildcard date scan must spread across all 3 months'
+  );
+
+  // 20b. buildWhatsAppHistoryDigest(daysBack: 75) covers all 3 months, resolves group senders, excludes promo & archived
+  const digest = buildWhatsAppHistoryDigest(mockWs, { daysBack: 75 });
+  const abhilashDigest = digest.chats.find((c) => c.chatName === 'Abhilash Bro Office');
+  assert(
+    Boolean(abhilashDigest) &&
+      abhilashDigest!.messagesInRange === 120 &&
+      abhilashDigest!.monthlyCounts.length === 3 &&
+      abhilashDigest!.monthlyBreakdown.includes('Oct 2026') &&
+      abhilashDigest!.monthlyBreakdown.includes('Nov 2026') &&
+      abhilashDigest!.monthlyBreakdown.includes('Dec 2026'),
+    'buildWhatsAppHistoryDigest must return monthly counts for Oct, Nov, and Dec 2026: ' +
+      JSON.stringify(abhilashDigest?.monthlyBreakdown)
+  );
+  const abhilashDigestBodies = abhilashDigest!.keyExcerpts.map((e) => e.body).join('\n');
+  assert(
+    abhilashDigestBodies.includes('Oct: Signed Phase 1 MOU') &&
+      abhilashDigestBodies.includes('Nov: Delivered Bengaluru prototype') &&
+      abhilashDigestBodies.includes('Dec: Final invoice approved'),
+    'Digest keyExcerpts must surface substantive milestones from every month: ' + abhilashDigestBodies
+  );
+
+  const techGroupDigest = digest.chats.find((c) => c.chatId === 'group-120363428753583434');
+  assert(
+    Boolean(techGroupDigest) &&
+      Boolean(techGroupDigest!.topSenders?.some((s) => s.name === 'Krishna')) &&
+      Boolean(techGroupDigest!.topSenders?.some((s) => s.name === 'Quantum Office Number')),
+    'Digest must include resolved group sender names: ' + JSON.stringify(techGroupDigest?.topSenders)
+  );
+
+  assert(
+    !digest.chats.some(
+      (c) =>
+        c.chatName === 'MyJio' ||
+        c.chatName === 'HDFC Bank' ||
+        c.chatName === 'Secret Archived' ||
+        c.chatName === 'Blocked Person' ||
+        c.chatId === '917977079770' ||
+        c.chatId === '917666330044' ||
+        c.chatId === '918925996237'
+    ),
+    'buildWhatsAppHistoryDigest must strictly exclude promo, archived, and blocked chats'
+  );
+
+  // 20c. executeAgentTool(..., 'get_whatsapp_history_digest', { daysBack: 75 }) + tool count >= 71
+  const digestToolRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'get_whatsapp_history_digest',
+    { daysBack: 75 }
+  );
+  const digestToolParsed = JSON.parse(digestToolRes.output);
+  assert(
+    digestToolParsed.ok === true &&
+      digestToolParsed.totalMessagesInRange >= 120 &&
+      digestToolParsed.chats.some((c: { chatName: string }) => c.chatName === 'Abhilash Bro Office'),
+    'executeAgentTool(get_whatsapp_history_digest) must return ok: true with multi-month chats'
+  );
+  assert(
+    AGENT_TOOLS.length >= 71,
+    `Expected >= 71 agent tools (including get_whatsapp_history_digest), got ${AGENT_TOOLS.length}`
+  );
+  assert(
+    AGENT_TOOLS.some((t) => t.function.name === 'get_whatsapp_history_digest'),
+    'AGENT_TOOLS must include get_whatsapp_history_digest'
+  );
+
   if (savedKey) process.env.OPENAI_API_KEY = savedKey;
 
-  console.log(`ALL 18 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+  console.log(`ALL 20 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
 }
 
 verifyNewPerisclawTools().catch((err) => {

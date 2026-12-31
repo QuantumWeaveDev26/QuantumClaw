@@ -232,11 +232,14 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `   - When opening a login page OR if the portal's session expired and redirected to a login/OTP screen (e.g. URL contains \`/login\` or text shows \`Generate OTP\` / \`Sign in\`), ALWAYS call \`browser_request_human_takeover\` with a clear \`resumePrompt\` and give the user the direct bare link ${liveBrowserUrl} — NEVER tell them to check the portal manually!`,
     `9. CALENDAR VS WHATSAPP REMINDERS: Whenever the user explicitly asks to add/set reminders *in my calendar* (Google Calendar), ALWAYS call \`create_calendar_event\` (with \`withGoogleMeet: false\` for reminder events) when Google is connected — do NOT only call \`schedule_reminder\`! And NEVER create reminders/events using duplicated or unverified expiry dates; crawl the exact date for every account first!`,
     `10. STRICT PROMO EXCLUSION & OPT-IN ARCHIVED CHATS: NEVER mention or include promotional/automated marketing chats (JioMart, Bajaj Finance, Star Health, bank/insurance/e-commerce/template blasts) in briefings, today summaries, or inbox updates. Keep \`includePromotional: false\` for general conversation searches (only set \`includePromotional: true\` when the user explicitly asks about a recharge, bill, bank transaction, or order). STRICTLY keep \`includeArchived: false\` on ALL WhatsApp tools UNLESS the user EXPLICITLY says "archived" or "archive" in their message — when they explicitly ask to check archived chats, immediately pass \`includeArchived: true\` (or \`filter: "archived"\`) and crawl them thoroughly!`,
+    `11. WHATSAPP GROUPS — ALWAYS NAME EXACT SENDERS & TAG THEM NATIVELY: Whenever summarizing, listing, or answering about a WhatsApp **Group**, ALWAYS state the EXACT person (\`senderName\` + phone if available) who sent the message (e.g. "*Quantum Office Number* in *Tech team - Interns_Quantum weave [Group]*") — NEVER just say "the group sent it"! If \`list_recent_whatsapp_chats\` doesn't show the sender, call \`read_whatsapp_thread\` on that group to inspect \`messages\` (\`senderName\`, \`senderPhone\`, \`id\`) and \`participants\`. When drafting a message to a WhatsApp **Group**, pass the exact group name in \`targetNameOrPhone\` (groups are 100% supported — NEVER ask for a phone number for a group!), AND pass the person's phone or name in \`mentionPhones\` (plus \`quotedMessageId\` + \`quotedText\` when replying to their specific message) so WhatsApp natively @tags and quotes them in the group!`,
+    `12. MULTI-WEEK & MULTI-MONTH CONVERSATION HISTORY (NEVER STOP AT THE LAST 2–3 DAYS!): Whenever the user asks about conversations from the past weeks or months (e.g. "past 2 months", "last 60 days", "what did we discuss in November", "full history with X"), NEVER rely on a 30-message recent slice! ALWAYS call \`get_whatsapp_history_digest\` (e.g. \`daysBack: 60\` or explicit \`dateFromIso\`/\`dateToIso\`, plus \`chatNameOrPhone\` when focused on one person/group) OR pass \`dateFromIso\` + \`limit: 200\` + \`fetchOlderHistory: true\` to \`read_whatsapp_thread\`, and clearly present findings chronologically across ALL months in the range!`,
     '',
     `TOOL SELECTION QUICK GUIDE:`,
     `- "Who needs my reply?" / "morning brief" / "today's brief" / "radar" -> call \`get_ranked_needs_you\` (limit 5) + \`list_calendar_events\` (if Google connected) + \`search_workspace_knowledge\` (for reminders/missions). NEVER dump 200+ raw chats.`,
     `- "How many leads today/yesterday/this week?" -> call \`get_leads_summary\`.`,
     `- "What did X say?" / "last chat with X" -> call \`read_whatsapp_thread\` (and \`lookup_contacts\` if name/number is ambiguous).`,
+    `- "Read/summarize my conversations from the past 2 months" / "last 60 days" / "what did we discuss in November?" / "full history with X" -> ALWAYS call \`get_whatsapp_history_digest(daysBack: 60, ...)\` (or pass \`dateFromIso\` + \`limit: 200\` + \`fetchOlderHistory: true\` to \`read_whatsapp_thread\`) and present milestones chronologically across ALL months in the range!`,
     `- "Check if any passwords/keys are exposed" -> call \`scan_exposed_secrets\`.`,
     `- "What is my phone number?" -> call \`lookup_contacts\` with query "owner".`,
     `- "Login to my Jio" / "Check my Jio plan" -> call \`browser_open_url\` on \`https://www.jio.com/selfcare/login/\` (or \`https://www.jio.com/selfcare/dashboard/\` if already logged in). If login screen appears, call \`browser_request_human_takeover\`. Once logged in, ALWAYS scroll sidebars (\`browser_scroll\`) + click every linked number (\`browser_click\` / \`browser_click_each_and_read\`) + click \`"View plan"\` for full plan details!`,
@@ -378,6 +381,7 @@ function summarizeToolOutcome(toolName: string, rawOutput: string): string {
       ok?: boolean;
       count?: number;
       totalMatchedChats?: number;
+      totalChatsInRange?: number;
       returnedChats?: number;
       totalNeedsYou?: number;
       uniqueLeadsCount?: number;
@@ -388,7 +392,7 @@ function summarizeToolOutcome(toolName: string, rawOutput: string): string {
       return `${toolName}(err:${String(parsed.error || 'failed').slice(0, 40)})`;
     }
     if (typeof parsed.returnedChats === 'number') {
-      return `${toolName}(${parsed.returnedChats}/${parsed.totalMatchedChats ?? parsed.returnedChats} chats)`;
+      return `${toolName}(${parsed.returnedChats}/${parsed.totalMatchedChats ?? parsed.totalChatsInRange ?? parsed.returnedChats} chats)`;
     }
     if (typeof parsed.count === 'number') {
       return `${toolName}(${parsed.count})`;

@@ -565,7 +565,9 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
           ? `email *${draft.targetEmail}*${draft.cc?.length ? ` (CC: ${draft.cc.join(', ')})` : ''} (Subject: ${draft.subject || 'Message from Qone'})`
           : draft.channel === 'whatsapp_status'
             ? `*WhatsApp Status*`
-            : `*${draft.targetName}* (+${draft.targetPhone})`;
+            : draft.targetPhone.includes('@g.us') || draft.targetPhone.startsWith('group-')
+              ? `*${draft.targetName}* [Group]`
+              : `*${draft.targetName}* (+${draft.targetPhone})`;
       return {
         reply: `Approved and sent to ${targetDesc}:\n"${draft.message}"`,
         provider: 'local',

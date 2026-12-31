@@ -163,6 +163,32 @@ export async function POST(req: NextRequest) {
     }));
   }
 
+  // Build last-10 phone -> real saved name map (from address book + 1:1 DMs) to resolve WhatsApp group senders cleanly!
+  const savedNameByLast10 = new Map<string, string>();
+  for (const [phone, entry] of contactByPhone.entries()) {
+    if (phone.length >= 10 && entry.name && !isMaskedOrPhoneName(entry.name)) {
+      savedNameByLast10.set(phone.slice(-10), entry.name);
+    }
+  }
+  for (const chat of workspace.chats) {
+    if (!chat.isGroup && chat.phone && chat.name && !isMaskedOrPhoneName(chat.name)) {
+      const d = chat.phone.replace(/[^\d]/g, '');
+      if (d.length >= 10 && !savedNameByLast10.has(d.slice(-10))) {
+        savedNameByLast10.set(d.slice(-10), chat.name.trim());
+      }
+    }
+  }
+  const resolveGroupSenderLabel = (rawSenderName?: string, rawSenderPhone?: string): string | undefined => {
+    const cleanPhone = String(rawSenderPhone || '').replace(/[^\d]/g, '');
+    if (rawSenderName && !isMaskedOrPhoneName(rawSenderName)) return rawSenderName.trim();
+    if (cleanPhone.length >= 10) {
+      const saved = savedNameByLast10.get(cleanPhone.slice(-10));
+      if (saved) return saved;
+      return `+${cleanPhone}`;
+    }
+    return rawSenderName?.trim() || undefined;
+  };
+
   const existingById = new Map<string, ClawChat>();
   for (const chat of workspace.chats) {
     // Drop stale 14-15 digit WhatsApp @lid duplicate chats automatically
@@ -215,7 +241,11 @@ export async function POST(req: NextRequest) {
 
     const mergedById = new Map<string, (typeof baseExisting)[number]>();
     for (const m of baseExisting) {
-      mergedById.set(m.id, m);
+      const upgradedName =
+        isGroup && m.direction === 'inbound'
+          ? resolveGroupSenderLabel(m.senderName, m.senderPhone)
+          : m.senderName;
+      mergedById.set(m.id, upgradedName && upgradedName !== m.senderName ? { ...m, senderName: upgradedName } : m);
     }
 
     let lastDirection: 'inbound' | 'outbound' =
@@ -229,13 +259,19 @@ export async function POST(req: NextRequest) {
         if (!body) continue;
         const dir: 'inbound' | 'outbound' = m.direction === 'outbound' ? 'outbound' : 'inbound';
         const msgId = m.id || `${m.timestamp || lastTimestamp}-${dir}-${body.slice(0, 24)}`;
+        const prev = mergedById.get(msgId);
+        const mergedSenderPhone = m.senderPhone || prev?.senderPhone;
+        const mergedSenderName =
+          dir === 'inbound'
+            ? resolveGroupSenderLabel(m.senderName || prev?.senderName, mergedSenderPhone)
+            : m.senderName || prev?.senderName;
         mergedById.set(msgId, {
           id: msgId,
           direction: dir,
           body,
           timestamp: m.timestamp || lastTimestamp,
-          ...(m.senderName ? { senderName: m.senderName } : {}),
-          ...(m.senderPhone ? { senderPhone: m.senderPhone } : {}),
+          ...(mergedSenderName ? { senderName: mergedSenderName } : {}),
+          ...(mergedSenderPhone ? { senderPhone: mergedSenderPhone } : {}),
           ...(m.senderAvatarUrl ? { senderAvatarUrl: m.senderAvatarUrl } : {}),
           ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
           ...(m.isBusinessTemplate ? { isBusinessTemplate: true } : {}),
@@ -321,7 +357,7 @@ export async function POST(req: NextRequest) {
         : typeof existing?.inboxOrder === 'number'
           ? { inboxOrder: existing.inboxOrder }
           : {}),
-      messages: mergedMessages.slice(-2000),
+      messages: mergedMessages.slice(-2500),
     };
 
     existingById.set(id, updatedChat);

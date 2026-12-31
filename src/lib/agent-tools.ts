@@ -10,6 +10,7 @@ import {
   WikiEntry,
 } from './types';
 import {
+  buildWhatsAppHistoryDigest,
   listRecentWhatsAppChats,
   lookupDirectoryContacts,
   rankTopNeedsYou,
@@ -171,6 +172,18 @@ export interface WhatsAppSendOptions {
 
 const RECENT_WHATSAPP_SEND_HASHES = new Map<string, number>();
 
+export function resolveGroupJidFromChat(chat?: Pick<ClawChat, 'id' | 'phone' | 'isGroup'>): string {
+  if (!chat) return '';
+  if (chat.phone && chat.phone.includes('@g.us')) return chat.phone.trim();
+  if (chat.id && chat.id.includes('@g.us')) return chat.id.trim();
+  if (chat.id && chat.id.startsWith('group-')) return `${chat.id.slice(6)}@g.us`;
+  if (chat.isGroup && chat.id) {
+    const clean = chat.id.replace(/^wa-/, '').replace(/@.*$/, '').trim();
+    if (clean) return `${clean}@g.us`;
+  }
+  return '';
+}
+
 export async function dispatchWhatsAppSend(
   phone: string,
   message: string,
@@ -178,10 +191,14 @@ export async function dispatchWhatsAppSend(
   opts?: WhatsAppSendOptions
 ): Promise<SendDispatchResult> {
   const rawTarget = String(phone || '').trim();
-  const isGroupJid = rawTarget.includes('@g.us');
-  const digits = isGroupJid ? rawTarget : normalizeDigits(rawTarget);
+  const isGroupJid = rawTarget.includes('@g.us') || rawTarget.startsWith('group-');
+  const digits = isGroupJid
+    ? rawTarget.startsWith('group-')
+      ? `${rawTarget.slice(6)}@g.us`
+      : rawTarget
+    : normalizeDigits(rawTarget);
   if (!digits) {
-    return { ok: false, error: 'Missing target phone number.' };
+    return { ok: false, error: 'Missing target phone number or group ID.' };
   }
 
   // 60-second outbound send idempotency guard to prevent accidental retries from double-sending
@@ -332,14 +349,16 @@ function resolveWhatsAppRecipients(
 
   const byKey = new Map<string, ResolvedRecipientCandidate>();
   const addCandidate = (cand: ResolvedRecipientCandidate) => {
-    const pNorm = normalizeWhatsAppPhone(cand.phone);
-    if (!pNorm && !cand.isGroup) return;
-    if (pNorm && isQoneSelfBotOrOwner(state, pNorm)) return;
-    const key = cand.isGroup && cand.chat ? `g:${cand.chat.id}` : `p:${pNorm.slice(-10)}`;
+    const isGrp = Boolean(cand.isGroup || cand.phone.includes('@g.us'));
+    const pNorm = isGrp ? cand.phone : normalizeWhatsAppPhone(cand.phone);
+    if (!pNorm && !isGrp) return;
+    if (!isGrp && pNorm && isQoneSelfBotOrOwner(state, pNorm)) return;
+    const key = isGrp && cand.chat ? `g:${cand.chat.id}` : `p:${pNorm.slice(-10)}`;
     const prev = byKey.get(key);
     if (!prev || cand.score > prev.score) {
       byKey.set(key, {
         ...cand,
+        isGroup: isGrp,
         phone: pNorm || cand.phone,
         chat: cand.chat || prev?.chat,
       });
@@ -382,9 +401,12 @@ function resolveWhatsAppRecipients(
 
     if (score > 0) {
       if (!chat.isGroup) score += 20;
+      const resolvedPhoneOrGroup = chat.isGroup
+        ? resolveGroupJidFromChat(chat)
+        : chat.phone || '';
       addCandidate({
         name: chat.name,
-        phone: chat.phone || '',
+        phone: resolvedPhoneOrGroup,
         chat,
         isGroup: Boolean(chat.isGroup),
         exact,
@@ -784,10 +806,10 @@ export const AGENT_TOOLS = [
             type: 'string',
             description: 'Optional inclusive end date (YYYY-MM-DD or ISO 8601).',
           },
-          maxChats: { type: 'number', description: 'Max chats to return (default 10, max 30).' },
+          maxChats: { type: 'number', description: 'Max chats to return (default 10, max 50).' },
           maxMessagesPerChat: {
             type: 'number',
-            description: 'Max matching messages per chat (default 5, max 20).',
+            description: 'Max matching messages per chat (default 5, max 40).',
           },
         },
         required: ['queries'],
@@ -799,7 +821,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'read_whatsapp_thread',
       description:
-        'Read the full chronological message history of a specific WhatsApp chat by name, phone number, chat ID, or saved phonebook contact name. Automatically pulls deeper history from WhatsApp on-demand if a human chat is shallow. Strictly excludes archived chats unless includeArchived=true is explicitly requested.',
+        'Read the full chronological message history of a specific WhatsApp chat by name, phone number, chat ID, or saved phonebook contact name. Supports dateFromIso / dateToIso multi-week or multi-month windows (sampling evenly across every week/month when exceeding limit so older months are never dropped) and automatically pulls deeper history from WhatsApp on-demand when requested dates are older than synced messages. Strictly excludes archived chats unless includeArchived=true is explicitly requested.',
       parameters: {
         type: 'object',
         properties: {
@@ -807,7 +829,27 @@ export const AGENT_TOOLS = [
             type: 'string',
             description: 'Exact or partial chat name, saved contact name, phone number, or chat ID.',
           },
-          limit: { type: 'number', description: 'Number of recent messages to return (default 30, max 80).' },
+          limit: {
+            type: 'number',
+            description: 'Number of messages to return (default 50, or 150 when dateFromIso is set; max 300).',
+          },
+          offset: {
+            type: 'number',
+            description: 'Optional pagination offset.',
+          },
+          dateFromIso: {
+            type: 'string',
+            description: 'Optional inclusive start date (YYYY-MM-DD or ISO 8601) to read messages across weeks or months.',
+          },
+          dateToIso: {
+            type: 'string',
+            description: 'Optional inclusive end date (YYYY-MM-DD or ISO 8601).',
+          },
+          fetchOlderHistory: {
+            type: 'boolean',
+            description:
+              'Set true to force an on-demand WhatsApp history backfill for older messages before reading (default false).',
+          },
           searchWithin: {
             type: 'string',
             description: 'Optional keyword to filter relevant messages + neighbors inside the thread.',
@@ -819,6 +861,54 @@ export const AGENT_TOOLS = [
           },
         },
         required: ['chatIdOrNameOrPhone'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_whatsapp_history_digest',
+      description:
+        'Read and summarize full multi-week or multi-month WhatsApp conversation history (e.g. past 30, 60, or 90 days) across all human DMs & groups OR for a specific contact/group, grouped chronologically by month/week with resolved group senders and key messages from EVERY week — never limited to the last 2–3 days.',
+      parameters: {
+        type: 'object',
+        properties: {
+          daysBack: {
+            type: 'number',
+            description: 'Number of days back to summarize (default 60, max 365). Used when dateFromIso is omitted.',
+          },
+          dateFromIso: {
+            type: 'string',
+            description: 'Optional inclusive start date (YYYY-MM-DD or ISO 8601).',
+          },
+          dateToIso: {
+            type: 'string',
+            description: 'Optional inclusive end date (YYYY-MM-DD or ISO 8601).',
+          },
+          chatNameOrPhone: {
+            type: 'string',
+            description:
+              'Optional specific contact or group name/phone to focus the multi-month digest on. Omit to summarize across ALL active human DMs & groups.',
+          },
+          includeGroups: {
+            type: 'boolean',
+            description: 'Include WhatsApp group chats with resolved sender names (default true).',
+          },
+          includeArchived: {
+            type: 'boolean',
+            description:
+              'Include archived chats (default false — ONLY set true when the user EXPLICITLY asks about archived chats).',
+          },
+          includePromotional: {
+            type: 'boolean',
+            description: 'Include promotional/service chats (default false).',
+          },
+          maxChats: {
+            type: 'number',
+            description: 'Maximum number of chats to include in the digest (default 25, max 60).',
+          },
+        },
+        required: [],
       },
     },
   },
@@ -2243,31 +2333,129 @@ export async function executeAgentTool(
 
     case 'read_whatsapp_thread': {
       const includeArchived = args.includeArchived === true;
+      const dateFromIso = args.dateFromIso ? String(args.dateFromIso) : undefined;
+      const dateToIso = args.dateToIso ? String(args.dateToIso) : undefined;
+      const limit = typeof args.limit === 'number' ? args.limit : undefined;
+      const offset = typeof args.offset === 'number' ? args.offset : undefined;
+      const searchWithin = args.searchWithin ? String(args.searchWithin) : undefined;
+      const fetchOlderHistory = args.fetchOlderHistory === true;
+
       let res = readWhatsAppThread(state, {
         chatIdOrNameOrPhone: String(args.chatIdOrNameOrPhone || ''),
-        limit: typeof args.limit === 'number' ? args.limit : 30,
-        searchWithin: args.searchWithin ? String(args.searchWithin) : undefined,
+        limit,
+        offset,
+        dateFromIso,
+        dateToIso,
+        searchWithin,
         includeArchived,
       });
-      // On-demand deeper WhatsApp history pull if a matched non-promo chat has very few messages
-      if (res.found && !res.isPromotional && (res.totalMessages || 0) < 10 && (res.phone || res.chatId)) {
+
+      const requestedOlderThanSynced = Boolean(
+        dateFromIso &&
+          res.oldestSyncedTimestamp &&
+          !Number.isNaN(Date.parse(dateFromIso)) &&
+          !Number.isNaN(Date.parse(res.oldestSyncedTimestamp)) &&
+          Date.parse(dateFromIso) < Date.parse(res.oldestSyncedTimestamp) - 86400_000
+      );
+
+      // On-demand deeper WhatsApp history pull when shallow, explicitly requested, or requested date precedes oldest synced message
+      if (
+        res.found &&
+        !res.isPromotional &&
+        (res.phone || res.chatId) &&
+        ((res.totalMessages || 0) < 20 || fetchOlderHistory || requestedOlderThanSynced)
+      ) {
         const pull = await callWorkerEndpoint(
           'fetch-chat-history',
-          { userId, phone: res.isGroup ? res.chatId : res.phone || res.chatId, count: 50 },
-          12000
+          {
+            userId,
+            phone: res.isGroup ? res.chatId : res.phone || res.chatId,
+            count: 100,
+            ...(dateFromIso ? { targetDateIso: dateFromIso } : {}),
+            maxPages: 3,
+          },
+          20000
         ).catch(() => ({ ok: false }));
         if (pull.ok) {
           const { getWorkspace } = await import('./store');
           const refreshed = getWorkspace(userId);
           res = readWhatsAppThread(refreshed, {
             chatIdOrNameOrPhone: String(args.chatIdOrNameOrPhone || ''),
-            limit: typeof args.limit === 'number' ? args.limit : 30,
-            searchWithin: args.searchWithin ? String(args.searchWithin) : undefined,
+            limit,
+            offset,
+            dateFromIso,
+            dateToIso,
+            searchWithin,
             includeArchived,
           });
         }
       }
       return { output: JSON.stringify({ ok: res.found, ...res }), mutated: false };
+    }
+
+    case 'get_whatsapp_history_digest': {
+      const daysBack = typeof args.daysBack === 'number' ? Math.min(Math.max(1, args.daysBack), 365) : 60;
+      const dateFromIso = args.dateFromIso ? String(args.dateFromIso) : undefined;
+      const dateToIso = args.dateToIso ? String(args.dateToIso) : undefined;
+      const chatNameOrPhone = args.chatNameOrPhone ? String(args.chatNameOrPhone).trim() : undefined;
+      const includeGroups = args.includeGroups !== false;
+      const includeArchived = args.includeArchived === true;
+      const includePromotional = args.includePromotional === true;
+      const maxChats = typeof args.maxChats === 'number' ? args.maxChats : 25;
+
+      let activeState = state;
+
+      // If a specific chat is requested and its oldest synced message is newer than the requested start date,
+      // automatically backfill older WhatsApp history before computing the multi-month digest.
+      if (chatNameOrPhone) {
+        const probe = readWhatsAppThread(state, {
+          chatIdOrNameOrPhone: chatNameOrPhone,
+          limit: 1,
+          includeArchived,
+        });
+        if (probe.found && !probe.isPromotional && (probe.phone || probe.chatId)) {
+          const parsedTo =
+            dateToIso && !Number.isNaN(Date.parse(dateToIso)) ? Date.parse(dateToIso) : Date.now();
+          const requestedFromMs =
+            dateFromIso && !Number.isNaN(Date.parse(dateFromIso))
+              ? Date.parse(dateFromIso)
+              : parsedTo - daysBack * 86400_000;
+          const targetDateIso = dateFromIso || new Date(requestedFromMs).toISOString();
+          const oldestMs = probe.oldestSyncedTimestamp ? Date.parse(probe.oldestSyncedTimestamp) : NaN;
+          const needsBackfill =
+            Number.isNaN(oldestMs) || requestedFromMs < oldestMs - 86400_000;
+
+          if (needsBackfill) {
+            const pull = await callWorkerEndpoint(
+              'fetch-chat-history',
+              {
+                userId,
+                phone: probe.isGroup ? probe.chatId : probe.phone || probe.chatId,
+                count: 100,
+                targetDateIso,
+                maxPages: 3,
+              },
+              20000
+            ).catch(() => ({ ok: false }));
+            if (pull.ok) {
+              const { getWorkspace } = await import('./store');
+              activeState = getWorkspace(userId);
+            }
+          }
+        }
+      }
+
+      const digest = buildWhatsAppHistoryDigest(activeState, {
+        daysBack,
+        dateFromIso,
+        dateToIso,
+        chatNameOrPhone,
+        includeGroups,
+        includeArchived,
+        includePromotional,
+        maxChats,
+      });
+      return { output: JSON.stringify({ ok: true, ...digest }), mutated: false };
     }
 
     case 'list_recent_whatsapp_chats': {
@@ -3114,12 +3302,14 @@ export async function executeAgentTool(
           mutated: false,
         };
       }
-      const digits = normalizeWhatsAppPhone(chosen?.phone || rawTarget);
-      if (!digits || digits.length < 10 || isQoneSelfBotOrOwner(state, digits)) {
+      const isGroupTarget = Boolean(chosen?.isGroup || chosen?.chat?.isGroup);
+      const groupTargetJid = isGroupTarget ? resolveGroupJidFromChat(chosen?.chat) : '';
+      const digits = groupTargetJid || (chosen?.phone?.includes('@g.us') ? chosen.phone : normalizeWhatsAppPhone(chosen?.phone || rawTarget));
+      if (!digits || (!isGroupTarget && (digits.length < 10 || isQoneSelfBotOrOwner(state, digits)))) {
         return {
           output: JSON.stringify({
             ok: false,
-            error: `Could not resolve a valid external WhatsApp phone number for "${rawTarget}".`,
+            error: `Could not resolve a valid external WhatsApp phone number or group ID for "${rawTarget}".`,
           }),
           mutated: false,
         };
@@ -3280,15 +3470,21 @@ export async function executeAgentTool(
         };
       }
 
+      const isGroupTarget = Boolean(chosen?.isGroup || matchedChat?.isGroup);
+      const groupTargetJid = isGroupTarget ? resolveGroupJidFromChat(matchedChat || chosen?.chat) : '';
       const directDigits = normalizeWhatsAppPhone(rawTarget);
-      const targetPhone = chosen?.phone || (directDigits.length >= 10 ? directDigits : '');
+      const targetPhone =
+        groupTargetJid ||
+        (chosen?.phone && chosen.phone.includes('@g.us') ? chosen.phone : '') ||
+        chosen?.phone ||
+        (directDigits.length >= 10 ? directDigits : '');
       const targetName = chosen?.name || rawTarget;
 
-      if (!targetPhone || isQoneSelfBotOrOwner(state, targetPhone)) {
+      if (!targetPhone || (!isGroupTarget && isQoneSelfBotOrOwner(state, targetPhone))) {
         return {
           output: JSON.stringify({
             ok: false,
-            error: `No valid external WhatsApp phone number found for "${rawTarget}". Ask the user for the exact contact name or phone number.`,
+            error: `No valid external WhatsApp phone number or group ID found for "${rawTarget}". Ask the user for the exact contact name, group name, or phone number.`,
           }),
           mutated: false,
         };
@@ -3317,9 +3513,35 @@ export async function executeAgentTool(
           const directM = normalizeWhatsAppPhone(rawM);
           if (directM.length >= 10) {
             outMentions.push(directM);
+            continue;
+          }
+          const lowerM = rawM.replace(/^@/, '').toLowerCase();
+          // 1. Check group participants strings ("Name (+91...)") & recent group message senders
+          let foundInGroup = '';
+          if (matchedChat?.isGroup) {
+            for (const pStr of matchedChat.participants || []) {
+              if (pStr.toLowerCase().includes(lowerM)) {
+                const ph = normalizeWhatsAppPhone(pStr);
+                if (ph.length >= 10) {
+                  foundInGroup = ph;
+                  break;
+                }
+              }
+            }
+            if (!foundInGroup) {
+              const senderMsg = [...(matchedChat.messages || [])]
+                .reverse()
+                .find((m) => m.senderPhone && (m.senderName || '').toLowerCase().includes(lowerM));
+              if (senderMsg?.senderPhone) {
+                foundInGroup = normalizeWhatsAppPhone(senderMsg.senderPhone);
+              }
+            }
+          }
+          if (foundInGroup) {
+            outMentions.push(foundInGroup);
           } else {
-            const cands = resolveWhatsAppRecipients(state, rawM);
-            if (cands[0]?.phone) outMentions.push(cands[0].phone);
+            const cands = resolveWhatsAppRecipients(state, rawM.replace(/^@/, ''));
+            if (cands[0]?.phone && !cands[0].isGroup) outMentions.push(cands[0].phone);
           }
         }
         if (outMentions.length > 0) {

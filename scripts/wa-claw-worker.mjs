@@ -207,7 +207,12 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'POST' && pathname === '/fetch-chat-history') {
       const sess = getOrCreateSession(userId, true);
-      const result = await sess.fetchChatHistoryOnDemand(body.phone || body.chatId, body.count || 50);
+      const result = await sess.fetchChatHistoryOnDemand(
+        body.phone || body.chatId || body.jid,
+        body.count || 100,
+        body.targetDateIso || '',
+        body.maxPages
+      );
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 

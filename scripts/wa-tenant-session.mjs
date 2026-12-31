@@ -132,6 +132,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
   const groupParticipantsByJid = new Map();
   const businessProfileChecked = new Set();
   const historyBackfilledJids = new Set();
+  const historyBackfillState = new Map();
   let backfillRunning = false;
 
   function log(msg) {
@@ -245,13 +246,29 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         });
         if (ch.isBusinessTemplate) rec.isBusinessTemplate = true;
         if (ch.verifiedBusinessName) rec.verifiedBusinessName = ch.verifiedBusinessName;
-        for (const m of (ch.messages || []).slice(-500)) {
+        for (const m of (ch.messages || []).slice(-2500)) {
           if (!m?.id || !m?.body) continue;
+          const tsIso = m.timestamp || ch.lastTimestamp || new Date().toISOString();
+          const tsSec = Math.floor((Date.parse(tsIso) || 0) / 1000);
+          const mid = String(m.id);
+          const isRealWaId =
+            !mid.startsWith('sync-') &&
+            !mid.includes('-inbound-') &&
+            !mid.includes('-outbound-') &&
+            !/^\d{10}-[a-z0-9]{1,8}$/.test(mid);
+          if (isRealWaId && tsSec > 1_000_000_000 && (!rec.oldestTsSec || tsSec < rec.oldestTsSec)) {
+            rec.oldestTsSec = tsSec;
+            rec.oldestKey = {
+              remoteJid: jid,
+              id: mid,
+              fromMe: m.direction === 'outbound',
+            };
+          }
           rec.messages.set(m.id, {
             id: m.id,
             direction: m.direction === 'outbound' ? 'outbound' : 'inbound',
             body: m.body,
-            timestamp: m.timestamp || ch.lastTimestamp || new Date().toISOString(),
+            timestamp: tsIso,
             ...(m.senderName ? { senderName: m.senderName } : {}),
             ...(m.senderPhone ? { senderPhone: m.senderPhone } : {}),
             ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
@@ -451,7 +468,8 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
 
     let resolvedSenderName = waMsg.pushName || undefined;
     let resolvedSenderPhone;
-    const participantJid = canonicalJid(waMsg.key?.participant, waMsg.key?.participantAlt);
+    const rawParticipant = waMsg.key?.participant || waMsg.participant || '';
+    const participantJid = canonicalJid(rawParticipant, waMsg.key?.participantAlt || waMsg.participantAlt);
     if (participantJid && !waMsg.key?.fromMe) {
       const contact = contactsByJid.get(participantJid);
       const best = contact?.name || contact?.verifiedName || contact?.notify || waMsg.pushName;
@@ -473,6 +491,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
       rawKey: waMsg.key ? { remoteJid: waMsg.key.remoteJid, id: waMsg.key.id, fromMe: Boolean(waMsg.key.fromMe) } : undefined,
       senderName: resolvedSenderName,
       senderPhone: resolvedSenderPhone,
+      ...(participantJid && !waMsg.key?.fromMe ? { _participantJid: participantJid } : {}),
       isVoiceNote: isVoiceNote || undefined,
       isBusinessTemplate: isBusinessTemplate || undefined,
       mediaType,
@@ -573,38 +592,100 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
   hydrateFromWorkspaceOnBoot();
 
   /**
-   * Gently backfills deeper WhatsApp history for shallow active human chats (< 15 msgs)
+   * Gently backfills deeper WhatsApp history for shallow or recent-only active chats
+   * (up to 80 non-archived, non-promo chats with <30 msgs or oldest msg newer than 65 days & <600 msgs)
    * using Baileys fetchMessageHistory, and resolves Business Profiles for raw-phone senders.
    */
   async function backfillShallowChatsInBackground() {
     if (backfillRunning || !sock || !waLoggedIn) return;
     if (typeof sock.fetchMessageHistory !== 'function') return;
     backfillRunning = true;
+    let shouldScheduleFollowUp = false;
     try {
-      const candidates = Array.from(chatsByJid.values())
-        .filter(
-          (rec) =>
-            !isIgnorableJid(rec.jid) &&
-            !rec.archived &&
-            !rec.isBusinessTemplate &&
-            !historyBackfilledJids.has(rec.jid) &&
-            rec.oldestKey &&
-            rec.oldestTsSec > 1_000_000_000 &&
-            rec.messages.size > 0 &&
-            rec.messages.size < 15
-        )
-        .sort((a, b) => (b.conversationTimestamp || 0) - (a.conversationTimestamp || 0))
-        .slice(0, 40);
+      const wsLocal = readWorkspaceLocal();
+      const excludedIdSet = new Set(
+        (wsLocal?.chats || [])
+          .filter((c) => c.isPromotional || c.permission === 'blocked')
+          .map((c) => c.id)
+      );
+      const cutoffMs = Date.now() - 65 * 86400_000;
+      const MAX_BACKFILL_PASSES = 5;
 
-      for (const rec of candidates) {
+      const candidates = [];
+      for (const rec of chatsByJid.values()) {
+        if (
+          isIgnorableJid(rec.jid) ||
+          rec.archived ||
+          archivedJids.has(rec.jid) ||
+          rec.isBusinessTemplate ||
+          excludedIdSet.has(rec.id) ||
+          historyBackfilledJids.has(rec.jid) ||
+          !rec.oldestKey ||
+          rec.oldestTsSec <= 1_000_000_000 ||
+          rec.messages.size <= 0
+        ) {
+          continue;
+        }
+        const needsDepth =
+          rec.messages.size < 30 ||
+          (rec.oldestTsSec * 1000 > cutoffMs && rec.messages.size < 600);
+        if (!needsDepth) {
+          historyBackfilledJids.add(rec.jid);
+          continue;
+        }
+        const prev = historyBackfillState.get(rec.jid);
+        if (prev) {
+          if (
+            prev.attempts >= MAX_BACKFILL_PASSES ||
+            (rec.oldestTsSec >= prev.oldestTsSec && rec.messages.size <= prev.count)
+          ) {
+            historyBackfilledJids.add(rec.jid);
+            continue;
+          }
+        }
+        candidates.push(rec);
+      }
+
+      candidates.sort((a, b) => (b.conversationTimestamp || 0) - (a.conversationTimestamp || 0));
+      const batch = candidates.slice(0, 80);
+
+      let pulledCount = 0;
+      for (const rec of batch) {
         if (!sock || !waLoggedIn) break;
-        historyBackfilledJids.add(rec.jid);
+        const prev = historyBackfillState.get(rec.jid);
+        historyBackfillState.set(rec.jid, {
+          oldestTsSec: rec.oldestTsSec,
+          count: rec.messages.size,
+          attempts: (prev?.attempts || 0) + 1,
+        });
         try {
-          await sock.fetchMessageHistory(40, rec.oldestKey, rec.oldestTsSec * 1000);
+          await sock.fetchMessageHistory(60, rec.oldestKey, rec.oldestTsSec * 1000);
+          pulledCount++;
         } catch {
           // non-fatal (some chats have no older messages on phone)
+          historyBackfilledJids.add(rec.jid);
         }
-        await new Promise((r) => setTimeout(r, 1100));
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+
+      if (pulledCount > 0) {
+        await new Promise((r) => setTimeout(r, 1800));
+        await fetchGroupSubjectsInBackground().catch(() => {});
+        scheduleFlushToApp(1500);
+
+        for (const rec of batch) {
+          if (historyBackfilledJids.has(rec.jid)) continue;
+          const st = historyBackfillState.get(rec.jid);
+          if (!st || st.attempts >= MAX_BACKFILL_PASSES) continue;
+          const madeProgress = rec.oldestTsSec < st.oldestTsSec || rec.messages.size > st.count;
+          const stillNeedsDepth =
+            rec.messages.size < 30 ||
+            (rec.oldestTsSec * 1000 > cutoffMs && rec.messages.size < 600);
+          if (madeProgress && stillNeedsDepth) {
+            shouldScheduleFollowUp = true;
+            break;
+          }
+        }
       }
 
       // Gently inspect official WhatsApp Business profiles on unsaved raw-phone inbound chats
@@ -641,24 +722,85 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
       }
     } finally {
       backfillRunning = false;
+      if (shouldScheduleFollowUp && sock && waLoggedIn) {
+        setTimeout(() => {
+          backfillShallowChatsInBackground().catch(() => {});
+        }, 5000);
+      }
     }
   }
 
-  async function fetchChatHistoryOnDemand(phoneOrJid, count = 50) {
+  async function fetchChatHistoryOnDemand(phoneOrJid, count = 100, targetDateIso = '', maxPages = 4) {
     await waitForConnection();
     if (typeof sock.fetchMessageHistory !== 'function') {
       return { ok: false, error: 'fetchMessageHistory not supported by Baileys build' };
     }
-    const targetJid = resolveTargetJid(phoneOrJid);
-    const rec = chatsByJid.get(targetJid) || chatsByJid.get(canonicalJid(targetJid));
+    let targetJid = '';
+    try {
+      targetJid = resolveTargetJid(phoneOrJid);
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+    let rec = chatsByJid.get(targetJid) || chatsByJid.get(canonicalJid(targetJid));
+    if (!rec) {
+      const rawStr = String(phoneOrJid || '').trim();
+      for (const cand of chatsByJid.values()) {
+        if (
+          cand.id === rawStr ||
+          cand.jid === rawStr ||
+          (rawStr && cand.jid === `${rawStr}@g.us`) ||
+          (!cand.isGroup && phonesMatch(cand.phone, rawStr))
+        ) {
+          rec = cand;
+          break;
+        }
+      }
+    }
     if (!rec || !rec.oldestKey || !rec.oldestTsSec) {
       return { ok: false, error: 'No message anchor available yet for this chat' };
     }
+
+    const parsedTarget = targetDateIso ? Date.parse(String(targetDateIso)) : 0;
+    const targetDateMs = Number.isFinite(parsedTarget) && parsedTarget > 0 ? parsedTarget : 0;
+    const pageLimit = Math.min(5, Math.max(1, Number(maxPages) || 4));
+    const batchCount = Math.min(100, Math.max(20, Number(count) || 100));
+    let pagesFetched = 0;
+    let lastErr = null;
+
     try {
-      await sock.fetchMessageHistory(Math.min(100, Math.max(10, Number(count) || 50)), rec.oldestKey, rec.oldestTsSec * 1000);
-      await new Promise((r) => setTimeout(r, 2200));
+      for (let page = 0; page < pageLimit; page++) {
+        if (!sock || !waLoggedIn || !rec.oldestKey || !rec.oldestTsSec) break;
+        const beforeCount = rec.messages.size;
+        const beforeOldest = rec.oldestTsSec;
+        try {
+          await sock.fetchMessageHistory(batchCount, rec.oldestKey, rec.oldestTsSec * 1000);
+        } catch (err) {
+          lastErr = err;
+          break;
+        }
+        pagesFetched++;
+        await new Promise((r) => setTimeout(r, 2200));
+        if (targetDateMs > 0 && rec.oldestTsSec * 1000 <= targetDateMs) break;
+        if (rec.messages.size === beforeCount && rec.oldestTsSec === beforeOldest) break;
+      }
+
+      if (pagesFetched === 0 && lastErr) {
+        return { ok: false, error: lastErr?.message || String(lastErr) };
+      }
+
+      if (rec.isGroup) {
+        await fetchGroupSubjectsInBackground().catch(() => {});
+      }
       await flushAllChatsToApp();
-      return { ok: true, jid: rec.jid, messagesCount: rec.messages.size };
+      const oldestTimestamp = rec.oldestTsSec ? new Date(rec.oldestTsSec * 1000).toISOString() : null;
+      log(`On-demand history for ${rec.jid}: pages=${pagesFetched}, msgs=${rec.messages.size}, oldest=${oldestTimestamp || 'n/a'}`);
+      return {
+        ok: true,
+        jid: rec.jid,
+        messagesCount: rec.messages.size,
+        oldestTimestamp,
+        pagesFetched,
+      };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
     }
@@ -711,6 +853,23 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     if (!sock || !waLoggedIn) return;
     try {
       const groups = await sock.groupFetchAllParticipating();
+      const wsLocal = readWorkspaceLocal();
+      const savedNameByLast10 = new Map();
+      for (const c of wsLocal?.contacts || []) {
+        const p = normalizePhone(c?.phone || '');
+        if (p.length >= 10 && c?.name && !isMaskedOrPhoneName(c.name)) {
+          savedNameByLast10.set(p.slice(-10), String(c.name).trim());
+        }
+      }
+      for (const ch of wsLocal?.chats || []) {
+        if (!ch?.isGroup && ch?.phone && ch?.name && !isMaskedOrPhoneName(ch.name)) {
+          const p = normalizePhone(ch.phone);
+          if (p.length >= 10 && !savedNameByLast10.has(p.slice(-10))) {
+            savedNameByLast10.set(p.slice(-10), String(ch.name).trim());
+          }
+        }
+      }
+
       let count = 0;
       for (const [gid, meta] of Object.entries(groups || {})) {
         if (meta?.subject) {
@@ -720,21 +879,71 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
           count++;
         }
         if (Array.isArray(meta?.participants) && meta.participants.length > 0) {
-          groupParticipantsByJid.set(
-            gid,
-            meta.participants
-              .map((p) => {
-                if (isSelfJid(p.id)) return 'You';
-                const c = contactsByJid.get(p.id);
-                const nm = c?.name || c?.verifiedName || c?.notify;
-                if (nm && !isMaskedOrPhoneName(nm)) return String(nm).trim();
-                const ph = jidToPhone(p.id);
-                return ph ? `+${ph}` : '';
-              })
-              .filter(Boolean)
-          );
+          const formattedMembers = [];
+          for (const p of meta.participants) {
+            // Learn @lid <-> @s.whatsapp.net mappings directly from WhatsApp group metadata!
+            const rawId = String(p?.id || '');
+            const rawLid = String(p?.lid || (rawId.endsWith('@lid') ? rawId : ''));
+            const rawPn = String(p?.phoneNumber || p?.jid || (rawId.endsWith('@s.whatsapp.net') ? rawId : ''));
+            if (rawLid && rawPn) {
+              const pnClean = rawPn.includes('@') ? rawPn : `${normalizePhone(rawPn)}@s.whatsapp.net`;
+              if (pnClean.endsWith('@s.whatsapp.net')) {
+                lidToPnJid.set(rawLid, pnClean);
+              }
+            }
+
+            const resolvedPid = canonicalJid(rawPn || rawId, rawLid);
+            if (isSelfJid(resolvedPid) || isSelfJid(rawId)) {
+              formattedMembers.push('You');
+              continue;
+            }
+            const ph = jidToPhone(resolvedPid);
+            const c = contactsByJid.get(resolvedPid) || contactsByJid.get(rawId) || contactsByJid.get(rawLid);
+            const savedByPhone = ph.length >= 10 ? savedNameByLast10.get(ph.slice(-10)) : undefined;
+            const nm =
+              (savedByPhone && !isMaskedOrPhoneName(savedByPhone) ? savedByPhone : '') ||
+              (c?.name && !isMaskedOrPhoneName(c.name) ? c.name.trim() : '') ||
+              (c?.verifiedName && !isMaskedOrPhoneName(c.verifiedName) ? c.verifiedName.trim() : '') ||
+              (c?.notify && !isMaskedOrPhoneName(c.notify) ? c.notify.trim() : '');
+            if (nm && ph.length >= 10) {
+              formattedMembers.push(`${nm} (+${ph})`);
+            } else if (nm) {
+              formattedMembers.push(nm);
+            } else if (ph.length >= 10) {
+              formattedMembers.push(`+${ph}`);
+            }
+          }
+          if (formattedMembers.length > 0) {
+            groupParticipantsByJid.set(gid, Array.from(new Set(formattedMembers)));
+          }
         }
       }
+
+      // Retroactively upgrade any group messages whose sender was an unresolved @lid or raw +91 phone!
+      for (const rec of chatsByJid.values()) {
+        if (!rec.isGroup) continue;
+        for (const m of rec.messages.values()) {
+          if (m.direction === 'outbound') continue;
+          const pJid = m._participantJid ? canonicalJid(m._participantJid) : '';
+          if (pJid && !m.senderPhone) {
+            const pPhone = jidToPhone(pJid);
+            if (pPhone && pPhone.length >= 10 && pPhone.length <= 13) {
+              m.senderPhone = pPhone;
+            }
+          }
+          if (m.senderPhone && (!m.senderName || isMaskedOrPhoneName(m.senderName))) {
+            const saved = savedNameByLast10.get(m.senderPhone.slice(-10));
+            const c = pJid ? contactsByJid.get(pJid) : contactsByJid.get(`${m.senderPhone}@s.whatsapp.net`);
+            const best =
+              saved ||
+              (c?.name && !isMaskedOrPhoneName(c.name) ? c.name.trim() : '') ||
+              (c?.verifiedName && !isMaskedOrPhoneName(c.verifiedName) ? c.verifiedName.trim() : '') ||
+              (c?.notify && !isMaskedOrPhoneName(c.notify) ? c.notify.trim() : '');
+            m.senderName = best || `+${m.senderPhone}`;
+          }
+        }
+      }
+
       if (count > 0) scheduleFlushToApp(1000);
     } catch {
       // non-fatal
@@ -742,6 +951,10 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
   }
 
   async function flushAllChatsToApp() {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
     const ws = readWorkspaceLocal();
     const blockedSet = new Set(
       (ws?.chats || []).filter((c) => c.permission === 'blocked').map((c) => c.id)
@@ -805,7 +1018,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         lastDirection: latest?.direction || 'inbound',
         lastTimestamp: latest?.timestamp || fallbackTs,
         fullHistory: msgs.length >= 20,
-        messages: msgs.slice(-500),
+        messages: msgs.slice(-2500),
       };
     });
 
@@ -878,6 +1091,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     const raw = String(phoneOrJid || '').trim();
     if (raw.includes('@')) return raw;
     if (raw.startsWith('group-')) return `${raw.slice(6)}@g.us`;
+    if (raw.startsWith('lid-')) return canonicalJid(`${raw.slice(4)}@lid`);
     let cleanPhone = normalizePhone(raw);
     if (cleanPhone.length === 10) cleanPhone = `91${cleanPhone}`;
     if (!cleanPhone) throw new Error('Valid phone number or group ID is required');
@@ -896,18 +1110,52 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
 
   async function sendDirectMessage(phone, message, opts = {}) {
     await waitForConnection();
-    const text = String(message || '').trim();
+    let text = String(message || '').trim();
     if (!text) throw new Error('Message text is required');
     const jid = resolveTargetJid(phone);
-    const mentionJids = Array.isArray(opts?.mentionPhones)
+
+    const mentionEntries = Array.isArray(opts?.mentionPhones)
       ? opts.mentionPhones
           .map((p) => {
             const d = normalizePhone(p);
             const norm = d.length === 10 ? `91${d}` : d;
-            return norm.length >= 10 ? `${norm}@s.whatsapp.net` : '';
+            return norm.length >= 10 ? { digits: norm, jid: `${norm}@s.whatsapp.net` } : null;
           })
           .filter(Boolean)
       : [];
+    const mentionJids = mentionEntries.map((m) => m.jid);
+
+    // Ensure WhatsApp renders REAL clickable blue @mentions in group chats by including @<digits> in text!
+    if (mentionEntries.length > 0) {
+      const wsLocal = readWorkspaceLocal();
+      for (const m of mentionEntries) {
+        if (text.includes(`@${m.digits}`)) continue;
+        const contactRec = (wsLocal?.contacts || []).find(
+          (c) => normalizePhone(c?.phone || '').slice(-10) === m.digits.slice(-10)
+        );
+        const contactName = (contactRec?.name || '').trim();
+        let replaced = false;
+        if (contactName) {
+          const escFull = contactName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const firstTok = contactName.split(/\s+/)[0];
+          const escFirst = firstTok ? firstTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+          const fullRe = new RegExp(`@${escFull}\\b`, 'i');
+          if (fullRe.test(text)) {
+            text = text.replace(fullRe, `@${m.digits}`);
+            replaced = true;
+          } else if (escFirst && escFirst.length >= 2) {
+            const firstRe = new RegExp(`@${escFirst}\\b`, 'i');
+            if (firstRe.test(text)) {
+              text = text.replace(firstRe, `@${m.digits}`);
+              replaced = true;
+            }
+          }
+        }
+        if (!replaced) {
+          text = `@${m.digits} ${text}`;
+        }
+      }
+    }
 
     const payload = {
       text,
@@ -916,7 +1164,14 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
 
     let sendOpts;
     if (opts?.quotedMessageId) {
-      const qParticipant = opts.quotedParticipant ? resolveTargetJid(opts.quotedParticipant) : undefined;
+      let qParticipant = opts.quotedParticipant ? resolveTargetJid(opts.quotedParticipant) : undefined;
+      if (!qParticipant && jid.endsWith('@g.us')) {
+        const grpRec = chatsByJid.get(jid);
+        const origMsg = grpRec?.messages?.get(String(opts.quotedMessageId));
+        if (origMsg?.senderPhone) {
+          qParticipant = resolveTargetJid(origMsg.senderPhone);
+        }
+      }
       sendOpts = {
         quoted: {
           key: {
@@ -1463,6 +1718,9 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
       contactsByJid.clear();
       lidToPnJid.clear();
       archivedJids.clear();
+      historyBackfilledJids.clear();
+      historyBackfillState.clear();
+      businessProfileChecked.clear();
       try {
         if (fs.existsSync(contactsCachePath)) fs.unlinkSync(contactsCachePath);
       } catch {
