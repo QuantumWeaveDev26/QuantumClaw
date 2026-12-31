@@ -11,6 +11,8 @@ export interface ClawChat {
   permission: ChatPermission;
   archived?: boolean;
   isPromotional?: boolean;
+  isBusinessTemplate?: boolean;
+  verifiedBusinessName?: string;
   sendsWithoutAsking?: boolean;
   triage: TriageBucket;
   snoozedUntil?: string;
@@ -31,6 +33,7 @@ export interface ClawChat {
     senderPhone?: string;
     senderAvatarUrl?: string;
     isVoiceNote?: boolean;
+    isBusinessTemplate?: boolean;
     mediaUrl?: string;
     mediaType?: 'image' | 'video' | 'audio' | 'document' | 'sticker';
     fileName?: string;
@@ -208,6 +211,8 @@ export interface ClawSettings {
   googleOAuth?: GoogleOAuthTokens;
   webhookUrl?: string;
   proactiveDraftSuggestions?: boolean;
+  hourlyPulseEnabled?: boolean;
+  hourlyPulseIntervalMinutes?: number;
   voiceReplyMode?: boolean;
   qoneFlowApiKey?: string;
   lastDisconnectAlertAt?: string;
@@ -317,6 +322,8 @@ export interface ClawWorkspace {
   syncedMeetDriveFileIds?: string[];
   lastMeetSyncAt?: string;
   proactiveSuggestedChatKeys?: string[];
+  lastHourlyPulseAt?: string;
+  proactiveNotifiedChatKeys?: string[];
   lastBriefItems?: { index: number; chatId: string; chatName: string; title: string }[];
   lastGmailIntakeAt?: string;
   briefedCalendarEventIds?: string[];

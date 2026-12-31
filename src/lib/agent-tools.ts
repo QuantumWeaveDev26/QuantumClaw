@@ -692,7 +692,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'search_whatsapp_messages',
       description:
-        'Full-text search across ALL non-blocked, non-archived WhatsApp chats and messages. includePromotional defaults to true so Jio/Airtel/Vi/HDFC/Razorpay/recharge/bill/invoice/order alerts are ALWAYS searched accurately. Use multiple query keywords/synonyms (e.g. ["Jio", "recharge", "plan", "expiry"]) for best recall.',
+        'Full-text search across WhatsApp chats and messages. Strictly EXCLUDES promotional/marketing blasts (JioMart, Bajaj Finance, Star Health, template broadcasts) AND archived chats by default! Only set includePromotional=true when explicitly searching transactional alerts (Jio recharge, bank UPI, flights, delivery), and ONLY set includeArchived=true when the user EXPLICITLY asks to search/check archived chats.',
       parameters: {
         type: 'object',
         properties: {
@@ -704,7 +704,12 @@ export const AGENT_TOOLS = [
           includePromotional: {
             type: 'boolean',
             description:
-              'Include promotional & transactional service chats like Jio, Airtel, banks, Razorpay (default true).',
+              'Include transactional/service chats like Jio, Airtel, banks, Razorpay (default false — keep false for normal conversation/summary queries).',
+          },
+          includeArchived: {
+            type: 'boolean',
+            description:
+              'Include archived WhatsApp chats (default false — ONLY set true when the user EXPLICITLY mentions archived chats).',
           },
           senderFilter: {
             type: 'string',
@@ -742,7 +747,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'read_whatsapp_thread',
       description:
-        'Read the full chronological message history of a specific WhatsApp chat by name, phone number, chat ID, or saved phonebook contact name.',
+        'Read the full chronological message history of a specific WhatsApp chat by name, phone number, chat ID, or saved phonebook contact name. Automatically pulls deeper history from WhatsApp on-demand if a human chat is shallow. Strictly excludes archived chats unless includeArchived=true is explicitly requested.',
       parameters: {
         type: 'object',
         properties: {
@@ -755,6 +760,11 @@ export const AGENT_TOOLS = [
             type: 'string',
             description: 'Optional keyword to filter relevant messages + neighbors inside the thread.',
           },
+          includeArchived: {
+            type: 'boolean',
+            description:
+              'Set true ONLY when the user explicitly asks to check or read an archived chat (default false).',
+          },
         },
         required: ['chatIdOrNameOrPhone'],
       },
@@ -765,14 +775,18 @@ export const AGENT_TOOLS = [
     function: {
       name: 'list_recent_whatsapp_chats',
       description:
-        'List recent WhatsApp chats with filters (all, needs_you, waiting, later, groups, transactional_and_promo) and optional IST date range.',
+        'List recent non-promotional human WhatsApp chats with filters (all, needs_you, waiting, later, groups, transactional_and_promo, archived) and optional IST date range. Excludes promo blasts and archived chats by default.',
       parameters: {
         type: 'object',
         properties: {
           filter: {
             type: 'string',
-            enum: ['all', 'needs_you', 'waiting', 'later', 'groups', 'transactional_and_promo'],
-            description: 'Category filter (default "all").',
+            enum: ['all', 'needs_you', 'waiting', 'later', 'groups', 'transactional_and_promo', 'archived'],
+            description: 'Category filter (default "all" — human non-promo chats only; use "archived" ONLY if user explicitly asks for archived chats).',
+          },
+          includeArchived: {
+            type: 'boolean',
+            description: 'Include archived chats (default false — ONLY set true if user explicitly mentions archived chats).',
           },
           dateFromIso: { type: 'string', description: 'Optional start date (YYYY-MM-DD or ISO).' },
           dateToIso: { type: 'string', description: 'Optional end date (YYYY-MM-DD or ISO).' },
@@ -1780,14 +1794,18 @@ export const AGENT_TOOLS = [
     function: {
       name: 'manage_scheduled_automations',
       description:
-        'List, create, pause/resume, or delete recurring scheduled Qone automations (daily morning briefs, weekly Jio/Airtel mobile plan expiry checks, evening lead digests, or any custom recurring prompt at an IST time).',
+        'List, create, pause/resume, delete recurring scheduled Qone automations (morning briefs, evening wrap-ups, weekly Jio/Airtel checks), OR configure the daytime Smart Hourly Pulse (configure_hourly_pulse with active & intervalMinutes 30-240).',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['list', 'create', 'toggle', 'delete'],
-            description: 'Operation to perform on recurring scheduled automations.',
+            enum: ['list', 'create', 'toggle', 'delete', 'configure_hourly_pulse'],
+            description: 'Operation to perform on recurring scheduled automations or hourly pulse.',
+          },
+          intervalMinutes: {
+            type: 'number',
+            description: 'For configure_hourly_pulse: check-in interval in minutes (30 to 240, default 60).',
           },
           idOrName: {
             type: 'string',
@@ -1894,8 +1912,8 @@ export async function executeAgentTool(
           : [];
       const res = searchWhatsAppMessages(state, {
         queries,
-        includePromotional:
-          typeof args.includePromotional === 'boolean' ? args.includePromotional : true,
+        includePromotional: args.includePromotional === true,
+        includeArchived: args.includeArchived === true,
         senderFilter: args.senderFilter ? String(args.senderFilter) : undefined,
         phoneFilter: args.phoneFilter ? String(args.phoneFilter) : undefined,
         direction:
@@ -1910,11 +1928,31 @@ export async function executeAgentTool(
     }
 
     case 'read_whatsapp_thread': {
-      const res = readWhatsAppThread(state, {
+      const includeArchived = args.includeArchived === true;
+      let res = readWhatsAppThread(state, {
         chatIdOrNameOrPhone: String(args.chatIdOrNameOrPhone || ''),
         limit: typeof args.limit === 'number' ? args.limit : 30,
         searchWithin: args.searchWithin ? String(args.searchWithin) : undefined,
+        includeArchived,
       });
+      // On-demand deeper WhatsApp history pull if a matched non-promo chat has very few messages
+      if (res.found && !res.isPromotional && (res.totalMessages || 0) < 10 && (res.phone || res.chatId)) {
+        const pull = await callWorkerEndpoint(
+          'fetch-chat-history',
+          { userId, phone: res.isGroup ? res.chatId : res.phone || res.chatId, count: 50 },
+          12000
+        ).catch(() => ({ ok: false }));
+        if (pull.ok) {
+          const { getWorkspace } = await import('./store');
+          const refreshed = getWorkspace(userId);
+          res = readWhatsAppThread(refreshed, {
+            chatIdOrNameOrPhone: String(args.chatIdOrNameOrPhone || ''),
+            limit: typeof args.limit === 'number' ? args.limit : 30,
+            searchWithin: args.searchWithin ? String(args.searchWithin) : undefined,
+            includeArchived,
+          });
+        }
+      }
       return { output: JSON.stringify({ ok: res.found, ...res }), mutated: false };
     }
 
@@ -1926,6 +1964,7 @@ export async function executeAgentTool(
         'later',
         'groups',
         'transactional_and_promo',
+        'archived',
       ]);
       const filter = validFilters.has(String(args.filter || ''))
         ? (String(args.filter) as
@@ -1934,10 +1973,12 @@ export async function executeAgentTool(
             | 'waiting'
             | 'later'
             | 'groups'
-            | 'transactional_and_promo')
+            | 'transactional_and_promo'
+            | 'archived')
         : 'all';
       const res = listRecentWhatsAppChats(state, {
         filter,
+        includeArchived: args.includeArchived === true || filter === 'archived',
         dateFromIso: args.dateFromIso ? String(args.dateFromIso) : undefined,
         dateToIso: args.dateToIso ? String(args.dateToIso) : undefined,
         limit: typeof args.limit === 'number' ? args.limit : 25,
@@ -3662,10 +3703,30 @@ export async function executeAgentTool(
       const act = String(args.action || 'list').toLowerCase();
       const validDays = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
 
+      if (act === 'configure_hourly_pulse') {
+        if (typeof args.active === 'boolean') {
+          state.settings.hourlyPulseEnabled = args.active;
+        }
+        const mins = Number(args.intervalMinutes);
+        if (Number.isFinite(mins) && mins >= 30 && mins <= 240) {
+          state.settings.hourlyPulseIntervalMinutes = Math.round(mins);
+        }
+        return {
+          output: JSON.stringify({
+            ok: true,
+            hourlyPulseEnabled: state.settings.hourlyPulseEnabled !== false,
+            hourlyPulseIntervalMinutes: state.settings.hourlyPulseIntervalMinutes || 60,
+          }),
+          mutated: true,
+        };
+      }
+
       if (act === 'list') {
         return {
           output: JSON.stringify({
             ok: true,
+            hourlyPulseEnabled: state.settings.hourlyPulseEnabled !== false,
+            hourlyPulseIntervalMinutes: state.settings.hourlyPulseIntervalMinutes || 60,
             count: state.automations.length,
             automations: state.automations.map((a) => ({
               id: a.id,

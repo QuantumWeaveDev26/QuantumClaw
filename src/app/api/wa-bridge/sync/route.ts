@@ -47,6 +47,7 @@ interface IncomingChatMessage {
   senderPhone?: string;
   senderAvatarUrl?: string;
   isVoiceNote?: boolean;
+  isBusinessTemplate?: boolean;
   mediaUrl?: string;
   mediaType?: 'image' | 'video' | 'audio' | 'document' | 'sticker';
   fileName?: string;
@@ -58,6 +59,8 @@ interface IncomingChatPayload {
   phone?: string;
   isGroup?: boolean;
   archived?: boolean;
+  isBusinessTemplate?: boolean;
+  verifiedBusinessName?: string;
   avatarUrl?: string;
   participants?: string[];
   lastMessage?: string;
@@ -132,28 +135,31 @@ export async function POST(req: NextRequest) {
   const incomingContacts = Array.isArray(payload.contacts) ? payload.contacts : [];
   const workspace = getWorkspace(userId);
 
-  // Merge full WhatsApp saved address-book contacts so Qone knows EVERY saved number on your phone!
-  // Never overwrite an existing saved contact name with a lower-priority pushName (isAddressBook === false).
-  const contactByPhone = new Map<string, string>();
+  // Merge full WhatsApp saved address-book contacts while preserving existing emails!
+  const contactByPhone = new Map<string, { name: string; email?: string }>();
   for (const c of workspace.contacts || []) {
     const p = String(c.phone || '').replace(/[^\d]/g, '');
     if (p.length >= 10 && p.length <= 13 && c.name && !isMaskedOrPhoneName(c.name)) {
-      contactByPhone.set(p, c.name.trim());
+      contactByPhone.set(p, { name: c.name.trim(), ...(c.email ? { email: c.email } : {}) });
     }
   }
   for (const c of incomingContacts as Array<{ phone?: string; name?: string; isAddressBook?: boolean }>) {
     const p = String(c.phone || '').replace(/[^\d]/g, '');
     if (p.length >= 10 && p.length <= 13 && c.name && !isMaskedOrPhoneName(c.name)) {
-      const existingContactName = contactByPhone.get(p);
-      if (!existingContactName || c.isAddressBook === true) {
-        contactByPhone.set(p, c.name.trim());
+      const existingContact = contactByPhone.get(p);
+      if (!existingContact || c.isAddressBook === true) {
+        contactByPhone.set(p, {
+          name: c.name.trim(),
+          ...(existingContact?.email ? { email: existingContact.email } : {}),
+        });
       }
     }
   }
   if (contactByPhone.size > 0) {
-    workspace.contacts = Array.from(contactByPhone.entries()).map(([phone, name]) => ({
+    workspace.contacts = Array.from(contactByPhone.entries()).map(([phone, entry]) => ({
       phone,
-      name,
+      name: entry.name,
+      ...(entry.email ? { email: entry.email } : {}),
     }));
   }
 
@@ -174,28 +180,24 @@ export async function POST(req: NextRequest) {
     if (/^\d{14,}$/.test(id)) continue;
     const existing = existingById.get(id);
 
-    // Respect per-chat Privacy Firewall & Archived Chats: never read or ingest blocked or archived chats
+    // Respect per-chat Privacy Firewall: never read or ingest blocked chats
     if (existing?.permission === 'blocked') {
       skippedBlocked++;
       continue;
     }
-    if (raw.archived === true) {
-      if (existing) {
-        existing.archived = true;
-        existing.triage = 'later';
-        existing.messages = [];
-        existing.lastMessage = '';
-      }
-      skippedBlocked++;
-      continue;
-    }
-    if (existing?.archived && raw.archived !== false) {
+
+    // Archived chats are stored silently with archived=true so Qone IGNORES them everywhere by default,
+    // yet can still crawl them ONLY when the user explicitly asks to check archived chats!
+    const isArchived = typeof raw.archived === 'boolean' ? raw.archived : Boolean(existing?.archived);
+    if (isArchived && (!raw.messages || raw.messages.length === 0) && !raw.lastMessage && existing) {
+      existing.archived = true;
+      existing.triage = 'later';
       skippedBlocked++;
       continue;
     }
 
     const phone = String(raw.phone || existing?.phone || '').replace(/[^\d]/g, '');
-    const savedContactName = phone ? contactByPhone.get(phone) : undefined;
+    const savedContactName = phone ? contactByPhone.get(phone)?.name : undefined;
     const rawName = String(raw.name || '').trim();
     const existingName = String(existing?.name || '').trim();
     const name =
@@ -236,6 +238,7 @@ export async function POST(req: NextRequest) {
           ...(m.senderPhone ? { senderPhone: m.senderPhone } : {}),
           ...(m.senderAvatarUrl ? { senderAvatarUrl: m.senderAvatarUrl } : {}),
           ...(m.isVoiceNote ? { isVoiceNote: true } : {}),
+          ...(m.isBusinessTemplate ? { isBusinessTemplate: true } : {}),
           ...(m.mediaUrl ? { mediaUrl: m.mediaUrl } : {}),
           ...(m.mediaType ? { mediaType: m.mediaType } : {}),
           ...(m.fileName ? { fileName: m.fileName } : {}),
@@ -267,31 +270,41 @@ export async function POST(req: NextRequest) {
 
     const hasOwnerReplied = mergedMessages.some((m) => m.direction === 'outbound');
     const ownerPhoneDigits = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
+    const isBusinessTemplate =
+      Boolean(raw.isBusinessTemplate) ||
+      Boolean(existing?.isBusinessTemplate) ||
+      mergedMessages.some((m) => m.isBusinessTemplate);
+    const verifiedBusinessName = raw.verifiedBusinessName || existing?.verifiedBusinessName || undefined;
+
     const isPromo =
       isPromotionalOrAutomatedMessage({
         chatName: name,
+        verifiedBusinessName,
         phone,
         body: lastMessage,
         isGroup,
+        isBusinessTemplate,
         ownerPhone: ownerPhoneDigits,
         hasOwnerReplied,
       }) ||
       (existing?.isPromotional === true && !hasOwnerReplied);
 
     const classified = classifyTriage(lastDirection, lastMessage);
-    const triage: TriageBucket = isPromo ? 'later' : classified.triage;
-    const commitmentNote = isPromo ? undefined : classified.commitmentNote;
+    const triage: TriageBucket = isArchived || isPromo ? 'later' : classified.triage;
+    const commitmentNote = isArchived || isPromo ? undefined : classified.commitmentNote;
 
     const updatedChat: ClawChat = {
       id,
       name,
       phone,
       isGroup,
-      archived: false,
+      archived: isArchived,
       isPromotional: isPromo,
+      ...(isBusinessTemplate ? { isBusinessTemplate: true } : {}),
+      ...(verifiedBusinessName ? { verifiedBusinessName } : {}),
       permission: existing?.permission || 'read_write',
       triage,
-      commitmentNote: commitmentNote || (isPromo ? undefined : existing?.commitmentNote),
+      commitmentNote: commitmentNote || (isArchived || isPromo ? undefined : existing?.commitmentNote),
       lastMessage,
       lastDirection,
       lastTimestamp,
@@ -317,6 +330,7 @@ export async function POST(req: NextRequest) {
     const prevLastTs = existing?.lastTimestamp ? Date.parse(existing.lastTimestamp) : 0;
     const newLastTs = lastTimestamp ? Date.parse(lastTimestamp) : 0;
     const isFreshInbound =
+      !isArchived &&
       lastDirection === 'inbound' &&
       Boolean(lastMessage) &&
       newLastTs > prevLastTs &&
@@ -557,11 +571,13 @@ export async function POST(req: NextRequest) {
   const ownerDigitsFinal = (workspace.settings.ownerPhone || '').replace(/[^\d]/g, '');
   for (const chat of existingById.values()) {
     if (!chat.isGroup && chat.phone) {
-      const saved = contactByPhone.get(chat.phone.replace(/[^\d]/g, ''));
+      const saved = contactByPhone.get(chat.phone.replace(/[^\d]/g, ''))?.name;
       if (saved && !isMaskedOrPhoneName(saved) && (isMaskedOrPhoneName(chat.name) || saved.toLowerCase() !== chat.name.toLowerCase())) {
-        // Only upgrade from contactByPhone when saved is an address-book contact or chat name is masked
         if (isMaskedOrPhoneName(chat.name)) chat.name = saved;
       }
+    }
+    if (chat.archived) {
+      chat.triage = 'later';
     }
     if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
       chat.isPromotional = false;
@@ -573,23 +589,31 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  workspace.chats = Array.from(existingById.values())
-    // Purge archived chats and empty ghost chats so archived chats are never read by Qone
-    .filter((c) => !c.archived && ((c.messages && c.messages.length > 0) || Boolean((c.lastMessage || '').trim())))
-    .sort((a, b) => {
-      const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
-      const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;
-      if (aSelf !== bSelf) return bSelf - aSelf;
-      return Date.parse(b.lastTimestamp || '0') - Date.parse(a.lastTimestamp || '0');
-    })
-    .slice(0, 1000);
+  const allValidChats = Array.from(existingById.values()).filter(
+    (c) => (c.messages && c.messages.length > 0) || Boolean((c.lastMessage || '').trim())
+  );
+  const sortChats = (a: ClawChat, b: ClawChat) => {
+    const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
+    const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;
+    if (aSelf !== bSelf) return bSelf - aSelf;
+    return Date.parse(b.lastTimestamp || '0') - Date.parse(a.lastTimestamp || '0');
+  };
+  const activeChats = allValidChats.filter((c) => !c.archived).sort(sortChats).slice(0, 1200);
+  const archivedChats = allValidChats.filter((c) => Boolean(c.archived)).sort(sortChats).slice(0, 300);
+  workspace.chats = [...activeChats, ...archivedChats];
 
   saveWorkspace(workspace, userId);
 
   const counts = {
-    needs_you: workspace.chats.filter((c) => c.permission !== 'blocked' && c.triage === 'needs_you').length,
-    waiting: workspace.chats.filter((c) => c.permission !== 'blocked' && c.triage === 'waiting').length,
-    later: workspace.chats.filter((c) => c.permission !== 'blocked' && c.triage === 'later').length,
+    needs_you: workspace.chats.filter(
+      (c) => c.permission !== 'blocked' && !c.archived && !c.isPromotional && c.triage === 'needs_you'
+    ).length,
+    waiting: workspace.chats.filter(
+      (c) => c.permission !== 'blocked' && !c.archived && !c.isPromotional && c.triage === 'waiting'
+    ).length,
+    later: workspace.chats.filter(
+      (c) => c.permission !== 'blocked' && !c.archived && c.triage === 'later'
+    ).length,
   };
 
   return NextResponse.json({

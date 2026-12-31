@@ -144,7 +144,10 @@ export function createInitialWorkspace(): ClawWorkspace {
         'Never share confidential financial or personal data in external chats',
       ],
       morningBriefingEnabled: true,
-      morningBriefingTimeIst: '09:30',
+      morningBriefingTimeIst: '08:00',
+      proactiveDraftSuggestions: true,
+      hourlyPulseEnabled: true,
+      hourlyPulseIntervalMinutes: 60,
       aiProvider: 'auto',
       openaiApiKey: process.env.OPENAI_API_KEY || '',
       geminiApiKey: process.env.GEMINI_API_KEY || '',
@@ -285,6 +288,10 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
         meetingContexts: Array.isArray(parsed.meetingContexts) ? parsed.meetingContexts : [],
         chatNotes: parsed.chatNotes && typeof parsed.chatNotes === 'object' ? parsed.chatNotes : {},
         usage: parsed.usage,
+        lastHourlyPulseAt: parsed.lastHourlyPulseAt,
+        proactiveNotifiedChatKeys: Array.isArray(parsed.proactiveNotifiedChatKeys)
+          ? parsed.proactiveNotifiedChatKeys
+          : [],
         lastBriefItems: Array.isArray(parsed.lastBriefItems) ? parsed.lastBriefItems : [],
         briefedCalendarEventIds: Array.isArray(parsed.briefedCalendarEventIds) ? parsed.briefedCalendarEventIds : [],
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,

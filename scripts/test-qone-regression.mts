@@ -3,11 +3,13 @@ import { redactSecrets, scanExposedSecretsInChats } from '../src/lib/secret-guar
 import {
   searchWhatsAppMessages,
   readWhatsAppThread,
+  listRecentWhatsAppChats,
   rankTopNeedsYou,
   validateAndSanitizeReply,
   lookupDirectoryContacts,
   searchWorkspaceKnowledge,
 } from '../src/lib/wa-search';
+import { generatePerisclawBriefing, generateSmartHourlyPulse } from '../src/lib/proactive-briefing';
 import { buildLeadsReport, AGENT_TOOLS, executeAgentTool } from '../src/lib/agent-tools';
 import { signOAuthTenantToken, verifyOAuthTenantToken } from '../src/lib/tenants';
 import { buildGoogleConnectUrl } from '../src/lib/google-workspace';
@@ -230,14 +232,31 @@ const mockWs = {
   updatedAt: nowIso,
 } as unknown as ClawWorkspace;
 
-// 4. Search Jio & HDFC with includePromotional=true (default) while strictly excluding archived & blocked!
-const jioSearch = searchWhatsAppMessages(mockWs, { queries: ['recharge', 'plan', 'expires', 'jio'] });
-assert(jioSearch.results.some((r) => r.chatName === 'MyJio'), 'Must find MyJio recharge plan');
-assert(!jioSearch.results.some((r) => r.chatName === 'Secret Archived'), 'NEVER read archived chats');
-assert(!jioSearch.results.some((r) => r.chatName === 'Blocked Person'), 'NEVER read blocked chats');
+// 4. Default search strictly EXCLUDES promo & archived; explicit flags opt in cleanly!
+const defaultSearchNoPromo = searchWhatsAppMessages(mockWs, { queries: ['recharge', 'plan', 'expires', 'jio'] });
+assert(!defaultSearchNoPromo.results.some((r) => r.chatName === 'MyJio'), 'Default search must exclude promo/service chats');
+assert(!defaultSearchNoPromo.results.some((r) => r.chatName === 'Secret Archived'), 'NEVER read archived chats by default');
+assert(!defaultSearchNoPromo.results.some((r) => r.chatName === 'Blocked Person'), 'NEVER read blocked chats');
 
-const paySearch = searchWhatsAppMessages(mockWs, { queries: ['payment', 'credited', 'upi'] });
-assert(paySearch.results.some((r) => r.chatName === 'HDFC Bank'), 'Must find HDFC Bank credited payment');
+const jioSearch = searchWhatsAppMessages(mockWs, {
+  queries: ['recharge', 'plan', 'expires', 'jio'],
+  includePromotional: true,
+});
+assert(jioSearch.results.some((r) => r.chatName === 'MyJio'), 'Explicit includePromotional=true must find MyJio recharge plan');
+assert(!jioSearch.results.some((r) => r.chatName === 'Secret Archived'), 'Still exclude archived unless includeArchived=true');
+
+const archSearch = searchWhatsAppMessages(mockWs, {
+  queries: ['secret', 'recharge', 'payment'],
+  includeArchived: true,
+});
+assert(archSearch.results.some((r) => r.chatName === 'Secret Archived'), 'Explicit includeArchived=true MUST crawl archived chats');
+assert(!archSearch.results.some((r) => r.chatName === 'Blocked Person'), 'Blocked chats must stay blocked even with includeArchived=true');
+
+const paySearch = searchWhatsAppMessages(mockWs, {
+  queries: ['payment', 'credited', 'upi'],
+  includePromotional: true,
+});
+assert(paySearch.results.some((r) => r.chatName === 'HDFC Bank'), 'Must find HDFC Bank credited payment with includePromotional=true');
 
 // 5. Phonebook lookup resolves 'Pavana' -> 'paaavz' thread + redacts exposed OpenAI key!
 const pavanaThread = readWhatsAppThread(mockWs, { chatIdOrNameOrPhone: 'Pavana' });
@@ -400,7 +419,79 @@ async function verifyNewPerisclawTools() {
     'buildGoogleConnectUrl must carry valid signed tenant token'
   );
 
-  console.log(`ALL 13 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+  // 14. Real-world Indian Promo Filter (JioMart template, Bajaj Finance EMI, Star Health) + Opt-In Archive + Proactive Brief/Pulse
+  const promoCases: ClawWorkspace['chats'] = [
+    {
+      id: '917977079770',
+      name: '+917977079770',
+      phone: '917977079770',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      isBusinessTemplate: true,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: '[Template message]',
+      lastTimestamp: nowIso,
+      messages: [{ id: 'jm1', direction: 'inbound', body: '[Template message]', isBusinessTemplate: true, timestamp: nowIso }],
+    },
+    {
+      id: '917666330044',
+      name: '+917666330044',
+      phone: '917666330044',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'Card Update! Dear Customer, your Insta EMI Card details are successfully updated. Ref ID: 166818408',
+      lastTimestamp: nowIso,
+      messages: [{ id: 'bf1', direction: 'inbound', body: 'Card Update! Dear Customer, your Insta EMI Card details are successfully updated. Ref ID: 166818408', timestamp: nowIso }],
+    },
+    {
+      id: '918925996237',
+      name: '+918925996237',
+      phone: '918925996237',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'Your Star Health Insurance quote is ready for your review. Tap below to review. Team STAR Health',
+      lastTimestamp: nowIso,
+      messages: [{ id: 'sh1', direction: 'inbound', body: 'Your Star Health Insurance quote is ready for your review. Tap below to review. Team STAR Health', timestamp: nowIso }],
+    },
+  ];
+  for (const pc of promoCases) {
+    assert(isPromotionalChat(pc, '919380815125'), `Promo bot must be filtered: ${pc.id} (${pc.lastMessage})`);
+  }
+
+  mockWs.chats.push(...promoCases);
+  const allClean = listRecentWhatsAppChats(mockWs, { filter: 'all' });
+  assert(!allClean.chats.some((c) => c.chatId === '917977079770' || c.chatId === '917666330044' || c.chatId === '918925996237'), 'listRecentWhatsAppChats(all) must exclude JioMart/Bajaj/Star Health');
+  assert(!allClean.chats.some((c) => c.chatName === 'Secret Archived'), 'listRecentWhatsAppChats(all) must exclude archived');
+
+  const archivedOnly = listRecentWhatsAppChats(mockWs, { filter: 'archived' });
+  assert(archivedOnly.chats.some((c) => c.chatName === 'Secret Archived'), 'listRecentWhatsAppChats(archived) must list archived when explicitly asked');
+
+  const archThreadBlockedByDefault = readWhatsAppThread(mockWs, { chatIdOrNameOrPhone: 'Secret Archived' });
+  assert(!archThreadBlockedByDefault.found && archThreadBlockedByDefault.existsInArchived === true, 'readWhatsAppThread must ignore archived by default and set existsInArchived');
+  const archThreadOptIn = readWhatsAppThread(mockWs, { chatIdOrNameOrPhone: 'Secret Archived', includeArchived: true });
+  assert(archThreadOptIn.found && archThreadOptIn.archived === true, 'readWhatsAppThread(includeArchived:true) must crawl archived chat');
+
+  // Verify proactive Morning Brief & Smart Hourly Pulse strictly exclude promo & archived chats (deterministic path without live OpenAI call)
+  const savedKey = process.env.OPENAI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  const brief = await generatePerisclawBriefing({ state: mockWs, userId: 'owner', kind: 'morning' });
+  assert(brief.text.includes('paaavz') && !brief.text.includes('Star Health') && !brief.text.includes('Insta EMI') && !brief.text.includes('Secret Archived'), 'Morning brief must include human Pavana and exclude promo/archived: ' + brief.text);
+
+  const pulse1 = await generateSmartHourlyPulse({ state: mockWs, userId: 'owner' });
+  assert(pulse1.shouldSend && Boolean(pulse1.text?.includes('paaavz')) && !pulse1.text?.includes('Star Health') && !pulse1.text?.includes('Secret Archived'), 'First hourly pulse must notify about fresh human chat only');
+  const pulse2 = await generateSmartHourlyPulse({ state: mockWs, userId: 'owner' });
+  assert(!pulse2.shouldSend, 'Second hourly pulse with no new messages must stay silent (zero spam)');
+  if (savedKey) process.env.OPENAI_API_KEY = savedKey;
+
+  console.log(`ALL 14 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
 }
 
 verifyNewPerisclawTools().catch((err) => {

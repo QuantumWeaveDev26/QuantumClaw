@@ -4,6 +4,7 @@ import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
 import { disconnectGoogleAccount, sendGmailMessage } from '@/lib/google-workspace';
+import { isBusinessLeadAlertChat, isPromotionalChat } from '@/lib/promo-filter';
 import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 import {
   AssistantSkill,
@@ -515,6 +516,36 @@ export async function POST(req: NextRequest) {
           ok: true,
           disconnectedEmail: previousEmail || null,
           workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'reclassify_promos': {
+        const ownerDigits = (state.settings.ownerPhone || '').replace(/[^\d]/g, '');
+        let markedPromo = 0;
+        let activeHuman = 0;
+        for (const chat of state.chats || []) {
+          if (chat.archived) {
+            chat.triage = 'later';
+            continue;
+          }
+          if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
+            chat.isPromotional = false;
+            activeHuman++;
+          } else if (isPromotionalChat(chat, ownerDigits)) {
+            chat.isPromotional = true;
+            chat.triage = 'later';
+            markedPromo++;
+          } else {
+            chat.isPromotional = false;
+            activeHuman++;
+          }
+        }
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          markedPromo,
+          activeHuman,
           stats: buildWorkspaceStats(state),
         });
       }

@@ -170,6 +170,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, result.ok ? 200 : 503, result);
     }
 
+    if (method === 'POST' && pathname === '/fetch-chat-history') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.fetchChatHistoryOnDemand(body.phone || body.chatId, body.count || 50);
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
     if (method === 'POST' && pathname === '/run-briefing-now') {
       const autoParam = body.automationId ? `&automationId=${encodeURIComponent(body.automationId)}` : '';
       const r = await fetch(

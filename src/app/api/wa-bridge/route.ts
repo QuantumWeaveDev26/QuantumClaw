@@ -16,6 +16,7 @@ const ALLOWED_POST_ACTIONS = new Set([
   'send-batch',
   'sync-chats',
   'sync-chat',
+  'fetch-chat-history',
   'run-briefing-now',
 ]);
 

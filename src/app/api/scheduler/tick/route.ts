@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, listAllTenantIds, saveWorkspace } from '@/lib/store';
 import { sanitizeUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend, runQuantumClawAgent } from '@/lib/agent-brain';
+import { generatePerisclawBriefing, generateSmartHourlyPulse } from '@/lib/proactive-briefing';
 import {
   formatPerisclawDraftCard,
   isMetaCloudConfigured,
@@ -66,13 +67,25 @@ async function deliverProactiveToOwner(
   return { ok: false, error: bRes.error || 'Proactive delivery failed' };
 }
 
+function parseHmToMinutes(hm?: string): number | null {
+  const m = String(hm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
 export async function POST(req: NextRequest) {
   const forceBriefing = req.nextUrl.searchParams.get('forceBriefing') === '1';
+  const forcePulse = req.nextUrl.searchParams.get('forcePulse') === '1';
+  const briefingKindParam = req.nextUrl.searchParams.get('kind') as 'morning' | 'evening' | 'weekly' | null;
   const automationIdParam = req.nextUrl.searchParams.get('automationId') || '';
   const singleUserIdParam = req.nextUrl.searchParams.get('userId') || req.headers.get('x-qone-user-id') || '';
 
   const tenantIds = singleUserIdParam ? [sanitizeUserId(singleUserIdParam)] : listAllTenantIds();
   const ist = getIstClock();
+  const nowMinutesIst = parseHmToMinutes(ist.timeStr) ?? 0;
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
   const allActions: string[] = [];
@@ -85,7 +98,8 @@ export async function POST(req: NextRequest) {
     let mutated = false;
     const actions: string[] = [];
 
-    // 1. Run scheduled (or forced) Automations & Briefings via Qone (+91 91879 51540)
+    // 1. Run scheduled (or forced) Automations & Perisclaw Briefings with a resilient 45-min catch-up window
+    //    (NEVER misses 08:00 AM or 20:00 PM due to timer drift or container restarts!)
     for (const auto of state.automations || []) {
       const isForcedTarget =
         forceBriefing &&
@@ -93,40 +107,101 @@ export async function POST(req: NextRequest) {
           ? auto.id === automationIdParam
           : auto.type === 'morning_briefing' || state.automations[0]?.id === auto.id);
 
+      const schedMin = parseHmToMinutes(auto.scheduleTimeIst);
+      const isWithinWindow =
+        schedMin !== null && nowMinutesIst >= schedMin && nowMinutesIst <= schedMin + 45;
+
       const isScheduledDue =
         auto.active &&
         auto.lastRunDateIst !== ist.dateStr &&
         (!Array.isArray(auto.days) || auto.days.length === 0 || auto.days.includes(ist.day)) &&
-        auto.scheduleTimeIst === ist.timeStr;
+        isWithinWindow;
 
       if (!isForcedTarget && !isScheduledDue) continue;
 
-      const agentRes = await runQuantumClawAgent({
-        state,
-        userId,
-        prompt: auto.prompt || 'morning briefing',
-        senderName: state.settings.ownerName,
-        senderPhone: ownerPhone,
-        source: 'automation',
-      });
+      let replyText = '';
+      if (auto.type === 'morning_briefing' || auto.type === 'commitment_digest') {
+        const lowerName = (auto.name || '').toLowerCase();
+        const kind: 'morning' | 'evening' | 'weekly' =
+          briefingKindParam ||
+          (auto.type === 'morning_briefing' || lowerName.includes('morning')
+            ? 'morning'
+            : lowerName.includes('week')
+              ? 'weekly'
+              : 'evening');
+        const brief = await generatePerisclawBriefing({ state, userId, kind });
+        replyText = brief.text;
+      } else {
+        const agentRes = await runQuantumClawAgent({
+          state,
+          userId,
+          prompt: auto.prompt || 'morning briefing',
+          senderName: state.settings.ownerName,
+          senderPhone: ownerPhone,
+          source: 'automation',
+        });
+        replyText = agentRes.reply;
+      }
 
       const targets =
         Array.isArray(auto.targetPhones) && auto.targetPhones.length > 0
           ? auto.targetPhones
           : [ownerPhone];
 
+      let anyDelivered = false;
       for (const rawTarget of targets) {
         const targetPhone = String(rawTarget || '').replace(/[^\d]/g, '');
-        if (!targetPhone) continue;
-        const sent = await deliverProactiveToOwner(targetPhone, agentRes.reply, userId);
+        if (!targetPhone || !replyText) continue;
+        const sent = await deliverProactiveToOwner(targetPhone, replyText, userId);
         if (sent.ok) {
+          anyDelivered = true;
           actions.push(`${userId}:briefing:${auto.name}->${targetPhone}(${sent.via})`);
         }
       }
 
-      auto.lastRunDateIst = ist.dateStr;
-      mutated = true;
+      if (anyDelivered) {
+        auto.lastRunDateIst = ist.dateStr;
+        if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+        state.agentHistory.push({
+          role: 'assistant',
+          text: replyText.slice(0, 2200),
+          time: nowIso,
+        });
+        if (state.agentHistory.length > 30) state.agentHistory = state.agentHistory.slice(-30);
+        mutated = true;
+      }
       if (forceBriefing) break;
+    }
+
+    // 1b. Perisclaw-Style Smart Daytime Hourly Pulse (09:30–19:30 IST, silent if nothing new!)
+    const pulseEnabled = state.settings.hourlyPulseEnabled !== false;
+    const pulseIntervalMin = Math.max(30, Math.min(240, Number(state.settings.hourlyPulseIntervalMinutes) || 60));
+    const isWorkingHoursIst = nowMinutesIst >= 9 * 60 + 30 && nowMinutesIst <= 19 * 60 + 30;
+    const lastPulseMs = state.lastHourlyPulseAt ? Date.parse(state.lastHourlyPulseAt) : 0;
+    const isPulseDue =
+      forcePulse || (pulseEnabled && isWorkingHoursIst && nowMs - lastPulseMs >= pulseIntervalMin * 60_000);
+
+    if (isPulseDue) {
+      state.lastHourlyPulseAt = nowIso;
+      mutated = true;
+      const pulse = await generateSmartHourlyPulse({ state, userId, force: forcePulse });
+      if (pulse.shouldSend && pulse.text) {
+        const sent = await deliverProactiveToOwner(ownerPhone, pulse.text, userId);
+        if (sent.ok) {
+          if (pulse.stagedDraft) {
+            pulse.stagedDraft.metaMessageId = sent.messageId;
+            pulse.stagedDraft.notifiedAt = nowIso;
+          }
+          if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+          state.agentHistory.push({
+            role: 'assistant',
+            text: pulse.text.slice(0, 2200),
+            time: nowIso,
+          });
+          if (state.agentHistory.length > 30) state.agentHistory = state.agentHistory.slice(-30);
+          actions.push(`${userId}:hourly_pulse:${pulse.notifiedCount}items(${sent.via})`);
+        }
+      }
     }
 
     // 2. Smart Escalating Missions (auto-archive past endDate, escalate after 2+ unanswered nudges)

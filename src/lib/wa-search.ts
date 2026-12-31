@@ -70,8 +70,10 @@ const STOP_WORDS = new Set([
   'who',
 ]);
 
-function getAccessibleChats(state: ClawWorkspace): ClawChat[] {
-  return (state.chats || []).filter((c) => Boolean(c) && c.permission !== 'blocked' && !c.archived);
+function getAccessibleChats(state: ClawWorkspace, includeArchived = false): ClawChat[] {
+  return (state.chats || []).filter(
+    (c) => Boolean(c) && c.permission !== 'blocked' && (includeArchived || !c.archived)
+  );
 }
 
 function getBlockedOrArchivedChatIds(state: ClawWorkspace): Set<string> {
@@ -275,6 +277,7 @@ export function searchWhatsAppMessages(
   params: {
     queries: string[];
     includePromotional?: boolean;
+    includeArchived?: boolean;
     senderFilter?: string;
     phoneFilter?: string;
     direction?: 'all' | 'inbound' | 'outbound';
@@ -284,7 +287,8 @@ export function searchWhatsAppMessages(
     maxMessagesPerChat?: number;
   }
 ): SearchWhatsAppResult {
-  const includePromotional = params.includePromotional ?? true;
+  const includePromotional = params.includePromotional ?? false;
+  const includeArchived = params.includeArchived ?? false;
   const direction = params.direction ?? 'all';
   const maxChats = Math.min(Math.max(1, params.maxChats ?? 10), 30);
   const maxMessagesPerChat = Math.min(Math.max(1, params.maxMessagesPerChat ?? 5), 20);
@@ -300,7 +304,7 @@ export function searchWhatsAppMessages(
   const expandedQueries = buildExpandedQueries(params.queries || []);
   const { phoneToName } = buildPhonebookMaps(state);
 
-  const accessibleChats = getAccessibleChats(state);
+  const accessibleChats = getAccessibleChats(state, includeArchived);
   const nowMs = Date.now();
   const scoredResults: SearchChatResult[] = [];
 
@@ -554,6 +558,8 @@ export interface ReadThreadResult {
   triage?: TriageBucket;
   totalMessages?: number;
   returnedMessages?: number;
+  archived?: boolean;
+  existsInArchived?: boolean;
   messages?: ReadThreadMessage[];
   suggestions?: Array<{ chatId: string; chatName: string; phone: string }>;
 }
@@ -564,11 +570,13 @@ export function readWhatsAppThread(
     chatIdOrNameOrPhone: string;
     limit?: number;
     searchWithin?: string;
+    includeArchived?: boolean;
   }
 ): ReadThreadResult {
   const rawQuery = String(params.chatIdOrNameOrPhone || '').trim();
   const limit = Math.min(Math.max(1, params.limit ?? 30), 80);
-  const accessible = getAccessibleChats(state);
+  const includeArchived = Boolean(params.includeArchived);
+  const accessible = getAccessibleChats(state, includeArchived);
   const { phoneToName } = buildPhonebookMaps(state);
   const ownerName = state.settings.ownerName || 'You';
   const ownerPhone = state.settings.ownerPhone || '';
@@ -651,9 +659,19 @@ export function readWhatsAppThread(
         chatName: chat.name,
         phone: chat.phone || '',
       }));
+    const existsInArchived =
+      !includeArchived &&
+      (state.chats || []).some(
+        (c) =>
+          Boolean(c.archived) &&
+          c.permission !== 'blocked' &&
+          ((c.name || '').toLowerCase().includes(qLower) ||
+            (qLast10.length >= 7 && last10(c.phone || c.id).endsWith(qLast10)))
+      );
     return {
       found: false,
       query: rawQuery,
+      ...(existsInArchived ? { existsInArchived: true } : {}),
       suggestions,
     };
   }
@@ -696,6 +714,7 @@ export function readWhatsAppThread(
       : {}),
     phone: bestChat.phone || '',
     isGroup: Boolean(bestChat.isGroup),
+    ...(bestChat.archived ? { archived: true } : {}),
     isPromotional: isPromotionalChat(bestChat, ownerPhone),
     isTransactional: isTransactionalServiceChat(bestChat),
     triage: bestChat.triage,
@@ -733,7 +752,8 @@ export interface RecentChatSummary {
 export function listRecentWhatsAppChats(
   state: ClawWorkspace,
   params: {
-    filter?: 'all' | 'needs_you' | 'waiting' | 'later' | 'groups' | 'transactional_and_promo';
+    filter?: 'all' | 'needs_you' | 'waiting' | 'later' | 'groups' | 'transactional_and_promo' | 'archived';
+    includeArchived?: boolean;
     dateFromIso?: string;
     dateToIso?: string;
     limit?: number;
@@ -745,21 +765,29 @@ export function listRecentWhatsAppChats(
   chats: RecentChatSummary[];
 } {
   const filter = params.filter ?? 'all';
+  const includeArchived = Boolean(params.includeArchived) || filter === 'archived';
   const limit = Math.min(Math.max(1, params.limit ?? 25), 100);
   const fromMs = parseDateBound(params.dateFromIso, 'from');
   const toMs = parseDateBound(params.dateToIso, 'to');
   const ownerPhone = state.settings.ownerPhone || '';
 
-  const accessible = getAccessibleChats(state);
+  const accessible = getAccessibleChats(state, includeArchived);
   const matching: RecentChatSummary[] = [];
 
   for (const chat of accessible) {
     const isPromo = isPromotionalChat(chat, ownerPhone);
     const isTrans = isTransactionalServiceChat(chat);
 
+    if (filter === 'archived') {
+      if (!chat.archived) continue;
+    } else if (!includeArchived && chat.archived) {
+      continue;
+    }
+
+    if (filter === 'all' && isPromo) continue;
     if (filter === 'needs_you' && (chat.triage !== 'needs_you' || isPromo)) continue;
     if (filter === 'waiting' && (chat.triage !== 'waiting' || isPromo)) continue;
-    if (filter === 'later' && chat.triage !== 'later') continue;
+    if (filter === 'later' && (chat.triage !== 'later' || isPromo)) continue;
     if (filter === 'groups' && !chat.isGroup) continue;
     if (filter === 'transactional_and_promo' && !isPromo && !isTrans) continue;
 
