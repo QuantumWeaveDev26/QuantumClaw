@@ -1563,18 +1563,27 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       const unit = daysMatch[2].toLowerCase();
       daysBack = unit.startsWith('month') ? n * 31 : unit.startsWith('week') ? n * 7 : n;
     }
-    const matchedChat = (state.chats || []).find(
-      (c) =>
-        !c.archived &&
-        c.name &&
-        c.name.length >= 3 &&
-        cleanPrompt.toLowerCase().includes(c.name.toLowerCase())
-    );
-    const digest = buildWhatsAppHistoryDigest(state, {
+    const promptLower = cleanPrompt.toLowerCase();
+    const matchedChat = [...(state.chats || [])]
+      .filter((c) => {
+        if (c.archived || !c.name) return false;
+        const n = c.name.trim().toLowerCase();
+        if (n.length < 4) return false;
+        const escaped = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(promptLower);
+      })
+      .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))[0];
+    let digest = buildWhatsAppHistoryDigest(state, {
       daysBack: Math.min(365, Math.max(7, daysBack)),
       chatNameOrPhone: matchedChat?.name,
       maxChats: matchedChat ? 1 : 8,
     });
+    if (digest.chats.length === 0 && matchedChat) {
+      digest = buildWhatsAppHistoryDigest(state, {
+        daysBack: Math.min(365, Math.max(7, daysBack)),
+        maxChats: 8,
+      });
+    }
     if (digest.chats.length > 0) {
       const lines: string[] = [
         `*WhatsApp History Digest* (${digest.dateRangeIst})`,
