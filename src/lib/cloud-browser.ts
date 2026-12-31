@@ -725,6 +725,68 @@ export async function browserReadPage(userId: string): Promise<BrowserPageSnapsh
   }
 }
 
+async function pickBestVisibleMatch(
+  locator: ReturnType<Page['locator']>
+): Promise<{ loc: ReturnType<Page['locator']>; inMain: boolean } | null> {
+  const total = Math.min(await locator.count().catch(() => 0), 12);
+  if (total === 0) return null;
+
+  let fallbackNav: ReturnType<Page['locator']> | null = null;
+
+  for (let i = 0; i < total; i++) {
+    const candidate = locator.nth(i);
+    const visible = await candidate.isVisible().catch(() => false);
+    if (!visible) continue;
+
+    const meta = await candidate
+      .evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        if (
+          rect.width < 4 ||
+          rect.height < 4 ||
+          style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          Number(style.opacity) === 0
+        ) {
+          return null;
+        }
+        const inNav = Boolean(el.closest('header, nav, footer')) || rect.top < 110;
+        return { inNav };
+      })
+      .catch(() => null);
+
+    if (!meta) continue;
+    if (!meta.inNav) {
+      return { loc: candidate, inMain: true };
+    }
+    if (!fallbackNav) {
+      fallbackNav = candidate;
+    }
+  }
+
+  return fallbackNav ? { loc: fallbackNav, inMain: false } : null;
+}
+
+async function clickLocatorReliably(
+  page: Page,
+  loc: ReturnType<Page['locator']>,
+  label: string
+): Promise<{ ok: true; clicked: string } | null> {
+  await loc.scrollIntoViewIfNeeded({ timeout: 2500 }).catch(() => {});
+  try {
+    await loc.click({ timeout: 2500 });
+    return { ok: true, clicked: label };
+  } catch {
+    const box = await loc.boundingBox().catch(() => null);
+    if (box && box.width >= 4 && box.height >= 4) {
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      return { ok: true, clicked: `${label}:box` };
+    }
+    return null;
+  }
+}
+
 async function performSmartClickOnPage(
   page: Page,
   cleanTarget: string,
@@ -748,64 +810,71 @@ async function performSmartClickOnPage(
 
   for (const variant of targetVariants) {
     const strategies: Array<{ label: string; find: () => ReturnType<Page['locator']> }> = [
-      { label: `radio["${variant}"]`, find: () => page.getByRole('radio', { name: variant }).first() },
-      { label: `tab["${variant}"]`, find: () => page.getByRole('tab', { name: variant }).first() },
-      { label: `button[exact="${variant}"]`, find: () => page.getByRole('button', { name: variant, exact: true }).first() },
-      { label: `link[exact="${variant}"]`, find: () => page.getByRole('link', { name: variant, exact: true }).first() },
-      { label: `text[exact="${variant}"]`, find: () => page.getByText(variant, { exact: true }).first() },
-      { label: `button["${variant}"]`, find: () => page.getByRole('button', { name: variant }).first() },
-      { label: `link["${variant}"]`, find: () => page.getByRole('link', { name: variant }).first() },
-      { label: `text["${variant}"]`, find: () => page.getByText(variant).first() },
-      { label: `selector(${variant})`, find: () => page.locator(variant).first() },
+      { label: `radio["${variant}"]`, find: () => page.getByRole('radio', { name: variant }) },
+      { label: `tab["${variant}"]`, find: () => page.getByRole('tab', { name: variant }) },
+      { label: `button[exact="${variant}"]`, find: () => page.getByRole('button', { name: variant, exact: true }) },
+      { label: `link[exact="${variant}"]`, find: () => page.getByRole('link', { name: variant, exact: true }) },
+      { label: `text[exact="${variant}"]`, find: () => page.getByText(variant, { exact: true }) },
+      { label: `button["${variant}"]`, find: () => page.getByRole('button', { name: variant }) },
+      { label: `link["${variant}"]`, find: () => page.getByRole('link', { name: variant }) },
+      { label: `text["${variant}"]`, find: () => page.getByText(variant) },
+      { label: `selector(${variant})`, find: () => page.locator(variant) },
     ];
 
+    let navFallback: { loc: ReturnType<Page['locator']>; label: string } | null = null;
+
+    // Pass 1: Prefer VISIBLE matches inside main content/sidebar (skips hidden mobile DOM clones & top header links!)
     for (const strategy of strategies) {
       try {
-        const loc = strategy.find();
-        const count = await loc.count();
-        if (count === 0) continue;
-
-        await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
-
-        // If this text node lives inside a card/row that has a radio input or clickable card container,
-        // click the radio input / clickable ancestor OR click center coords so React onClick handlers ALWAYS fire!
-        try {
-          await loc.click({ timeout: 6000 });
-          return { ok: true, clicked: strategy.label };
-        } catch {
-          // Try clicking the bounding box center (bypasses transparent overlay / custom radio styling)
-          const box = await loc.boundingBox().catch(() => null);
-          if (box && box.width > 0 && box.height > 0) {
-            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-            return { ok: true, clicked: `${strategy.label}:box` };
-          }
+        const picked = await pickBestVisibleMatch(strategy.find());
+        if (!picked) continue;
+        if (picked.inMain) {
+          const clicked = await clickLocatorReliably(page, picked.loc, strategy.label);
+          if (clicked) return clicked;
+        } else if (!navFallback) {
+          navFallback = { loc: picked.loc, label: strategy.label };
         }
       } catch {
         // try next strategy
       }
     }
 
-    // Final DOM fallback: find any element containing `variant` text, walk up to its clickable card/radio, and click it!
+    // Pass 2: DOM fallback for visible SPA cards/radio items in main content (skips hidden elements!)
     const domClicked = await page
       .evaluate((needle: string) => {
         const lower = needle.toLowerCase();
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
-        let best: HTMLElement | null = null;
-        let bestLen = Infinity;
+        let bestMain: HTMLElement | null = null;
+        let bestMainLen = Infinity;
+        let bestNav: HTMLElement | null = null;
+        let bestNavLen = Infinity;
+
         while (walker.nextNode()) {
           const el = walker.currentNode as HTMLElement;
           const rect = el.getBoundingClientRect();
           if (rect.width < 4 || rect.height < 4) continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+            continue;
+          }
           const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
           if (!txt || txt.length > 260) continue;
-          if (txt.toLowerCase().includes(lower) && txt.length < bestLen) {
-            best = el;
-            bestLen = txt.length;
+          if (!txt.toLowerCase().includes(lower)) continue;
+
+          const inNav = Boolean(el.closest('header, nav, footer')) || rect.top < 110;
+          if (!inNav && txt.length < bestMainLen) {
+            bestMain = el;
+            bestMainLen = txt.length;
+          } else if (inNav && txt.length < bestNavLen) {
+            bestNav = el;
+            bestNavLen = txt.length;
           }
         }
+
+        const best = bestMain || bestNav;
         if (!best) return null;
 
-        // Walk up up to 5 ancestors looking for a radio/button/pointer card
+        // Walk up up to 6 ancestors looking for a visible radio/button/pointer card
         let clickable: HTMLElement = best;
         let cur: HTMLElement | null = best;
         for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
@@ -814,8 +883,11 @@ async function performSmartClickOnPage(
           const cursor = window.getComputedStyle(cur).cursor;
           const radioInside = cur.querySelector('input[type="radio"], [role="radio"]') as HTMLElement | null;
           if (radioInside) {
-            clickable = radioInside;
-            break;
+            const rr = radioInside.getBoundingClientRect();
+            if (rr.width >= 4 && rr.height >= 4) {
+              clickable = radioInside;
+              break;
+            }
           }
           if (
             tag === 'button' ||
@@ -838,11 +910,16 @@ async function performSmartClickOnPage(
       .catch(() => null);
 
     if (domClicked) {
-      // Also dispatch real mouse click at the card center in case framework listens to pointer/mouse events
       if (domClicked.x > 0 && domClicked.y > 0) {
         await page.mouse.click(domClicked.x, domClicked.y).catch(() => {});
       }
       return { ok: true, clicked: `dom_card("${variant}")` };
+    }
+
+    // Pass 3: Fall back to visible navbar/footer match only if nothing matched in main content
+    if (navFallback) {
+      const clicked = await clickLocatorReliably(page, navFallback.loc, `${navFallback.label}:nav`);
+      if (clicked) return clicked;
     }
   }
 
