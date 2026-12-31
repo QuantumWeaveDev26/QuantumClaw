@@ -94,6 +94,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
   let currentQrString = null;
   let currentQrPng = null;
   let qrCapturedAt = null;
+  let sawQrThisCycle = false;
   let lastSyncAt = null;
   let lastActivityAt = null;
   let lastError = null;
@@ -829,6 +830,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
+          sawQrThisCycle = true;
           currentQrString = qr;
           currentQrPng = await QRCode.toBuffer(qr, {
             type: 'png',
@@ -843,6 +845,8 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         }
 
         if (connection === 'open') {
+          const wasFreshQrScan = sawQrThisCycle;
+          sawQrThisCycle = false;
           waLoggedIn = true;
           waState = 'logged_in';
           currentQrString = null;
@@ -852,6 +856,19 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
           consecutiveCloseCount = 0;
           lastActivityAt = new Date().toISOString();
           log(`Connected natively as ${currentSock?.user?.id || 'linked device'}!`);
+
+          if (wasFreshQrScan) {
+            const linkedDigits = String(currentSock?.user?.id || '').split(':')[0].replace(/[^\d]/g, '');
+            fetchJson(`${appBaseUrl}/api/wa-bridge/welcome`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-qone-user-id': userId,
+                'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
+              },
+              body: JSON.stringify({ phone: linkedDigits }),
+            }).catch(() => {});
+          }
 
           fetchGroupSubjectsInBackground().catch(() => {});
           setTimeout(() => {
