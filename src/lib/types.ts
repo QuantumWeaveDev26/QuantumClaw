@@ -317,6 +317,26 @@ export interface UsageMetrics {
   last7Days: { dateIst: string; turns: number }[];
 }
 
+export interface MobileDeviceRecord {
+  id: string;
+  platform: 'android' | 'web_push';
+  deviceName?: string;
+  appVersion?: string;
+  pushToken?: string;
+  registeredAt: string;
+  lastSeenAt: string;
+}
+
+export interface MobileAppPrefs {
+  biometricLockEnabled?: boolean;
+  notifyApprovals?: boolean;
+  notifyDeadlines?: boolean;
+  notifySecrets?: boolean;
+  notifyUrgentChats?: boolean;
+  quietHoursStartIst?: string; // e.g. "22:00"
+  quietHoursEndIst?: string; // e.g. "07:30"
+}
+
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
@@ -331,6 +351,8 @@ export interface ClawWorkspace {
   teamDirectory?: TeamMemberRole[];
   n8nWorkflows?: N8nWorkflowSkill[];
   billing?: BillingProfile;
+  mobileDevices?: MobileDeviceRecord[];
+  mobilePrefs?: MobileAppPrefs;
   syncedMeetDriveFileIds?: string[];
   lastMeetSyncAt?: string;
   proactiveSuggestedChatKeys?: string[];

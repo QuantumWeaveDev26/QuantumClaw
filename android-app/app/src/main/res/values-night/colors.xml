@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="qone_bg">@color/qone_obsidian_deep</color>
+    <color name="qone_nav_bg">@color/qone_obsidian</color>
+    <color name="qone_nav_divider">@color/qone_border_dark</color>
+    <color name="qone_nav_indicator">@color/qone_emerald_container_dark</color>
+    <color name="qone_nav_inactive">@color/qone_text_muted_dark</color>
+    <color name="qone_card_bg">@color/qone_obsidian</color>
+    <color name="qone_card_stroke">@color/qone_border_dark</color>
+    <color name="qone_text_primary">@color/qone_text_primary_dark</color>
+    <color name="qone_text_secondary">@color/qone_text_muted_dark</color>
+</resources>

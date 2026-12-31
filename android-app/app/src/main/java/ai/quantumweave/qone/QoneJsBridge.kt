@@ -1,0 +1,97 @@
+package ai.quantumweave.qone
+
+import android.webkit.JavascriptInterface
+
+class QoneJsBridge(
+    private val host: HostCallbacks
+) {
+
+    interface HostCallbacks {
+        fun onTriggerVoiceInput()
+        fun onSetBiometricLock(enabled: Boolean): Boolean
+        fun onIsBiometricLockEnabled(): Boolean
+        fun onOpenExternalUrl(url: String)
+        fun onShareText(title: String, text: String)
+        fun onVibrateLight()
+        fun onSyncNotificationsNow()
+        fun onWebTabChanged(tab: String)
+        fun onGetPendingSharedFileInfo(): String
+    }
+
+    @JavascriptInterface
+    fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+    @JavascriptInterface
+    fun isAndroidApp(): Boolean = true
+
+    @JavascriptInterface
+    fun triggerVoiceInput() {
+        host.onTriggerVoiceInput()
+    }
+
+    @JavascriptInterface
+    fun requestVoiceInput() {
+        host.onTriggerVoiceInput()
+    }
+
+    @JavascriptInterface
+    fun setBiometricLock(enabled: Boolean): Boolean {
+        return host.onSetBiometricLock(enabled)
+    }
+
+    @JavascriptInterface
+    fun isBiometricLockEnabled(): Boolean {
+        return host.onIsBiometricLockEnabled()
+    }
+
+    @JavascriptInterface
+    fun isBiometricLocked(): Boolean {
+        return host.onIsBiometricLockEnabled()
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String) {
+        if (url.isNotBlank()) {
+            host.onOpenExternalUrl(url)
+        }
+    }
+
+    @JavascriptInterface
+    fun shareText(title: String, text: String) {
+        if (text.isNotBlank()) {
+            host.onShareText(title, text)
+        }
+    }
+
+    @JavascriptInterface
+    fun vibrateLight() {
+        host.onVibrateLight()
+    }
+
+    @JavascriptInterface
+    fun hapticFeedback() {
+        host.onVibrateLight()
+    }
+
+    @JavascriptInterface
+    fun hapticFeedback(style: String?) {
+        host.onVibrateLight()
+    }
+
+    @JavascriptInterface
+    fun syncNotificationsNow() {
+        host.onSyncNotificationsNow()
+    }
+
+    @JavascriptInterface
+    fun onActiveTabChanged(tab: String) {
+        if (tab.isNotBlank()) {
+            host.onWebTabChanged(tab)
+        }
+    }
+
+    @JavascriptInterface
+    fun getPendingSharedFileInfo(): String {
+        return host.onGetPendingSharedFileInfo()
+    }
+}

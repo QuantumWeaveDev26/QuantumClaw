@@ -1,18 +1,21 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   CornerDownLeft,
   Delete,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
+  KeyRound,
   Keyboard,
   Loader2,
   Lock,
@@ -20,6 +23,7 @@ import {
   Power,
   RefreshCw,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   X,
@@ -37,6 +41,16 @@ interface BrowserStatus {
   lastActivityAt: number | null;
   idleTimeoutMs: number;
   viewport: { width: number; height: number };
+}
+
+interface VaultLoginItem {
+  id: string;
+  alias: string;
+  origin: string;
+  username: string;
+  passwordMasked: string;
+  hasEncryptedSecret: boolean;
+  createdAt: string;
 }
 
 interface ClickRipple {
@@ -60,19 +74,19 @@ const QUICK_LAUNCH_SITES = [
     subtitle: 'Postpaid & broadband',
   },
   {
-    name: 'Vi (Vodafone Idea)',
-    url: 'https://www.myvi.in/',
-    subtitle: 'Vi plans & expiry',
+    name: 'IRCTC',
+    url: 'https://www.irctc.co.in/nget/train-search',
+    subtitle: 'Rail bookings & PNR',
   },
   {
-    name: 'ACT Fibernet',
-    url: 'https://selfcare.actcorp.in/',
-    subtitle: 'Broadband billing',
+    name: 'Zoho',
+    url: 'https://accounts.zoho.com/signin',
+    subtitle: 'CRM, Books & billing',
   },
   {
-    name: 'Google',
-    url: 'https://www.google.com',
-    subtitle: 'Search & web portals',
+    name: 'AWS Console',
+    url: 'https://console.aws.amazon.com/',
+    subtitle: 'Cloud & billing portal',
   },
   {
     name: 'LinkedIn',
@@ -81,12 +95,35 @@ const QUICK_LAUNCH_SITES = [
   },
 ];
 
+function normalizeOrigin(raw?: string | null): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 export default function LiveBrowserPage() {
   const [status, setStatus] = useState<BrowserStatus | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [customLaunchUrl, setCustomLaunchUrl] = useState('');
   const [quickTypeText, setQuickTypeText] = useState('');
   const [maskInput, setMaskInput] = useState(false);
+
+  const [vaultLogins, setVaultLogins] = useState<VaultLoginItem[]>([]);
+  const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
+  const [vaultBusyId, setVaultBusyId] = useState<string | null>(null);
+  const [vaultFeedback, setVaultFeedback] = useState<{
+    ok: boolean;
+    alias: string;
+    origin: string;
+    message: string;
+  } | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -102,10 +139,27 @@ export default function LiveBrowserPage() {
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const vaultMenuRef = useRef<HTMLDivElement | null>(null);
   const urlFocusedRef = useRef(false);
   const lastWheelAtRef = useRef(0);
   const lastObjectUrlRef = useRef<string | null>(null);
   const frameInFlightRef = useRef(false);
+
+  const fetchVaultLogins = useCallback(async () => {
+    try {
+      const res = await fetch('/api/workspace', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        workspace?: { vaultLogins?: VaultLoginItem[] };
+      };
+      if (data.ok && Array.isArray(data.workspace?.vaultLogins)) {
+        setVaultLogins(data.workspace.vaultLogins);
+      }
+    } catch {
+      // transient network error; ignore silently
+    }
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -154,11 +208,12 @@ export default function LiveBrowserPage() {
 
   useEffect(() => {
     void fetchStatus();
+    void fetchVaultLogins();
     const statusTimer = setInterval(() => {
       void fetchStatus();
     }, 3000);
     return () => clearInterval(statusTimer);
-  }, [fetchStatus]);
+  }, [fetchStatus, fetchVaultLogins]);
 
   useEffect(() => {
     if (!status?.active) return;
@@ -176,6 +231,24 @@ export default function LiveBrowserPage() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!vaultMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (vaultMenuRef.current && !vaultMenuRef.current.contains(e.target as Node)) {
+        setVaultMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setVaultMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [vaultMenuOpen]);
 
   const postAction = useCallback(
     async (payload: Record<string, unknown>, actionLabel?: string) => {
@@ -208,6 +281,7 @@ export default function LiveBrowserPage() {
         if (payload.action === 'close') {
           setFrameSrc(null);
           setUrlInput('');
+          setVaultFeedback(null);
         } else if (data.status?.active) {
           setTimeout(() => {
             void fetchFrame();
@@ -228,7 +302,67 @@ export default function LiveBrowserPage() {
     const clean = targetUrl.trim();
     if (!clean) return;
     setHandbackResult(null);
+    setVaultFeedback(null);
+    setVaultMenuOpen(false);
     await postAction({ action: 'open', url: clean }, 'open');
+  };
+
+  const handleVaultAutofill = async (entry: VaultLoginItem) => {
+    if (vaultBusyId) return;
+    setErrorMsg(null);
+    setVaultFeedback(null);
+    setVaultBusyId(entry.id);
+    setVaultMenuOpen(false);
+
+    try {
+      const res = await fetch('/api/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Use browser_vault_login to sign in with my saved vault login "${entry.alias}"`,
+          source: 'web_agent',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        reply?: string;
+        error?: string;
+      };
+
+      if (!res.ok || data.ok === false) {
+        setVaultFeedback({
+          ok: false,
+          alias: entry.alias,
+          origin: entry.origin,
+          message: data.error || 'Vault autofill could not complete. Verify you are on the exact login origin.',
+        });
+      } else {
+        setVaultFeedback({
+          ok: true,
+          alias: entry.alias,
+          origin: entry.origin,
+          message:
+            data.reply ||
+            `Vault credentials for "${entry.alias}" were decrypted in server memory and autofilled.`,
+        });
+      }
+
+      void fetchStatus();
+      void fetchFrame();
+      setTimeout(() => {
+        void fetchStatus();
+        void fetchFrame();
+      }, 850);
+    } catch (err) {
+      setVaultFeedback({
+        ok: false,
+        alias: entry.alias,
+        origin: entry.origin,
+        message: err instanceof Error ? err.message : 'Network error during Vault autofill.',
+      });
+    } finally {
+      setVaultBusyId(null);
+    }
   };
 
   const handleViewportClick = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -333,25 +467,43 @@ export default function LiveBrowserPage() {
 
   const isTakeover = Boolean(status?.awaitingHumanTakeover);
   const isActive = Boolean(status?.active);
+  const currentOrigin = useMemo(() => normalizeOrigin(status?.url), [status?.url]);
+
+  const sortedVaultEntries = useMemo(() => {
+    return [...vaultLogins]
+      .map((entry) => {
+        const entryOrigin = normalizeOrigin(entry.origin);
+        const originMatched = Boolean(
+          isActive && currentOrigin && entryOrigin && entryOrigin === currentOrigin
+        );
+        return { entry, entryOrigin, originMatched };
+      })
+      .sort((a, b) => Number(b.originMatched) - Number(a.originMatched));
+  }, [vaultLogins, isActive, currentOrigin]);
+
+  const matchedVaultEntries = useMemo(
+    () => sortedVaultEntries.filter((item) => item.originMatched),
+    [sortedVaultEntries]
+  );
 
   return (
-    <div className="min-h-screen bg-[#FAFAFA] text-[#111827] flex flex-col">
+    <div className="min-h-[100dvh] bg-[#FAFAFA] text-[#111827] flex flex-col">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#E5E7EB]">
-        <div className="max-w-[1400px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center gap-2 sm:gap-3">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#E5E7EB] pt-[env(safe-area-inset-top)]">
+        <div className="max-w-[1400px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center gap-2 sm:gap-2.5">
           {/* Back to /today */}
           <Link
             href="/today"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#374151] hover:text-[#111827] hover:bg-[#F3F4F6] border border-[#E5E7EB] transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium text-[#374151] hover:text-[#111827] hover:bg-[#F3F4F6] border border-[#E5E7EB] transition-colors shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             <span className="hidden sm:inline">Today</span>
           </Link>
 
           {/* Brand & Live Badge */}
           <div className="flex items-center gap-2 pr-1 shrink-0">
-            <div className="w-7 h-7 rounded-lg bg-[#111827] text-white flex items-center justify-center shadow-xs">
-              <Monitor className="w-4 h-4" />
+            <div className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-[#111827] text-white flex items-center justify-center shadow-xs">
+              <Monitor className="w-4 h-4 text-emerald-400" />
             </div>
             <div className="leading-tight hidden md:block">
               <div className="text-xs font-semibold text-[#111827] flex items-center gap-1.5">
@@ -375,7 +527,8 @@ export default function LiveBrowserPage() {
               onClick={() => void postAction({ action: 'back' }, 'back')}
               disabled={!isActive || busyAction !== null}
               title="Back"
-              className="p-2 rounded-lg border border-[#E5E7EB] text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              aria-label="Go back"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-[#E5E7EB] text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -384,7 +537,8 @@ export default function LiveBrowserPage() {
               onClick={() => void postAction({ action: 'reload' }, 'reload')}
               disabled={!isActive || busyAction !== null}
               title="Reload"
-              className="p-2 rounded-lg border border-[#E5E7EB] text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              aria-label="Reload page"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-[#E5E7EB] text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <RefreshCw className={`w-4 h-4 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />
             </button>
@@ -396,12 +550,15 @@ export default function LiveBrowserPage() {
               e.preventDefault();
               void handleOpenUrl(urlInput);
             }}
-            className="flex-1 min-w-[200px] flex items-center gap-1.5"
+            className="flex-1 min-w-[210px] flex items-center gap-1.5 order-last sm:order-none w-full sm:w-auto"
           >
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <Lock className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
                 value={urlInput}
                 onFocus={() => {
                   urlFocusedRef.current = true;
@@ -410,27 +567,191 @@ export default function LiveBrowserPage() {
                   urlFocusedRef.current = false;
                 }}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Enter URL (e.g. myjio.com, airtel.in, console.aws.amazon.com)..."
-                className="w-full pl-8 pr-3 py-1.5 text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-lg focus:outline-none focus:bg-white focus:border-[#111827] transition-colors"
+                placeholder="Enter URL (myjio.com, airtel.in, zoho.com, aws)..."
+                className="w-full min-h-[40px] pl-8 pr-3 py-1.5 text-base sm:text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-lg focus:outline-none focus:bg-white focus:border-[#111827] transition-colors"
               />
             </div>
             <button
               type="submit"
               disabled={!urlInput.trim() || busyAction === 'open'}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#111827] text-white hover:bg-[#1F2937] disabled:opacity-40 transition-colors shrink-0 inline-flex items-center gap-1.5"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#111827] text-white hover:bg-[#1F2937] disabled:opacity-40 transition-colors shrink-0 inline-flex items-center gap-1.5"
             >
               {busyAction === 'open' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
               Go
             </button>
           </form>
 
+          {/* AES-256 Origin-Locked Vault Autofill Dropdown */}
+          {vaultLogins.length > 0 && (
+            <div ref={vaultMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setVaultMenuOpen((open) => {
+                    const next = !open;
+                    if (next) void fetchVaultLogins();
+                    return next;
+                  });
+                }}
+                disabled={vaultBusyId !== null}
+                aria-expanded={vaultMenuOpen}
+                aria-haspopup="menu"
+                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all disabled:opacity-50 ${
+                  matchedVaultEntries.length > 0
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100 shadow-2xs'
+                    : 'bg-[#F8F9FA] border-[#E5E7EB] text-[#111827] hover:bg-[#F3F4F6]'
+                }`}
+              >
+                {vaultBusyId ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                ) : (
+                  <KeyRound
+                    className={`w-3.5 h-3.5 ${
+                      matchedVaultEntries.length > 0 ? 'text-emerald-600' : 'text-[#4B5563]'
+                    }`}
+                  />
+                )}
+                <span>Vault Autofill</span>
+                {matchedVaultEntries.length > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {matchedVaultEntries.length}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-[#E5E7EB] px-1.5 py-0.5 text-[10px] font-semibold text-[#374151]">
+                    {vaultLogins.length}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${vaultMenuOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {vaultMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-[min(360px,calc(100vw-24px))] rounded-2xl border border-[#E5E7EB] bg-white shadow-xl z-40 overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 bg-[#111827] text-white flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">AES-256 Browser Vault</div>
+                        <div className="text-[10px] text-slate-300 truncate">
+                          Origin-locked · decrypted only in server memory
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      {matchedVaultEntries.length > 0
+                        ? `${matchedVaultEntries.length} Matched`
+                        : 'Locked'}
+                    </span>
+                  </div>
+
+                  {currentOrigin && (
+                    <div className="px-3.5 py-2 bg-[#F8F9FA] border-b border-[#E5E7EB] text-[11px] text-[#4B5563] flex items-center gap-1.5">
+                      <Lock className="w-3 h-3 text-[#6B7280] shrink-0" />
+                      <span className="truncate">
+                        Active origin: <strong className="text-[#111827]">{currentOrigin}</strong>
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="max-h-[320px] overflow-y-auto divide-y divide-[#F3F4F6]">
+                    {sortedVaultEntries.map(({ entry, originMatched }) => {
+                      const isRowBusy = vaultBusyId === entry.id;
+                      const canAutofill = originMatched && entry.hasEncryptedSecret;
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`p-3 flex items-center justify-between gap-2.5 transition-colors ${
+                            originMatched ? 'bg-emerald-50/45' : 'bg-white hover:bg-[#FAFAFA]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-semibold text-[#111827] truncate">
+                                {entry.alias}
+                              </span>
+                              {originMatched ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                  Origin Matched
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-[#F3F4F6] border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-medium text-[#6B7280]">
+                                  Origin Locked
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#6B7280] truncate mt-0.5">
+                              {entry.origin}
+                            </div>
+                            <div className="text-[11px] text-[#4B5563] truncate mt-0.5">
+                              {entry.username} · <span className="font-mono">{entry.passwordMasked}</span>
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 flex items-center gap-1.5">
+                            {originMatched ? (
+                              <button
+                                type="button"
+                                disabled={!canAutofill || vaultBusyId !== null}
+                                onClick={() => void handleVaultAutofill(entry)}
+                                title={
+                                  entry.hasEncryptedSecret
+                                    ? `Autofill ${entry.alias} securely on ${entry.origin}`
+                                    : 'No encrypted password stored for this entry'
+                                }
+                                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-45 disabled:cursor-not-allowed transition-colors shadow-2xs"
+                              >
+                                {isRowBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                )}
+                                <span>{entry.hasEncryptedSecret ? 'Autofill' : 'No Secret'}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyAction === 'open'}
+                                onClick={() => void handleOpenUrl(entry.origin)}
+                                title={`Navigate to ${entry.origin} to unlock Origin-Locked Vault Autofill`}
+                                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-[#111827] disabled:opacity-40 transition-colors"
+                              >
+                                <ExternalLink className="w-3 h-3 text-[#6B7280]" />
+                                <span>Open</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="px-3.5 py-2 bg-[#FAFAFA] border-t border-[#E5E7EB] flex items-center justify-between text-[11px] text-[#6B7280]">
+                    <span>Passwords never enter chat or LLM logs.</span>
+                    <Link
+                      href="/today"
+                      onClick={() => setVaultMenuOpen(false)}
+                      className="font-semibold text-[#111827] hover:text-emerald-700 underline shrink-0 ml-2"
+                    >
+                      Manage
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Hand Back + Close Controls */}
-          <div className="flex items-center gap-2 ml-auto sm:ml-0 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 ml-auto sm:ml-0 shrink-0">
             <button
               type="button"
               onClick={() => void handleHandBack()}
               disabled={!isActive || busyAction === 'handback'}
-              className={`relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`min-h-[40px] relative inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                 isTakeover
                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/30 ring-2 ring-emerald-400/70 animate-pulse'
                   : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -441,7 +762,10 @@ export default function LiveBrowserPage() {
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               )}
-              <span>{busyAction === 'handback' ? 'Handing Back...' : 'Done — Hand Back to Qone'}</span>
+              <span className="hidden sm:inline">
+                {busyAction === 'handback' ? 'Handing Back...' : 'Done — Hand Back to Qone'}
+              </span>
+              <span className="sm:hidden">{busyAction === 'handback' ? 'Sending...' : 'Hand Back'}</span>
             </button>
 
             <button
@@ -449,9 +773,10 @@ export default function LiveBrowserPage() {
               onClick={() => void postAction({ action: 'close' }, 'close')}
               disabled={!isActive || busyAction === 'close'}
               title="Close Cloud Browser (0 MB RAM)"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#DC2626] bg-red-50/80 hover:bg-red-100 border border-red-200/80 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              aria-label="Close cloud browser"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#DC2626] bg-red-50/80 hover:bg-red-100 border border-red-200/80 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
-              <Power className="w-3.5 h-3.5" />
+              <Power className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               <span className="hidden lg:inline">Close</span>
             </button>
           </div>
@@ -459,7 +784,90 @@ export default function LiveBrowserPage() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1400px] w-full mx-auto px-3 sm:px-5 py-4 flex flex-col gap-3">
+      <main className="flex-1 max-w-[1400px] w-full mx-auto px-3 sm:px-5 py-3 sm:py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-col gap-3">
+        {/* Compact 1-Click Vault Autofill Pill Bar when current live URL matches saved Vault origin */}
+        {isActive && matchedVaultEntries.length > 0 && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <KeyRound className="w-3.5 h-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-emerald-950 flex items-center gap-1.5 flex-wrap">
+                  <span>AES-256 Browser Vault Ready</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white border border-emerald-300 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    Origin Matched
+                  </span>
+                </div>
+                <div className="text-[11px] text-emerald-800/85 truncate">
+                  {currentOrigin} · Password stays encrypted in server memory
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {matchedVaultEntries.map(({ entry }) => {
+                const isRowBusy = vaultBusyId === entry.id;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    disabled={!entry.hasEncryptedSecret || vaultBusyId !== null}
+                    onClick={() => void handleVaultAutofill(entry)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#111827] hover:bg-black text-white disabled:opacity-45 transition-colors shadow-xs"
+                  >
+                    {isRowBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                    )}
+                    <span>
+                      {isRowBusy ? `Autofilling ${entry.alias}...` : `Autofill ${entry.alias}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Vault Autofill Feedback Banner */}
+        {vaultFeedback && (
+          <div
+            className={`rounded-xl border px-4 py-3 shadow-2xs flex items-start justify-between gap-3 ${
+              vaultFeedback.ok
+                ? 'border-emerald-200 bg-white text-[#111827]'
+                : 'border-amber-200 bg-amber-50 text-amber-950'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {vaultFeedback.ok ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold flex items-center gap-2 flex-wrap">
+                  <span>
+                    Vault Autofill · {vaultFeedback.alias} ({vaultFeedback.origin})
+                  </span>
+                </div>
+                <p className="mt-1 text-xs sm:text-sm text-[#374151] whitespace-pre-wrap break-words">
+                  {vaultFeedback.message}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVaultFeedback(null)}
+              className="p-1.5 rounded-md text-[#6B7280] hover:bg-[#F3F4F6] shrink-0"
+              aria-label="Dismiss vault message"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Human Takeover Alert Banner */}
         {isTakeover && (
           <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
@@ -468,7 +876,7 @@ export default function LiveBrowserPage() {
                 <ShieldCheck className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-sm font-semibold text-emerald-950 flex items-center gap-2">
+                <div className="text-sm font-semibold text-emerald-950 flex items-center gap-2 flex-wrap">
                   <span>Your Turn — Safe OTP / Login Takeover</span>
                   <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900">
                     Paused for you
@@ -489,7 +897,7 @@ export default function LiveBrowserPage() {
               type="button"
               onClick={() => void handleHandBack()}
               disabled={busyAction === 'handback'}
-              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors"
+              className="min-h-[40px] shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors"
             >
               {busyAction === 'handback' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -520,7 +928,7 @@ export default function LiveBrowserPage() {
             <button
               type="button"
               onClick={() => setHandbackResult(null)}
-              className="p-1 rounded-md text-[#6B7280] hover:bg-[#F3F4F6]"
+              className="p-1.5 rounded-md text-[#6B7280] hover:bg-[#F3F4F6] shrink-0"
               aria-label="Dismiss"
             >
               <X className="w-4 h-4" />
@@ -535,7 +943,7 @@ export default function LiveBrowserPage() {
             <button
               type="button"
               onClick={() => setErrorMsg(null)}
-              className="p-1 rounded hover:bg-red-100 text-red-700"
+              className="p-1.5 rounded hover:bg-red-100 text-red-700 shrink-0"
               aria-label="Dismiss error"
             >
               <X className="w-3.5 h-3.5" />
@@ -575,7 +983,7 @@ export default function LiveBrowserPage() {
                 onKeyDown={handleViewportKeyDown}
                 onFocus={() => setViewportFocused(true)}
                 onBlur={() => setViewportFocused(false)}
-                className={`relative w-full aspect-[16/10] bg-slate-950 select-none cursor-crosshair outline-none ${
+                className={`relative w-full aspect-[16/10] bg-slate-950 select-none touch-manipulation cursor-crosshair outline-none ${
                   viewportFocused ? 'ring-2 ring-inset ring-emerald-500/70' : ''
                 }`}
               >
@@ -608,21 +1016,22 @@ export default function LiveBrowserPage() {
             {/* Quick Keyboard / Mobile OTP Bar */}
             <div className="rounded-xl border border-[#E5E7EB] bg-white p-3 shadow-2xs flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
               <form onSubmit={handleQuickTypeSubmit} className="flex-1 flex items-center gap-2">
-                <div className="relative flex-1">
+                <div className="relative flex-1 min-w-0">
                   <Keyboard className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={maskInput ? 'password' : 'text'}
                     value={quickTypeText}
                     onChange={(e) => setQuickTypeText(e.target.value)}
-                    placeholder="Type OTP, password, or text into the selected field..."
+                    placeholder="Type OTP, password, or text into selected field..."
                     autoComplete="off"
-                    className="w-full pl-9 pr-9 py-2 text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-lg focus:outline-none focus:bg-white focus:border-[#111827]"
+                    className="w-full min-h-[42px] pl-9 pr-10 py-2 text-base sm:text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-lg focus:outline-none focus:bg-white focus:border-[#111827]"
                   />
                   <button
                     type="button"
                     onClick={() => setMaskInput((v) => !v)}
                     title={maskInput ? 'Show input' : 'Mask input'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#111827]"
+                    aria-label={maskInput ? 'Show input' : 'Mask input'}
+                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#111827]"
                   >
                     {maskInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -630,7 +1039,7 @@ export default function LiveBrowserPage() {
                 <button
                   type="submit"
                   disabled={!quickTypeText || busyAction === 'type'}
-                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111827] text-white hover:bg-[#1F2937] disabled:opacity-40 transition-colors inline-flex items-center gap-1.5 shrink-0"
+                  className="min-h-[42px] px-4 py-2 rounded-lg text-xs font-semibold bg-[#111827] text-white hover:bg-[#1F2937] disabled:opacity-40 transition-colors inline-flex items-center gap-1.5 shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
                   Type
@@ -642,7 +1051,7 @@ export default function LiveBrowserPage() {
                 <button
                   type="button"
                   onClick={() => void postAction({ action: 'key', key: 'Enter' })}
-                  className="px-2.5 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827] inline-flex items-center gap-1"
+                  className="min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827] inline-flex items-center gap-1"
                 >
                   <CornerDownLeft className="w-3.5 h-3.5" />
                   Enter
@@ -650,7 +1059,7 @@ export default function LiveBrowserPage() {
                 <button
                   type="button"
                   onClick={() => void postAction({ action: 'key', key: 'Backspace' })}
-                  className="px-2.5 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827] inline-flex items-center gap-1"
+                  className="min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827] inline-flex items-center gap-1"
                 >
                   <Delete className="w-3.5 h-3.5" />
                   Backspace
@@ -658,14 +1067,14 @@ export default function LiveBrowserPage() {
                 <button
                   type="button"
                   onClick={() => void postAction({ action: 'key', key: 'Tab' })}
-                  className="px-2.5 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
+                  className="min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
                 >
                   Tab
                 </button>
                 <button
                   type="button"
                   onClick={() => void postAction({ action: 'key', key: 'Escape' })}
-                  className="px-2.5 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
+                  className="min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
                 >
                   Esc
                 </button>
@@ -674,35 +1083,37 @@ export default function LiveBrowserPage() {
                   type="button"
                   onClick={() => void postAction({ action: 'scroll', deltaY: -360 })}
                   title="Scroll Up"
-                  className="p-2 rounded-lg bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
+                  aria-label="Scroll up"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
                 >
-                  <ArrowUp className="w-3.5 h-3.5" />
+                  <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => void postAction({ action: 'scroll', deltaY: 360 })}
                   title="Scroll Down"
-                  className="p-2 rounded-lg bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
+                  aria-label="Scroll down"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg bg-[#F8F9FA] hover:bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]"
                 >
-                  <ArrowDown className="w-3.5 h-3.5" />
+                  <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 </button>
               </div>
             </div>
 
             <div className="text-[11px] text-[#6B7280] flex flex-wrap items-center justify-between gap-2 px-1">
               <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                Your OTPs &amp; passwords go straight into your isolated Chromium session and are never logged.
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                Your OTPs &amp; AES-256 Vault credentials go straight into your isolated Chromium session and are never logged.
               </span>
               <span>Auto-closes after 10 minutes of inactivity to keep RAM at 0 MB.</span>
             </div>
           </div>
         ) : (
           /* Inactive / Quick Launch Screen */
-          <div className="flex-1 flex items-center justify-center py-6 sm:py-12">
-            <div className="w-full max-w-xl rounded-2xl border border-[#E5E7EB] bg-white p-6 sm:p-8 shadow-xs">
+          <div className="flex-1 flex items-center justify-center py-4 sm:py-10">
+            <div className="w-full max-w-2xl rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-8 shadow-xs">
               <div className="flex items-center justify-between gap-3 mb-4">
-                <div className="w-11 h-11 rounded-xl bg-[#111827] text-white flex items-center justify-center">
+                <div className="w-11 h-11 rounded-xl bg-[#111827] text-emerald-400 flex items-center justify-center">
                   <Globe className="w-5 h-5" />
                 </div>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[#F4F4F6] text-[#4B5563]">
@@ -715,9 +1126,37 @@ export default function LiveBrowserPage() {
                 Qone On-Demand Cloud Browser
               </h1>
               <p className="text-sm text-[#6B7280] mt-1.5 leading-relaxed">
-                Launch a persistent private browser for portals like MyJio, Airtel, IRCTC, AWS, or billing
-                dashboards. Enter OTPs and passwords safely yourself, then hand control straight back to Qone.
+                Launch a persistent private browser for portals like MyJio, Airtel, IRCTC, Zoho, or AWS.
+                Autofill saved AES-256 origin-locked logins in 1 tap or enter OTPs safely yourself, then hand
+                control straight back to Qone.
               </p>
+
+              {/* Saved Vault Portals Quick Open */}
+              {vaultLogins.length > 0 && (
+                <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="text-xs font-semibold text-emerald-950 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                      Saved AES-256 Vault Portals ({vaultLogins.length})
+                    </div>
+                    <span className="text-[11px] text-emerald-800/80">Opens origin to unlock autofill</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {vaultLogins.slice(0, 6).map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        disabled={busyAction === 'open'}
+                        onClick={() => void handleOpenUrl(entry.origin)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-emerald-50 border border-emerald-200 text-[#111827] disabled:opacity-50 transition-colors shadow-2xs"
+                      >
+                        <Lock className="w-3 h-3 text-emerald-600" />
+                        <span>{entry.alias}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* 1-Click Quick Launch */}
               <div className="mt-6">
@@ -731,7 +1170,7 @@ export default function LiveBrowserPage() {
                       type="button"
                       disabled={busyAction === 'open'}
                       onClick={() => void handleOpenUrl(site.url)}
-                      className="text-left p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] hover:bg-white hover:border-[#111827] transition-all group disabled:opacity-50"
+                      className="min-h-[68px] text-left p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] hover:bg-white hover:border-[#111827] transition-all group disabled:opacity-50"
                     >
                       <div className="text-sm font-semibold text-[#111827] flex items-center justify-between">
                         <span>{site.name}</span>
@@ -761,15 +1200,18 @@ export default function LiveBrowserPage() {
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
                     value={customLaunchUrl}
                     onChange={(e) => setCustomLaunchUrl(e.target.value)}
                     placeholder="https://console.aws.amazon.com"
-                    className="flex-1 px-3.5 py-2.5 text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-xl focus:outline-none focus:bg-white focus:border-[#111827]"
+                    className="flex-1 min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-xl focus:outline-none focus:bg-white focus:border-[#111827]"
                   />
                   <button
                     type="submit"
                     disabled={!customLaunchUrl.trim() || busyAction === 'open'}
-                    className="px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#111827] text-white hover:bg-[#1F2937] disabled:opacity-40 transition-colors inline-flex items-center justify-center gap-2 shrink-0"
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#111827] text-white hover:bg-[#1F2937] disabled:opacity-40 transition-colors inline-flex items-center justify-center gap-2 shrink-0"
                   >
                     {busyAction === 'open' ? (
                       <>

@@ -22,6 +22,19 @@ function isInternalLoopbackRequest(req: NextRequest): boolean {
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+
+  // Always allow public health, PWA manifest, Digital Asset Links, Service Worker, and legal pages
+  if (
+    pathname === '/api/health' ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/sw.js' ||
+    pathname.startsWith('/.well-known/') ||
+    pathname === '/privacy' ||
+    pathname === '/terms'
+  ) {
+    return NextResponse.next();
+  }
+
   const token = req.cookies.get('qclaw_session')?.value;
   const hasSessionCookie = Boolean(token && token.includes('.'));
 
@@ -48,6 +61,8 @@ export function middleware(req: NextRequest) {
     pathname.startsWith('/api/agent/') ||
     pathname === '/api/workspace' ||
     pathname.startsWith('/api/workspace/') ||
+    pathname === '/api/mobile' ||
+    pathname.startsWith('/api/mobile/') ||
     pathname === '/api/skills' ||
     pathname.startsWith('/api/skills/') ||
     pathname === '/api/matters' ||
@@ -73,6 +88,7 @@ export const config = {
     '/api/browser/:path*',
     '/api/agent/:path*',
     '/api/workspace/:path*',
+    '/api/mobile/:path*',
     '/api/skills/:path*',
     '/api/matters/:path*',
     '/api/context/:path*',

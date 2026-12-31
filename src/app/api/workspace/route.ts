@@ -4,24 +4,29 @@ import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
 import { callWorkerEndpoint } from '@/lib/agent-tools';
-import { disconnectGoogleAccount, sendGmailMessage } from '@/lib/google-workspace';
+import { disconnectGoogleAccount, findCalendarFreeSlots, sendGmailMessage } from '@/lib/google-workspace';
+import { getActiveExposedSecretWarnings, syncCrossDayCommitments } from '@/lib/commitment-tracker';
 import { isBusinessLeadAlertChat, isPromotionalChat } from '@/lib/promo-filter';
 import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 import { encryptVaultSecret, normalizeVaultOrigin } from '@/lib/vault-crypto';
 import {
+  ApprovalDraft,
   AssistantSkill,
   ChatPermission,
   ClawAutomation,
+  ClawMatter,
   ClawMission,
   ClawSettings,
   ClawWorkspace,
   ConnectedApp,
   McpClientGrant,
   McpScope,
+  MobileAppPrefs,
   N8nWorkflowSkill,
   TeamMemberRole,
   TriageBucket,
   VaultLogin,
+  WatchRule,
   WikiEntry,
 } from '@/lib/types';
 
@@ -45,6 +50,11 @@ function buildWorkspaceStats(state: ClawWorkspace) {
     connectedAppsCount: state.connectedApps.filter((a) => a.connected).length,
     vaultLoginsCount: state.vaultLogins.length,
     mcpClientsCount: state.mcpClients.length,
+    openCommitmentsCount: (state.matters || []).filter((m) => !m.done).length,
+    activeWatchRulesCount: (state.watchRules || []).filter((r) => r.active).length,
+    archivedChatsCount: (state.chats || []).filter((c) => Boolean(c.archived)).length,
+    filteredPromosCount: (state.chats || []).filter((c) => Boolean(c.isPromotional)).length,
+    exposedSecretsCount: getActiveExposedSecretWarnings(state).length,
   };
 }
 
@@ -943,6 +953,452 @@ export async function POST(req: NextRequest) {
         }
         saveWorkspace(state, userId);
         return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
+      }
+
+      case 'sync_commitments': {
+        const res = await syncCrossDayCommitments(state, { force: true });
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          ...res,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'add_commitment': {
+        const raw = (body.commitment && typeof body.commitment === 'object' ? body.commitment : body) as {
+          title?: string;
+          summary?: string;
+          chatId?: string;
+          chatName?: string;
+          bucket?: TriageBucket;
+          dueAtIso?: string;
+          dueLabel?: string;
+        };
+        const title = String(raw.title || '').trim().slice(0, 120);
+        if (!title) {
+          return NextResponse.json(
+            { ok: false, error: 'Commitment title is required.' },
+            { status: 400 }
+          );
+        }
+        const summary = String(raw.summary || title).trim().slice(0, 240);
+        const requestedChatId = String(raw.chatId || '').trim();
+        const requestedChatName = String(raw.chatName || '').trim();
+        const matchedChat =
+          (requestedChatId && state.chats.find((c) => c.id === requestedChatId)) ||
+          (requestedChatName &&
+            state.chats.find((c) => c.name.toLowerCase() === requestedChatName.toLowerCase())) ||
+          undefined;
+        const bucket: TriageBucket =
+          raw.bucket === 'waiting' || raw.bucket === 'later' ? raw.bucket : 'needs_you';
+        const validDueIso =
+          raw.dueAtIso && !Number.isNaN(Date.parse(String(raw.dueAtIso)))
+            ? new Date(String(raw.dueAtIso)).toISOString()
+            : undefined;
+        const dueLabel =
+          typeof raw.dueLabel === 'string' && raw.dueLabel.trim()
+            ? raw.dueLabel.trim().slice(0, 40)
+            : validDueIso
+              ? new Date(validDueIso).toLocaleString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  day: 'numeric',
+                  month: 'short',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  hour12: true,
+                })
+              : undefined;
+
+        const commitment: ClawMatter = {
+          id: `cmt-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+          title,
+          summary,
+          chatId: matchedChat?.id || requestedChatId || 'manual',
+          chatName: matchedChat?.name || requestedChatName || 'General',
+          ...(matchedChat?.avatarUrl ? { avatarUrl: matchedChat.avatarUrl } : {}),
+          bucket,
+          ...(dueLabel ? { dueLabel } : {}),
+          ...(validDueIso ? { dueAtIso: validDueIso } : {}),
+          done: false,
+          updatedAt: now,
+        };
+        if (!Array.isArray(state.matters)) state.matters = [];
+        state.matters.unshift(commitment);
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          commitment,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'snooze_commitment': {
+        const id = String(body.id || body.matterId || '').trim();
+        if (!id) {
+          return NextResponse.json(
+            { ok: false, error: 'Commitment id is required.' },
+            { status: 400 }
+          );
+        }
+        const matter = (state.matters || []).find((m) => m.id === id);
+        if (!matter) {
+          return NextResponse.json(
+            { ok: false, error: 'Commitment not found.' },
+            { status: 404 }
+          );
+        }
+        const nextDueIso =
+          typeof body.dueAtIso === 'string' &&
+          body.dueAtIso.trim() &&
+          !Number.isNaN(Date.parse(body.dueAtIso.trim()))
+            ? new Date(body.dueAtIso.trim()).toISOString()
+            : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+        matter.dueAtIso = nextDueIso;
+        matter.dueLabel =
+          typeof body.dueLabel === 'string' && body.dueLabel.trim()
+            ? body.dueLabel.trim().slice(0, 40)
+            : new Date(nextDueIso).toLocaleString('en-IN', {
+                timeZone: 'Asia/Kolkata',
+                day: 'numeric',
+                month: 'short',
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true,
+              });
+        matter.nudgedAt = undefined;
+        matter.updatedAt = now;
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          commitment: matter,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'list_exposed_secrets': {
+        const warnings = getActiveExposedSecretWarnings(state);
+        return NextResponse.json({
+          ok: true,
+          warnings,
+        });
+      }
+
+      case 'dismiss_exposed_secret': {
+        const secretId = String(body.secretId || body.id || '').trim();
+        if (!secretId) {
+          return NextResponse.json(
+            { ok: false, error: 'secretId is required.' },
+            { status: 400 }
+          );
+        }
+        if (!Array.isArray(state.acknowledgedSecretIds)) {
+          state.acknowledgedSecretIds = [];
+        }
+        if (!state.acknowledgedSecretIds.includes(secretId)) {
+          state.acknowledgedSecretIds.push(secretId);
+        }
+        saveWorkspace(state, userId);
+        const warnings = getActiveExposedSecretWarnings(state);
+        return NextResponse.json({
+          ok: true,
+          warnings,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'save_watch_rule': {
+        const raw = (
+          body.rule && typeof body.rule === 'object'
+            ? body.rule
+            : body.watchRule && typeof body.watchRule === 'object'
+              ? body.watchRule
+              : body
+        ) as Partial<WatchRule> & { sheetName?: string; note?: string; replyHint?: string };
+
+        const triggerType: WatchRule['triggerType'] =
+          raw.triggerType === 'sender' ||
+          raw.triggerType === 'media_document' ||
+          raw.triggerType === 'any_inbound'
+            ? raw.triggerType
+            : 'keyword';
+
+        const actionType: WatchRule['actionType'] =
+          raw.actionType === 'save_to_wiki' ||
+          raw.actionType === 'log_to_sheet' ||
+          raw.actionType === 'auto_draft'
+            ? raw.actionType
+            : 'alert_owner';
+
+        const matchValue = String(raw.matchValue || '').trim();
+        if ((triggerType === 'keyword' || triggerType === 'sender') && !matchValue) {
+          return NextResponse.json(
+            { ok: false, error: 'matchValue is required for keyword or sender watch rules.' },
+            { status: 400 }
+          );
+        }
+
+        const name =
+          String(raw.name || '').trim() ||
+          `Watch: ${(matchValue || triggerType).slice(0, 32)}`;
+
+        if (!Array.isArray(state.watchRules)) state.watchRules = [];
+        const existingIndex = raw.id
+          ? state.watchRules.findIndex((r) => r.id === raw.id)
+          : -1;
+        const existing = existingIndex >= 0 ? state.watchRules[existingIndex] : undefined;
+
+        const rawConfig = raw.actionConfig || {};
+        const sheetName = String(rawConfig.sheetName ?? raw.sheetName ?? '').trim();
+        const note = String(rawConfig.note ?? raw.note ?? '').trim();
+        const replyHint = String(rawConfig.replyHint ?? raw.replyHint ?? '').trim();
+        const actionConfig =
+          sheetName || note || replyHint
+            ? {
+                ...(sheetName ? { sheetName } : {}),
+                ...(note ? { note } : {}),
+                ...(replyHint ? { replyHint } : {}),
+              }
+            : undefined;
+
+        const rule: WatchRule = {
+          id: existing ? existing.id : `watch-${Date.now().toString(36)}`,
+          name,
+          triggerType,
+          matchValue,
+          actionType,
+          ...(actionConfig ? { actionConfig } : {}),
+          active: typeof raw.active === 'boolean' ? raw.active : existing ? existing.active : true,
+          triggerCount: existing ? existing.triggerCount : 0,
+          ...(existing?.lastTriggeredAt ? { lastTriggeredAt: existing.lastTriggeredAt } : {}),
+          createdAt: existing ? existing.createdAt : now,
+        };
+
+        if (existingIndex >= 0) {
+          state.watchRules[existingIndex] = rule;
+        } else {
+          state.watchRules.unshift(rule);
+        }
+
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          rule,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'toggle_watch_rule': {
+        const id = String(body.id || '').trim();
+        const rule = (state.watchRules || []).find((r) => r.id === id);
+        if (!rule) {
+          return NextResponse.json(
+            { ok: false, error: 'Watch rule not found.' },
+            { status: 404 }
+          );
+        }
+        rule.active = typeof body.active === 'boolean' ? body.active : !rule.active;
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          rule,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'delete_watch_rule': {
+        const id = String(body.id || '').trim();
+        state.watchRules = (state.watchRules || []).filter((r) => r.id !== id);
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'get_calendar_free_slots': {
+        const dateIso = typeof body.dateIso === 'string' ? body.dateIso.trim() : undefined;
+        const daysAhead =
+          body.daysAhead !== undefined && Number.isFinite(Number(body.daysAhead))
+            ? Number(body.daysAhead)
+            : undefined;
+        const durationMinutes =
+          body.durationMinutes !== undefined && Number.isFinite(Number(body.durationMinutes))
+            ? Number(body.durationMinutes)
+            : undefined;
+        const workStartHourIst =
+          body.workStartHourIst !== undefined && Number.isFinite(Number(body.workStartHourIst))
+            ? Number(body.workStartHourIst)
+            : undefined;
+        const workEndHourIst =
+          body.workEndHourIst !== undefined && Number.isFinite(Number(body.workEndHourIst))
+            ? Number(body.workEndHourIst)
+            : undefined;
+
+        const res = await findCalendarFreeSlots(
+          state,
+          { dateIso, daysAhead, durationMinutes, workStartHourIst, workEndHourIst },
+          userId
+        );
+        return NextResponse.json({
+          ok: res.ok,
+          freeSlots: res.freeSlots || [],
+          conflicts: res.conflicts || [],
+          ...(res.error ? { error: res.error } : {}),
+        });
+      }
+
+      case 'stage_whatsapp_status': {
+        if (state.settings.globalSendPolicy === 'never') {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'Sending is paused in Permissions',
+              workspace: sanitizeWorkspaceForClient(state),
+              stats: buildWorkspaceStats(state),
+            },
+            { status: 403 }
+          );
+        }
+        const text = String(body.text || body.message || '').trim();
+        if (!text) {
+          return NextResponse.json(
+            { ok: false, error: 'Status text is required.' },
+            { status: 400 }
+          );
+        }
+        const idempotencyKey =
+          typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+            ? body.idempotencyKey.trim()
+            : `status-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+        const draft: ApprovalDraft = {
+          id: `status-${Date.now()}`,
+          channel: 'whatsapp_status',
+          targetPhone: 'status@broadcast',
+          targetName: 'WhatsApp Status (24h)',
+          message: text,
+          reason: String(body.reason || 'WhatsApp Status update (approval-first)').trim(),
+          source: 'web_agent',
+          status: 'pending',
+          idempotencyKey,
+          createdAt: now,
+        };
+        state.approvals.unshift(draft);
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          draft,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'ignore_chat': {
+        const chatId = String(body.chatId || body.id || '').trim();
+        const phoneQuery = String(body.phone || '').replace(/\D/g, '');
+        const chat =
+          (chatId && state.chats.find((c) => c.id === chatId)) ||
+          (phoneQuery.length >= 10 &&
+            state.chats.find((c) => c.phone.replace(/\D/g, '').endsWith(phoneQuery.slice(-10)))) ||
+          undefined;
+        if (!chat) {
+          return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
+        }
+        chat.permission = 'read_only';
+        chat.taskDone = true;
+        chat.triage = 'later';
+        let closedMattersCount = 0;
+        for (const matter of state.matters || []) {
+          if (matter.chatId === chat.id && !matter.done) {
+            matter.done = true;
+            matter.resolvedAt = now;
+            closedMattersCount++;
+          }
+        }
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          chat,
+          closedMattersCount,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'unignore_chat': {
+        const chatId = String(body.chatId || body.id || '').trim();
+        const phoneQuery = String(body.phone || '').replace(/\D/g, '');
+        const chat =
+          (chatId && state.chats.find((c) => c.id === chatId)) ||
+          (phoneQuery.length >= 10 &&
+            state.chats.find((c) => c.phone.replace(/\D/g, '').endsWith(phoneQuery.slice(-10)))) ||
+          undefined;
+        if (!chat) {
+          return NextResponse.json({ ok: false, error: 'Chat not found.' }, { status: 404 });
+        }
+        chat.permission = 'read_write';
+        chat.taskDone = false;
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          chat,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'update_mobile_prefs': {
+        const incoming = (
+          body.prefs && typeof body.prefs === 'object'
+            ? body.prefs
+            : body.mobilePrefs && typeof body.mobilePrefs === 'object'
+              ? body.mobilePrefs
+              : null
+        ) as Partial<MobileAppPrefs> | null;
+        if (!incoming) {
+          return NextResponse.json(
+            { ok: false, error: 'prefs object is required.' },
+            { status: 400 }
+          );
+        }
+        const next: MobileAppPrefs = { ...(state.mobilePrefs || {}) };
+        if (typeof incoming.biometricLockEnabled === 'boolean') {
+          next.biometricLockEnabled = incoming.biometricLockEnabled;
+        }
+        if (typeof incoming.notifyApprovals === 'boolean') {
+          next.notifyApprovals = incoming.notifyApprovals;
+        }
+        if (typeof incoming.notifyDeadlines === 'boolean') {
+          next.notifyDeadlines = incoming.notifyDeadlines;
+        }
+        if (typeof incoming.notifySecrets === 'boolean') {
+          next.notifySecrets = incoming.notifySecrets;
+        }
+        if (typeof incoming.notifyUrgentChats === 'boolean') {
+          next.notifyUrgentChats = incoming.notifyUrgentChats;
+        }
+        if (typeof incoming.quietHoursStartIst === 'string') {
+          next.quietHoursStartIst = incoming.quietHoursStartIst.trim() || undefined;
+        }
+        if (typeof incoming.quietHoursEndIst === 'string') {
+          next.quietHoursEndIst = incoming.quietHoursEndIst.trim() || undefined;
+        }
+        state.mobilePrefs = next;
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          prefs: state.mobilePrefs,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
       }
 
       case 'reset_account': {

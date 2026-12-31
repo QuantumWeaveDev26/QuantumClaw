@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Refined Qone orbital ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28 A26,26 0 1,1 28,54 A26,26 0 0,1 54,28 Z"
+        android:strokeAlpha="0.35"
+        android:strokeColor="#10B981"
+        android:strokeWidth="2.4" />
+
+    <!-- Primary Qone 4-point executive spark -->
+    <path android:pathData="M54,31 C55.6,44.2 63.8,52.4 77,54 C63.8,55.6 55.6,63.8 54,77 C52.4,63.8 44.2,55.6 31,54 C44.2,52.4 52.4,44.2 54,31 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#059669"
+                android:endX="76"
+                android:endY="76"
+                android:startColor="#34D399"
+                android:startX="32"
+                android:startY="32"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+
+    <!-- Upper-right micro spark -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M71.5,33.5 C72.2,37 74,38.8 77.5,39.5 C74,40.2 72.2,42 71.5,45.5 C70.8,42 69,40.2 65.5,39.5 C69,38.8 70.8,37 71.5,33.5 Z" />
+
+    <!-- Lower-right Qone tail accent -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M67.5,67.5 L75,75"
+        android:strokeColor="#34D399"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+</vector>

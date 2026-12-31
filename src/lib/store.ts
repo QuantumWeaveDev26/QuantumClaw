@@ -286,6 +286,19 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
           parsed.sentIdempotencyKeys && typeof parsed.sentIdempotencyKeys === 'object'
             ? parsed.sentIdempotencyKeys
             : {},
+        mobileDevices: Array.isArray(parsed.mobileDevices) ? parsed.mobileDevices : [],
+        mobilePrefs:
+          parsed.mobilePrefs && typeof parsed.mobilePrefs === 'object'
+            ? parsed.mobilePrefs
+            : {
+                biometricLockEnabled: false,
+                notifyApprovals: true,
+                notifyDeadlines: true,
+                notifySecrets: true,
+                notifyUrgentChats: true,
+                quietHoursStartIst: '22:30',
+                quietHoursEndIst: '07:30',
+              },
         lastBriefItems: Array.isArray(parsed.lastBriefItems) ? parsed.lastBriefItems : [],
         briefedCalendarEventIds: Array.isArray(parsed.briefedCalendarEventIds) ? parsed.briefedCalendarEventIds : [],
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,

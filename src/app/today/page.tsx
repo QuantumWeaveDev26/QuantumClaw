@@ -66,6 +66,14 @@ import type {
 } from '@/lib/types';
 
 import QoneFlowPanel from '@/components/QoneFlowPanel';
+import CommitmentsAndSecurityPanel from '@/components/CommitmentsAndSecurityPanel';
+import WatchRulesAndAutomationsPanel from '@/components/WatchRulesAndAutomationsPanel';
+import InboxPowerBar from '@/components/InboxPowerBar';
+import {
+  MobileAppSettingsCard,
+  MobileBottomNav,
+  useQoneAndroidBridge,
+} from '@/components/MobileAppAndNavShell';
 
 type PrimaryTab = 'today' | 'inbox' | 'work' | 'apps' | 'mcp' | 'settings';
 type SettingsSubTab = 'personalization' | 'vault' | 'permissions' | 'skills' | 'usage' | 'billing' | 'account';
@@ -452,6 +460,8 @@ export default function Q1App() {
   const [inboxPermFilter, setInboxPermFilter] = useState<'all' | ChatPermission>('all');
   const [inboxChatId, setInboxChatId] = useState<string | null>(null);
   const [inboxReply, setInboxReply] = useState('');
+  const [showArchivedInbox, setShowArchivedInbox] = useState(false);
+  const [sendAsAssistant, setSendAsAssistant] = useState(false);
 
   // Work state (Missions + Automations)
   const [missionModalOpen, setMissionModalOpen] = useState(false);
@@ -750,11 +760,23 @@ export default function Q1App() {
     assistantEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [agentHistory.length]);
 
-  // Inbox filtered chats (hides promotional/automated spam unless explicitly searched)
+  // Inbox filtered chats (hides archived unless opt-in toggled, and hides promotional spam unless searched)
+  const archivedChatsCount = useMemo(
+    () => chats.filter((c) => Boolean(c.archived)).length,
+    [chats]
+  );
+  const filteredPromosCount = useMemo(
+    () => chats.filter((c) => !c.archived && Boolean(c.isPromotional)).length,
+    [chats]
+  );
   const filteredInboxChats = useMemo(() => {
     const q = inboxQuery.trim().toLowerCase();
     return chats.filter((c) => {
-      if (c.archived) return false;
+      if (showArchivedInbox) {
+        if (!c.archived) return false;
+      } else {
+        if (c.archived) return false;
+      }
       if (!q && c.isPromotional) return false;
       if (inboxPermFilter !== 'all' && c.permission !== inboxPermFilter) return false;
       if (!q) return true;
@@ -875,11 +897,15 @@ export default function Q1App() {
   };
 
   const handleSendReply = async (chat: ClawChat, text: string, clearFn: () => void) => {
-    const trimmed = text.trim();
+    let trimmed = text.trim();
     if (!trimmed) return;
     if (workspace?.settings?.globalSendPolicy === 'never') {
       showToast('Sending is paused in Permissions (Never)', 'error');
       return;
+    }
+    if (sendAsAssistant && !/\b(assistant|qone|on behalf of)\b/i.test(trimmed)) {
+      const ownerName = workspace?.settings?.ownerName || 'my manager';
+      trimmed = `Hi — this is ${workspace?.settings?.brandName || 'Qone'}, ${ownerName}'s assistant. ${trimmed}`;
     }
     setSendingReply(true);
     try {
@@ -929,6 +955,79 @@ export default function Q1App() {
       decision === 'approve' ? `Sent draft to ${draft.targetName}` : 'Draft rejected'
     );
   };
+
+  const runQuickAskQone = useCallback(
+    async (rawPrompt: string) => {
+      const prompt = rawPrompt.trim();
+      if (!prompt || assistantBusy) return;
+      setActiveTab('today');
+      setAssistantBusy(true);
+      try {
+        const res = await fetch('/api/agent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            senderName: workspace?.settings?.ownerName || 'Owner',
+            senderPhone: workspace?.settings?.ownerPhone || '',
+            source: 'web_agent',
+          }),
+        });
+        const data = await res.json();
+        if (data?.state) {
+          setWorkspace(data.state as ClawWorkspace);
+        } else {
+          await fetchWorkspace();
+        }
+        if (data?.ok) {
+          showToast('Qone replied', 'success');
+        } else if (data?.error) {
+          showToast(data.error, 'error');
+        }
+      } catch {
+        showToast('Assistant request failed', 'error');
+      } finally {
+        setAssistantBusy(false);
+      }
+    },
+    [assistantBusy, fetchWorkspace, showToast, workspace?.settings?.ownerName, workspace?.settings?.ownerPhone]
+  );
+
+  const handleIgnoreSelectedChat = useCallback(
+    async (chatId: string, currentlyIgnored: boolean) => {
+      await mutateWorkspace(
+        { action: currentlyIgnored ? 'unignore_chat' : 'ignore_chat', chatId },
+        undefined,
+        currentlyIgnored ? 'Chat unsilenced' : 'Chat silenced (/ignore)'
+      );
+      await fetchWorkspace();
+    },
+    [fetchWorkspace, mutateWorkspace]
+  );
+
+  const androidBridge = useQoneAndroidBridge({
+    onNavigate: (tab) => {
+      if (tab === 'today' || tab === 'inbox' || tab === 'work' || tab === 'apps' || tab === 'mcp' || tab === 'settings') {
+        setActiveTab(tab);
+      }
+    },
+    onVoiceCommand: (text) => {
+      setAssistantInput(text);
+      void runQuickAskQone(text);
+    },
+    onSharedText: (shared) => {
+      const prompt = `I shared this from another app — summarize it or tell me what action I should take:\n\n${shared}`;
+      setAssistantInput(prompt);
+      void runQuickAskQone(prompt);
+    },
+    onShortcutAction: (action) => {
+      if (action === 'briefing') {
+        void runQuickAskQone('Give me my morning briefing right now');
+      } else if (action === 'ask') {
+        setActiveTab('today');
+      }
+    },
+  });
 
   const handleAssistantSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1312,9 +1411,9 @@ export default function Q1App() {
   }
 
   return (
-    <div className="h-screen w-screen bg-white text-[#111827] flex overflow-hidden">
-      {/* PRIMARY LEFT VERTICAL ICON RAIL (68px) */}
-      <aside className="w-[68px] shrink-0 bg-white border-r border-[#E5E7EB] flex flex-col items-center justify-between py-3.5 select-none z-20">
+    <div className="h-[100dvh] w-screen bg-white text-[#111827] flex overflow-hidden">
+      {/* PRIMARY LEFT VERTICAL ICON RAIL (68px desktop, replaced by MobileBottomNav on phones) */}
+      <aside className="hidden md:flex w-[68px] shrink-0 bg-white border-r border-[#E5E7EB] flex-col items-center justify-between py-3.5 select-none z-20">
         {/* Top Brand + Workspace Tabs */}
         <div className="flex flex-col items-center gap-4 w-full px-1.5">
           <button
@@ -2249,9 +2348,21 @@ export default function Q1App() {
 
         {/* TAB 2: INBOX */}
         {!showOnboardingGate && activeTab === 'inbox' && (
-          <div className="flex-1 flex min-h-0 overflow-hidden">
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden pb-16 md:pb-0">
+            <InboxPowerBar
+              showArchived={showArchivedInbox}
+              onToggleArchived={() => setShowArchivedInbox((v) => !v)}
+              archivedCount={archivedChatsCount}
+              filteredPromosCount={filteredPromosCount}
+              selectedChat={selectedInboxChat}
+              sendAsAssistant={sendAsAssistant}
+              onToggleSendAsAssistant={() => setSendAsAssistant((v) => !v)}
+              onIgnoreSelectedChat={handleIgnoreSelectedChat}
+              onQuickActionPrompt={(p) => void runQuickAskQone(p)}
+            />
+            <div className="flex-1 flex min-h-0 overflow-hidden">
             {/* Chat List */}
-            <section className="w-[340px] shrink-0 border-r border-[#E5E7EB] bg-white flex flex-col min-h-0">
+            <section className="w-full md:w-[340px] shrink-0 border-r border-[#E5E7EB] bg-white flex flex-col min-h-0">
               <div className="p-4 border-b border-[#E5E7EB] space-y-3">
                 <div className="flex items-center justify-between">
                   <h1 className="text-[15px] font-semibold text-[#111827]">Inbox</h1>
@@ -2621,18 +2732,19 @@ export default function Q1App() {
                 </button>
               </form>
             </aside>
+            </div>
           </div>
         )}
 
         {/* TAB 3: WORK (MISSIONS + AUTOMATIONS + BRIEFINGS) */}
         {!showOnboardingGate && activeTab === 'work' && (
-          <div className="flex-1 overflow-y-auto bg-white">
-            <div className="max-w-4xl mx-auto px-8 py-8 space-y-8">
-              <div className="flex items-center justify-between gap-4">
+          <div className="flex-1 overflow-y-auto bg-white pb-20 md:pb-0">
+            <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-8">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">Work</h1>
                   <p className="text-sm text-[#6B7280] mt-0.5">
-                    Autonomous follow-up missions, scheduled automations, and daily briefings.
+                    Cross-day commitments, Watch-and-Act rules, Calendar slots, autonomous missions, and briefings.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2654,6 +2766,27 @@ export default function Q1App() {
                   </button>
                 </div>
               </div>
+
+              {/* Persistent Cross-Day Commitments & Proactive Secret Security Alerts */}
+              <CommitmentsAndSecurityPanel
+                matters={workspace?.matters ?? []}
+                onWorkspaceRefresh={(ws) => {
+                  if (ws) setWorkspace(ws);
+                  else void fetchWorkspace();
+                }}
+                onQuickAskQone={(p) => void runQuickAskQone(p)}
+              />
+
+              {/* Real-Time Watch-and-Act Rules, Approval-First Status Drafter & Calendar Free Slots */}
+              <WatchRulesAndAutomationsPanel
+                watchRules={workspace?.watchRules ?? []}
+                googleConnected={Boolean(workspace?.settings?.googleOAuth?.accessToken)}
+                onWorkspaceRefresh={(ws) => {
+                  if (ws) setWorkspace(ws);
+                  else void fetchWorkspace();
+                }}
+                onQuickAskQone={(p) => void runQuickAskQone(p)}
+              />
 
               {/* Group 1: Needs you */}
               <section className="space-y-3">
@@ -3664,11 +3797,16 @@ export default function Q1App() {
                             className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 flex items-center justify-between gap-3"
                           >
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <Lock className="w-3.5 h-3.5 text-[#6B7280]" />
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <Lock className="w-3.5 h-3.5 text-[#10B981]" />
                                 <span className="text-sm font-medium text-[#111827] truncate">
                                   {v.alias}
                                 </span>
+                                {(v as VaultLogin & { hasEncryptedSecret?: boolean }).hasEncryptedSecret ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                                    AES-256 Origin-Locked
+                                  </span>
+                                ) : null}
                               </div>
                               <p className="text-xs text-[#6B7280] mt-0.5 truncate">
                                 {v.origin} · {v.username} · {v.passwordMasked}
@@ -4410,6 +4548,20 @@ export default function Q1App() {
                       </div>
                     </div>
 
+                    {/* MOBILE APP, PUSH PREFS, BIOMETRIC LOCK & PLAY STORE SELF-SERVICE DELETION */}
+                    <MobileAppSettingsCard
+                      mobilePrefs={workspace?.mobilePrefs}
+                      isAndroidApp={androidBridge.isAndroidApp}
+                      appVersion={androidBridge.appVersion}
+                      canInstallPwa={androidBridge.canInstallPwa}
+                      onPromptPwaInstall={androidBridge.promptPwaInstall}
+                      onToggleNativeBiometric={androidBridge.toggleBiometricLock}
+                      onWorkspaceRefresh={(ws) => {
+                        if (ws) setWorkspace(ws);
+                        else void fetchWorkspace();
+                      }}
+                    />
+
                     {/* DANGER ZONE */}
                     <div className="rounded-2xl border border-red-200 bg-red-50/40 p-5 space-y-3">
                       <div className="flex items-center gap-2 text-[#DC2626]">
@@ -4447,6 +4599,21 @@ export default function Q1App() {
           </div>
         )}
       </main>
+
+      {/* MOBILE BOTTOM NAVIGATION BAR + VOICE / ASK QONE ACTION (auto-hidden inside native Android shell) */}
+      <MobileBottomNav
+        activeTab={activeTab}
+        onSelectTab={(tab) => setActiveTab(tab)}
+        pendingApprovalsCount={pendingApprovals.length}
+        hideWhenAndroidNative={androidBridge.isAndroidApp}
+        onVoiceOrAsk={() => {
+          if (androidBridge.isAndroidApp) {
+            androidBridge.triggerVoiceInput();
+          } else {
+            setActiveTab('today');
+          }
+        }}
+      />
 
       {/* NEW MISSION MODAL */}
       {missionModalOpen && (

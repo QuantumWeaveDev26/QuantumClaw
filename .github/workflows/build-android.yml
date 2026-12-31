@@ -1,0 +1,121 @@
+name: Build Android App (AAB & APK)
+
+on:
+  push:
+    tags:
+      - "android-v*"
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Create a GitHub Release when triggered manually"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Optional tag name if creating a GitHub Release (e.g. android-v1.0.0)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK platforms & build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Decode Play Store upload keystore (if configured)
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            mkdir -p android-app/keystore
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android-app/keystore/qone-upload.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured from GitHub Secrets."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release signing secrets not set; release outputs will be unsigned."
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x android-app/gradlew
+
+      - name: Build release AAB, release APK, and debug APK
+        working-directory: android-app
+        env:
+          QONE_KEYSTORE_PATH: keystore/qone-upload.jks
+          QONE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          QONE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          QONE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:bundleRelease :app:assembleRelease :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Summarize built artifacts
+        run: |
+          ls -lh android-app/app/build/outputs/bundle/release/ || true
+          ls -lh android-app/app/build/outputs/apk/release/ || true
+          ls -lh android-app/app/build/outputs/apk/debug/ || true
+
+      - name: Upload Play Store AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qone-android-release-aab
+          path: android-app/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
+      - name: Upload Release & Debug APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qone-android-apks
+          path: |
+            android-app/app/build/outputs/apk/release/*.apk
+            android-app/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload R8 ProGuard mapping file (for Play Console crash symbolication)
+        uses: actions/upload-artifact@v4
+        with:
+          name: qone-android-r8-mapping
+          path: android-app/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release on android-v* tag
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            android-app/app/build/outputs/bundle/release/*.aab
+            android-app/app/build/outputs/apk/release/*.apk
+            android-app/app/build/outputs/apk/debug/*.apk
+            android-app/app/build/outputs/mapping/release/mapping.txt
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f android-app/keystore/qone-upload.jks

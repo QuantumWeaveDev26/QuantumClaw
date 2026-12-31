@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Qone</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_today">Today</string>
+    <string name="nav_inbox">Inbox</string>
+    <string name="nav_work">Work</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Voice FAB -->
+    <string name="voice_fab_description">Voice command to Qone</string>
+    <string name="voice_prompt">Ask Qone…</string>
+    <string name="voice_unavailable">Voice recognition is not available on this device.</string>
+    <string name="voice_sent">Sent voice command to Qone</string>
+
+    <!-- Offline State -->
+    <string name="offline_title">You\'re Offline</string>
+    <string name="offline_subtitle">Qone needs an internet connection to sync your workspace, messages, and approvals.</string>
+    <string name="offline_retry">Retry Connection</string>
+    <string name="offline_settings">Network Settings</string>
+
+    <!-- Biometric Lock -->
+    <string name="biometric_lock_title">Qone is Locked</string>
+    <string name="biometric_lock_subtitle">Authenticate with Fingerprint, Face, or Device PIN to access your private executive workspace.</string>
+    <string name="biometric_unlock_button">Unlock Qone</string>
+    <string name="biometric_prompt_title">Unlock Qone</string>
+    <string name="biometric_prompt_subtitle">Verify your identity to continue</string>
+    <string name="biometric_not_enrolled">Set up Fingerprint, Face, or Screen Lock in Android Settings to enable App Lock.</string>
+
+    <!-- File Chooser -->
+    <string name="chooser_title">Attach file to Qone</string>
+    <string name="share_chooser_title">Share via</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_briefing_short">Briefing</string>
+    <string name="shortcut_briefing_long">Morning Briefing</string>
+    <string name="shortcut_approvals_short">Approvals</string>
+    <string name="shortcut_approvals_long">Pending Approvals</string>
+    <string name="shortcut_browser_short">Browser</string>
+    <string name="shortcut_browser_long">Live Cloud Browser</string>
+    <string name="shortcut_ask_short">Ask Qone</string>
+    <string name="shortcut_ask_long">Ask Qone</string>
+
+    <!-- Notification Channels -->
+    <string name="channel_approvals_name">Pending Approvals</string>
+    <string name="channel_approvals_desc">Draft emails, WhatsApp replies, and actions waiting for your approval.</string>
+    <string name="channel_deadlines_name">Deadlines &amp; Briefings</string>
+    <string name="channel_deadlines_desc">Morning briefings, upcoming commitments, and time-sensitive reminders.</string>
+    <string name="channel_security_name">Security &amp; Sessions</string>
+    <string name="channel_security_desc">Sign-in alerts, OAuth status updates, and workspace security notices.</string>
+</resources>

@@ -9,3 +9,17 @@ data/wa-chrome-profile/
 
 data/media/
 data/wa-baileys-auth/
+
+# Android native app build outputs & release signing secrets
+android-app/.gradle/
+android-app/.idea/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/keystore/
+android-app/keystore.properties
+android-app/*.jks
+android-app/*.keystore
+android-app/*.aab
+android-app/*.apk
+

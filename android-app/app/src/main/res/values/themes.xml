@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Qone.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/qone_obsidian</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.Qone</item>
+    </style>
+
+    <style name="Theme.Qone" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/qone_emerald</item>
+        <item name="colorOnPrimary">@color/qone_obsidian</item>
+        <item name="colorPrimaryContainer">@color/qone_emerald_container_light</item>
+        <item name="colorOnPrimaryContainer">@color/qone_obsidian</item>
+        <item name="colorSecondary">@color/qone_obsidian</item>
+        <item name="colorOnSecondary">@color/qone_white</item>
+        <item name="colorSurface">@color/qone_surface_light</item>
+        <item name="colorOnSurface">@color/qone_text_primary_light</item>
+        <item name="colorSurfaceVariant">@color/qone_surface_subtle_light</item>
+        <item name="colorOnSurfaceVariant">@color/qone_text_muted_light</item>
+        <item name="colorOutline">@color/qone_border_light</item>
+        <item name="android:colorBackground">@color/qone_surface_light</item>
+        <item name="android:windowBackground">@color/qone_surface_light</item>
+    </style>
+
+    <style name="Widget.Qone.BottomNav.ActiveIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">@color/qone_nav_indicator</item>
+        <item name="android:width">56dp</item>
+        <item name="android:height">30dp</item>
+    </style>
+</resources>

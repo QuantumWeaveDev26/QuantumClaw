@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="qone_obsidian">#111827</color>
+    <color name="qone_obsidian_deep">#0B1120</color>
+    <color name="qone_obsidian_surface">#1F2937</color>
+    <color name="qone_emerald">#10B981</color>
+    <color name="qone_emerald_dark">#059669</color>
+    <color name="qone_emerald_light">#34D399</color>
+    <color name="qone_emerald_container_light">#D1FAE5</color>
+    <color name="qone_emerald_container_dark">#064E3B</color>
+    <color name="qone_surface_light">#FFFFFF</color>
+    <color name="qone_surface_subtle_light">#F8F9FA</color>
+    <color name="qone_border_light">#E5E7EB</color>
+    <color name="qone_border_dark">#273449</color>
+    <color name="qone_text_primary_light">#111827</color>
+    <color name="qone_text_muted_light">#6B7280</color>
+    <color name="qone_text_primary_dark">#F9FAFB</color>
+    <color name="qone_text_muted_dark">#9CA3AF</color>
+    <color name="qone_danger">#DC2626</color>
+    <color name="qone_white">#FFFFFF</color>
+
+    <!-- Semantic defaults (light theme) -->
+    <color name="qone_bg">@color/qone_surface_light</color>
+    <color name="qone_nav_bg">@color/qone_surface_light</color>
+    <color name="qone_nav_divider">@color/qone_border_light</color>
+    <color name="qone_nav_indicator">@color/qone_emerald_container_light</color>
+    <color name="qone_nav_inactive">@color/qone_text_muted_light</color>
+    <color name="qone_card_bg">@color/qone_surface_light</color>
+    <color name="qone_card_stroke">@color/qone_border_light</color>
+    <color name="qone_text_primary">@color/qone_text_primary_light</color>
+    <color name="qone_text_secondary">@color/qone_text_muted_light</color>
+</resources>

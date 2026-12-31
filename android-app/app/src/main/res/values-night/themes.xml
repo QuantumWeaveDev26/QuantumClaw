@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Qone" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/qone_emerald</item>
+        <item name="colorOnPrimary">@color/qone_obsidian</item>
+        <item name="colorPrimaryContainer">@color/qone_emerald_container_dark</item>
+        <item name="colorOnPrimaryContainer">@color/qone_emerald_light</item>
+        <item name="colorSecondary">@color/qone_emerald_light</item>
+        <item name="colorOnSecondary">@color/qone_obsidian</item>
+        <item name="colorSurface">@color/qone_obsidian</item>
+        <item name="colorOnSurface">@color/qone_text_primary_dark</item>
+        <item name="colorSurfaceVariant">@color/qone_obsidian_surface</item>
+        <item name="colorOnSurfaceVariant">@color/qone_text_muted_dark</item>
+        <item name="colorOutline">@color/qone_border_dark</item>
+        <item name="android:colorBackground">@color/qone_obsidian_deep</item>
+        <item name="android:windowBackground">@color/qone_obsidian_deep</item>
+    </style>
+</resources>

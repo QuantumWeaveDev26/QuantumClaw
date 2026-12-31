@@ -4,7 +4,8 @@ import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
   title: 'Terms of Service - Qone',
-  description: 'Terms of Service for Qone by QuantumWeave AI.',
+  description:
+    'Terms of Service for the Qone Web Application and Qone Android Mobile Application (ai.quantumweave.qone) by QuantumWeave AI.',
 };
 
 export default function TermsOfServicePage() {
@@ -32,15 +33,18 @@ export default function TermsOfServicePage() {
           <div className="space-y-2 border-b border-[#E5E7EB] pb-6">
             <h1 className="text-3xl font-bold tracking-tight text-[#111827]">Terms of Service</h1>
             <p className="text-sm text-[#6B7280]">
-              Effective Date: December 16, 2026 &middot; Qone by QuantumWeave AI / BrandMint AI
+              Effective Date: December 31, 2026 &middot; Qone Web App &amp; Android App (
+              <code>ai.quantumweave.qone</code>) by QuantumWeave AI / BrandMint AI
             </p>
           </div>
 
           <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
             <h2 className="text-lg font-semibold text-[#111827]">1. Acceptance of Terms</h2>
             <p>
-              By accessing or using Qone at <code>https://qone.agentarjun.tech</code>, you agree to these Terms of
-              Service and our{' '}
+              These Terms of Service govern your access to and use of both the <strong>Qone Web Application</strong>{' '}
+              hosted at <code>https://qone.agentarjun.tech</code> and the <strong>Qone Android Mobile Application</strong>{' '}
+              (package <code>ai.quantumweave.qone</code>, distributed via Google Play and Trusted Web Activity). By
+              installing, accessing, or using Qone on web or Android, you agree to these Terms and our{' '}
               <Link href="/privacy" className="underline text-[#111827] hover:text-emerald-700">
                 Privacy Policy
               </Link>
@@ -49,33 +53,70 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
-            <h2 className="text-lg font-semibold text-[#111827]">2. Authorized Use</h2>
+            <h2 className="text-lg font-semibold text-[#111827]">2. Authorized Use &amp; Account Security</h2>
             <p>
-              You are responsible for maintaining the confidentiality of your Qone credentials and for ensuring you have
-              the right to connect any third-party accounts (such as WhatsApp or Google Workspace) to your workspace.
-              You agree not to use Qone for unlawful, abusive, or unauthorized bulk messaging activities.
+              You are responsible for maintaining the confidentiality of your Qone credentials, device biometric lock
+              settings, and Browser Vault entries, and for ensuring you have the right to connect any third-party
+              accounts (such as WhatsApp or Google Workspace) to your workspace. You agree not to use Qone for
+              unlawful, abusive, deceptive, or unauthorized bulk messaging activities.
             </p>
           </section>
 
           <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
-            <h2 className="text-lg font-semibold text-[#111827]">3. Third-Party Integrations</h2>
+            <h2 className="text-lg font-semibold text-[#111827]">3. Android Mobile Application Terms</h2>
+            <ul className="list-disc pl-5 space-y-2">
+              <li>
+                <strong>License:</strong> Subject to these Terms, QuantumWeave AI grants you a limited, revocable,
+                non-exclusive, non-transferable license to install and use the Qone Android application (
+                <code>ai.quantumweave.qone</code>) on Android devices you own or control for your personal or
+                authorized business workflows.
+              </li>
+              <li>
+                <strong>Google Play Distribution:</strong> If you download Qone from Google Play, your use is also
+                subject to the Google Play Terms of Service. Google is not responsible for providing maintenance or
+                support for Qone.
+              </li>
+              <li>
+                <strong>Optional Device Features:</strong> Microphone dictation, system notifications, biometric app
+                lock, and Share Sheet ingestion are optional features you may grant or revoke at any time in your
+                Android device settings or inside Qone.
+              </li>
+            </ul>
+          </section>
+
+          <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
+            <h2 className="text-lg font-semibold text-[#111827]">4. Third-Party Integrations</h2>
             <p>
-              Qone integrates with third-party platforms including Google Workspace and Meta WhatsApp. Your use of those
-              services remains governed by their respective terms and policies. You may disconnect any integration at any
-              time.
+              Qone integrates with third-party platforms including Google Workspace (Gmail, Calendar, Drive, Sheets,
+              Contacts) and Meta WhatsApp. Your use of those services remains governed by their respective terms and
+              policies. You may disconnect any integration at any time.
             </p>
           </section>
 
           <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
-            <h2 className="text-lg font-semibold text-[#111827]">4. Service Availability &amp; Liability</h2>
+            <h2 className="text-lg font-semibold text-[#111827]">5. Approval-First Controls &amp; AI Output</h2>
             <p>
-              Qone is provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis. You should review
-              AI-generated drafts, summaries, and actions before relying on them for critical business decisions.
+              Qone provides approval-first guardrails for outbound messages, emails, and WhatsApp Status updates. You
+              remain solely responsible for reviewing AI-generated drafts, commitment summaries, calendar actions, and
+              automated browser steps before approving or relying on them for critical business decisions.
             </p>
           </section>
 
           <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
-            <h2 className="text-lg font-semibold text-[#111827]">5. Contact</h2>
+            <h2 className="text-lg font-semibold text-[#111827]">6. Service Availability, Termination &amp; Data Deletion</h2>
+            <p>
+              Qone is provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis without warranties of any
+              kind to the fullest extent permitted by law. You may stop using Qone and permanently delete your
+              workspace data at any time via{' '}
+              <Link href="/privacy#account-deletion" className="underline text-[#111827] hover:text-emerald-700">
+                Self-Service Account &amp; Data Deletion
+              </Link>
+              .
+            </p>
+          </section>
+
+          <section className="space-y-3 text-sm leading-relaxed text-[#374151]">
+            <h2 className="text-lg font-semibold text-[#111827]">7. Contact</h2>
             <p>
               Questions about these Terms may be sent to{' '}
               <a href="mailto:team.quantumweaveai@gmail.com" className="underline text-[#111827] hover:text-emerald-700">
