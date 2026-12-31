@@ -1,0 +1,57 @@
+# Qone Production Stack for AWS EC2 (Mumbai ap-south-1 or N. Virginia us-east-1)
+# Pulls the official multi-service image (Next.js App + Multi-Tenant Baileys Worker + Chromium Cloud Browser)
+# Usage:
+#   1. Copy .env.example to .env and fill your secrets
+#   2. docker compose -f deploy/docker-compose.aws.yml up -d
+#   3. Point your DNS A-record (e.g. qone.yourdomain.com) to this EC2 Elastic IP — Caddy provisions TLS automatically!
+
+services:
+  qone:
+    image: ghcr.io/quantumweavedev26/quantumclaw:latest
+    container_name: qone-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3010
+      - DATA_DIR=/data
+      - WA_WORKER_URL=http://127.0.0.1:3011
+      - TZ=Asia/Kolkata
+    volumes:
+      - qone_data:/data
+    expose:
+      - "3010"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3010/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: qone-caddy
+    restart: unless-stopped
+    depends_on:
+      - qone
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - QONE_DOMAIN=${QONE_DOMAIN:-qone.agentarjun.tech}
+    command: >
+      caddy reverse-proxy
+      --from https://${QONE_DOMAIN:-qone.agentarjun.tech}
+      --to http://qone:3010
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  qone_data:
+    driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local

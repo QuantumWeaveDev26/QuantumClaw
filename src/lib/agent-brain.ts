@@ -8,7 +8,7 @@ import {
 import { isPromotionalChat } from './promo-filter';
 import { rankTopNeedsYou, validateAndSanitizeReply } from './wa-search';
 import { redactSecrets } from './secret-guard';
-import { getBrowserSessionStatus } from './cloud-browser';
+import { browserCompleteHumanTakeover, getBrowserSessionStatus } from './cloud-browser';
 import {
   buildGoogleConnectUrl,
   disconnectGoogleAccount,
@@ -468,6 +468,22 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       };
     }
 
+    // Outbound Send Idempotency Guard: prevent duplicate delivery on retry or double-tap
+    const idemKey = draft.idempotencyKey || draft.id;
+    if (!state.sentIdempotencyKeys || typeof state.sentIdempotencyKeys !== 'object') {
+      state.sentIdempotencyKeys = {};
+    }
+    if (state.sentIdempotencyKeys[idemKey]) {
+      draft.status = 'approved_sent';
+      draft.resolvedAt = draft.resolvedAt || now;
+      return {
+        reply: `Already sent earlier to *${draft.targetName}* — duplicate send prevented.`,
+        provider: 'local',
+        approvedDraft: draft,
+        mutated: true,
+      };
+    }
+
     let sendRes: SendDispatchResult;
     if (draft.channel === 'email' && draft.targetEmail) {
       const pdfAttachment =
@@ -482,6 +498,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         state,
         {
           to: draft.targetEmail,
+          cc: draft.cc,
           subject: draft.subject || 'Message from Qone',
           body: draft.message,
           threadId: draft.threadId,
@@ -490,6 +507,13 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         },
         userId
       );
+    } else if (draft.channel === 'whatsapp_status') {
+      const statusRes = await callWorkerEndpoint(
+        'post-status',
+        { userId, text: draft.message },
+        20000
+      );
+      sendRes = { ok: statusRes.ok, error: statusRes.error };
     } else if (
       draft.channel === 'whatsapp_batch' &&
       Array.isArray(draft.targetPhones) &&
@@ -517,17 +541,31 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
       );
       sendRes = { ok: docRes.ok, error: docRes.error };
     } else {
-      sendRes = await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
+      sendRes = await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId, {
+        mentionPhones: draft.mentionPhones,
+        quotedMessageId: draft.quotedMessageId,
+        quotedText: draft.quotedText,
+        quotedFromMe: draft.quotedFromMe,
+      });
     }
 
     draft.resolvedAt = now;
     if (sendRes.ok) {
       draft.status = 'approved_sent';
       draft.error = undefined;
+      state.sentIdempotencyKeys[idemKey] = now;
+      const idemKeys = Object.keys(state.sentIdempotencyKeys);
+      if (idemKeys.length > 250) {
+        for (const oldKey of idemKeys.slice(0, idemKeys.length - 250)) {
+          delete state.sentIdempotencyKeys[oldKey];
+        }
+      }
       const targetDesc =
         draft.channel === 'email' && draft.targetEmail
-          ? `email *${draft.targetEmail}* (Subject: ${draft.subject || 'Message from Qone'})`
-          : `*${draft.targetName}* (+${draft.targetPhone})`;
+          ? `email *${draft.targetEmail}*${draft.cc?.length ? ` (CC: ${draft.cc.join(', ')})` : ''} (Subject: ${draft.subject || 'Message from Qone'})`
+          : draft.channel === 'whatsapp_status'
+            ? `*WhatsApp Status*`
+            : `*${draft.targetName}* (+${draft.targetPhone})`;
       return {
         reply: `Approved and sent to ${targetDesc}:\n"${draft.message}"`,
         provider: 'local',
@@ -572,6 +610,70 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
+  // 3a. Instant `/stop` & `/ignore` slash commands
+  if (/^\/stop$/i.test(cleanPrompt)) {
+    const bStatus = getBrowserSessionStatus(userId);
+    let stoppedTakeover = false;
+    if (bStatus.awaitingHumanTakeover) {
+      await browserCompleteHumanTakeover(userId).catch(() => {});
+      stoppedTakeover = true;
+    }
+    let clearedPending = 0;
+    for (const a of state.approvals || []) {
+      if (a.status === 'pending') {
+        a.status = 'rejected';
+        a.resolvedAt = now;
+        clearedPending++;
+      }
+    }
+    return {
+      reply: [
+        '*Stopped.*',
+        stoppedTakeover ? 'Cleared pending cloud browser takeover.' : '',
+        clearedPending > 0 ? `Discarded ${clearedPending} pending draft${clearedPending === 1 ? '' : 's'}.` : 'No pending drafts or active handovers were queued.',
+        'Ready whenever you need me.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      provider: 'local',
+      mutated: clearedPending > 0,
+    };
+  }
+
+  const ignoreMatch = cleanPrompt.match(/^\/ignore(?:\s+(.+))?$/i);
+  if (ignoreMatch) {
+    const targetQuery = (ignoreMatch[1] || '').trim();
+    if (!targetQuery) {
+      return {
+        reply: 'Tell me which chat to ignore — e.g. */ignore Marketing Group* (or type */ignore* directly inside any WhatsApp chat).',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const matched = findMatchingChat(state, targetQuery);
+    if (!matched) {
+      return {
+        reply: `Could not find a synced chat matching *"${targetQuery}"*.`,
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    matched.permission = 'read_only';
+    matched.taskDone = true;
+    matched.triage = 'later';
+    for (const m of state.matters || []) {
+      if (!m.done && m.chatId === matched.id) {
+        m.done = true;
+        m.resolvedAt = now;
+      }
+    }
+    return {
+      reply: `*Ignored ${matched.name}.* Marked read-only, moved out of Needs You, and cleared from future nudges/briefings.`,
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
   // 3. Kill Switch ("pause everything" / "resume sending")
   if (/^(pause\s+everything|stop\s+all\s+sends?|pause\s+sends?)$/i.test(cleanPrompt)) {
     state.settings.globalSendPolicy = 'never';
@@ -601,6 +703,8 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         '• *morning briefing* / *radar* — Top 5 priority replies, calendar & commitments',
         '• *approve* / *👍* or *reject* / *👎* — Send or discard the latest draft',
         '• *pause everything* / *resume sending* — Outbound send kill switch',
+        '• */stop* — Cancel current pending drafts / browser takeover instantly',
+        '• */ignore [Name]* — Silence a chat from Needs You & future nudges',
         '• *connect google* — 1-click Gmail, Calendar, Drive, Sheets & Contacts link',
         '• *sync contacts* / *sync meet* — Refresh Google Contacts or Meet transcripts',
         '• *meeting notes: [notes]* → *delegate tasks* / *build proposal for [Client]*',

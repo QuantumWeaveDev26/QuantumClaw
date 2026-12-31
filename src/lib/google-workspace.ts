@@ -5,6 +5,7 @@ import { signOAuthTenantToken } from './tenants';
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/gmail.modify',
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/spreadsheets',
@@ -508,6 +509,7 @@ export async function sendGmailMessage(
   state: ClawWorkspace,
   params: {
     to: string;
+    cc?: string[];
     subject: string;
     body: string;
     threadId?: string;
@@ -519,12 +521,18 @@ export async function sendGmailMessage(
   const auth = await getValidGoogleAccessToken(state, userId);
   if (!auth.ok || !auth.accessToken) return { ok: false, error: auth.error };
 
+  const ccHeader =
+    Array.isArray(params.cc) && params.cc.filter(Boolean).length > 0
+      ? `Cc: ${params.cc.filter(Boolean).join(', ')}`
+      : '';
+
   let rawEmail = '';
   if (params.attachment) {
     const boundary = `qone_mail_${Date.now()}`;
     const b64File = params.attachment.buffer.toString('base64').replace(/(.{76})/g, '$1\r\n');
     const headers = [
       `To: ${params.to}`,
+      ...(ccHeader ? [ccHeader] : []),
       `Subject: ${params.subject}`,
       ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`, `References: ${params.inReplyTo}`] : []),
       'MIME-Version: 1.0',
@@ -548,6 +556,7 @@ export async function sendGmailMessage(
   } else {
     const rawLines = [
       `To: ${params.to}`,
+      ...(ccHeader ? [ccHeader] : []),
       `Subject: ${params.subject}`,
       ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`, `References: ${params.inReplyTo}`] : []),
       'MIME-Version: 1.0',
@@ -1627,4 +1636,337 @@ export async function fetchRecentGoogleMeetTranscripts(
   }
 
   return { ok: true, transcripts };
+}
+
+export type GmailTriageAction =
+  | 'archive'
+  | 'mark_read'
+  | 'mark_unread'
+  | 'star'
+  | 'unstar'
+  | 'add_label'
+  | 'remove_label';
+
+/**
+ * Safely triage a Gmail message (archive, mark read/unread, star/unstar, or apply/remove a label).
+ * NEVER deletes or trashes emails.
+ */
+export async function modifyGmailMessage(
+  state: ClawWorkspace,
+  params: { messageId: string; action: GmailTriageAction; labelName?: string },
+  userId = 'owner'
+): Promise<{
+  ok: boolean;
+  messageId?: string;
+  action?: GmailTriageAction;
+  labelApplied?: string;
+  needsReconnect?: boolean;
+  error?: string;
+}> {
+  const auth = await getValidGoogleAccessToken(state, userId);
+  if (!auth.ok || !auth.accessToken) return { ok: false, needsReconnect: true, error: auth.error };
+
+  const messageId = String(params.messageId || '').trim();
+  if (!messageId) return { ok: false, error: 'messageId is required.' };
+
+  const addLabelIds: string[] = [];
+  const removeLabelIds: string[] = [];
+  let labelApplied: string | undefined;
+
+  if (params.action === 'archive') {
+    removeLabelIds.push('INBOX');
+  } else if (params.action === 'mark_read') {
+    removeLabelIds.push('UNREAD');
+  } else if (params.action === 'mark_unread') {
+    addLabelIds.push('UNREAD');
+  } else if (params.action === 'star') {
+    addLabelIds.push('STARRED');
+  } else if (params.action === 'unstar') {
+    removeLabelIds.push('STARRED');
+  } else if (params.action === 'add_label' || params.action === 'remove_label') {
+    const cleanLabel = String(params.labelName || '').trim();
+    if (!cleanLabel) {
+      return { ok: false, error: 'labelName is required for add_label / remove_label.' };
+    }
+    // Look up existing Gmail labels
+    const labelsRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/labels', {
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+    });
+    const labelsData = (await labelsRes.json().catch(() => ({}))) as {
+      labels?: Array<{ id: string; name: string }>;
+      error?: { message?: string };
+    };
+    if (!labelsRes.ok) {
+      const msg = labelsData.error?.message || `Gmail labels HTTP ${labelsRes.status}`;
+      return {
+        ok: false,
+        needsReconnect: labelsRes.status === 401 || labelsRes.status === 403,
+        error: msg,
+      };
+    }
+
+    let label = (labelsData.labels || []).find(
+      (l) => l.name.toLowerCase() === cleanLabel.toLowerCase()
+    );
+    if (!label && params.action === 'add_label') {
+      const createRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/labels', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: cleanLabel,
+          labelListVisibility: 'labelShow',
+          messageListVisibility: 'show',
+        }),
+      });
+      const created = (await createRes.json().catch(() => ({}))) as {
+        id?: string;
+        name?: string;
+        error?: { message?: string };
+      };
+      if (!createRes.ok || !created.id) {
+        const msg = created.error?.message || `Gmail label create HTTP ${createRes.status}`;
+        return {
+          ok: false,
+          needsReconnect: createRes.status === 401 || createRes.status === 403,
+          error: msg,
+        };
+      }
+      label = { id: created.id, name: created.name || cleanLabel };
+    }
+
+    if (!label) {
+      return { ok: false, error: `Gmail label "${cleanLabel}" was not found.` };
+    }
+
+    labelApplied = label.name;
+    if (params.action === 'add_label') addLabelIds.push(label.id);
+    else removeLabelIds.push(label.id);
+  } else {
+    return { ok: false, error: `Unsupported Gmail triage action: ${params.action}` };
+  }
+
+  const res = await fetch(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/modify`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ addLabelIds, removeLabelIds }),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    id?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    const errMsg = data.error?.message || `Gmail modify HTTP ${res.status}`;
+    const needsReconnect =
+      res.status === 401 ||
+      res.status === 403 ||
+      /insufficient|scope|permission|unauthorized/i.test(errMsg);
+    return {
+      ok: false,
+      needsReconnect,
+      error: needsReconnect
+        ? `Gmail modify permission isn't granted on your current Google login yet (${errMsg}). Tap the reconnect link once to grant Gmail label/archive access.`
+        : errMsg,
+    };
+  }
+  return { ok: true, messageId: data.id || messageId, action: params.action, labelApplied };
+}
+
+export interface FreeSlotResult {
+  dateIst: string;
+  startIso: string;
+  endIso: string;
+  labelIst: string;
+  durationMinutes: number;
+}
+
+export interface CalendarConflictPair {
+  dateIst: string;
+  eventA: string;
+  eventB: string;
+  overlapStartIst: string;
+  overlapEndIst: string;
+}
+
+function formatIstSlotTime(ms: number): string {
+  return new Date(ms)
+    .toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+    .toLowerCase();
+}
+
+/**
+ * Pure deterministic solver for IST free calendar slots and overlapping conflicts.
+ */
+export function computeFreeSlotsAndConflicts(
+  events: CalendarEventItem[],
+  opts: {
+    startDateIst: string;
+    days: number;
+    durationMinutes: number;
+    workStartHourIst: number;
+    workEndHourIst: number;
+    nowMs?: number;
+  }
+): { freeSlots: FreeSlotResult[]; conflicts: CalendarConflictPair[] } {
+  const durationMs = Math.max(15, Math.min(240, opts.durationMinutes)) * 60_000;
+  const nowMs = opts.nowMs ?? Date.now();
+  const freeSlots: FreeSlotResult[] = [];
+  const conflicts: CalendarConflictPair[] = [];
+
+  const parsedEvents = (events || [])
+    .map((e) => {
+      const s = Date.parse(e.start || '');
+      const en = Date.parse(e.end || '');
+      if (Number.isNaN(s) || Number.isNaN(en) || en <= s) return null;
+      // Skip all-day date-only events (no 'T') when blocking hourly meeting slots
+      if (!String(e.start).includes('T')) return null;
+      return { summary: e.summary, startMs: s, endMs: en };
+    })
+    .filter((x): x is { summary: string; startMs: number; endMs: number } => Boolean(x))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const baseDateMs = Date.parse(`${opts.startDateIst}T00:00:00+05:30`);
+  if (Number.isNaN(baseDateMs)) return { freeSlots, conflicts };
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+
+  for (let d = 0; d < Math.max(1, Math.min(14, opts.days)); d++) {
+    const dayDate = new Date(baseDateMs + d * 86400_000);
+    const dateIst = dayDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const dayStartMs = Date.parse(`${dateIst}T${pad2(opts.workStartHourIst)}:00:00+05:30`);
+    const dayEndMs = Date.parse(`${dateIst}T${pad2(opts.workEndHourIst)}:00:00+05:30`);
+    if (Number.isNaN(dayStartMs) || Number.isNaN(dayEndMs) || dayEndMs <= dayStartMs) continue;
+
+    // Clamped events touching this day's work window
+    const dayEvents = parsedEvents
+      .filter((e) => e.endMs > dayStartMs && e.startMs < dayEndMs)
+      .sort((a, b) => a.startMs - b.startMs);
+
+    // Detect pairwise overlaps (double-booked conflicts)
+    for (let i = 0; i < dayEvents.length; i++) {
+      for (let j = i + 1; j < dayEvents.length; j++) {
+        if (dayEvents[j].startMs < dayEvents[i].endMs) {
+          const ovStart = Math.max(dayEvents[i].startMs, dayEvents[j].startMs);
+          const ovEnd = Math.min(dayEvents[i].endMs, dayEvents[j].endMs);
+          conflicts.push({
+            dateIst,
+            eventA: dayEvents[i].summary,
+            eventB: dayEvents[j].summary,
+            overlapStartIst: formatIstSlotTime(ovStart),
+            overlapEndIst: formatIstSlotTime(ovEnd),
+          });
+        } else {
+          break;
+        }
+      }
+    }
+
+    // Merge busy intervals
+    const busy: Array<{ startMs: number; endMs: number }> = [];
+    for (const ev of dayEvents) {
+      const s = Math.max(dayStartMs, ev.startMs);
+      const e = Math.min(dayEndMs, ev.endMs);
+      if (busy.length === 0 || s > busy[busy.length - 1].endMs) {
+        busy.push({ startMs: s, endMs: e });
+      } else {
+        busy[busy.length - 1].endMs = Math.max(busy[busy.length - 1].endMs, e);
+      }
+    }
+
+    // Round cursor up to next 15-min boundary if today is already past workStartHourIst
+    let cursor = dayStartMs;
+    if (nowMs > cursor && nowMs < dayEndMs) {
+      const fifteenMin = 15 * 60_000;
+      cursor = Math.ceil(nowMs / fifteenMin) * fifteenMin;
+    } else if (nowMs >= dayEndMs) {
+      continue;
+    }
+
+    for (const block of busy) {
+      if (block.startMs - cursor >= durationMs) {
+        freeSlots.push({
+          dateIst,
+          startIso: new Date(cursor).toISOString(),
+          endIso: new Date(block.startMs).toISOString(),
+          labelIst: `${dateIst} · ${formatIstSlotTime(cursor)} – ${formatIstSlotTime(block.startMs)} IST`,
+          durationMinutes: Math.round((block.startMs - cursor) / 60_000),
+        });
+      }
+      cursor = Math.max(cursor, block.endMs);
+    }
+
+    if (dayEndMs - cursor >= durationMs) {
+      freeSlots.push({
+        dateIst,
+        startIso: new Date(cursor).toISOString(),
+        endIso: new Date(dayEndMs).toISOString(),
+        labelIst: `${dateIst} · ${formatIstSlotTime(cursor)} – ${formatIstSlotTime(dayEndMs)} IST`,
+        durationMinutes: Math.round((dayEndMs - cursor) / 60_000),
+      });
+    }
+  }
+
+  return { freeSlots, conflicts };
+}
+
+export async function findCalendarFreeSlots(
+  state: ClawWorkspace,
+  params?: {
+    dateIso?: string;
+    daysAhead?: number;
+    durationMinutes?: number;
+    workStartHourIst?: number;
+    workEndHourIst?: number;
+  },
+  userId = 'owner'
+): Promise<{
+  ok: boolean;
+  freeSlots?: FreeSlotResult[];
+  conflicts?: CalendarConflictPair[];
+  eventsChecked?: number;
+  error?: string;
+}> {
+  const daysAhead = Math.max(1, Math.min(14, Number(params?.daysAhead) || 3));
+  const durationMinutes = Math.max(15, Math.min(240, Number(params?.durationMinutes) || 30));
+  const workStartHourIst = Math.max(6, Math.min(20, Number(params?.workStartHourIst) || 10));
+  const workEndHourIst = Math.max(
+    workStartHourIst + 1,
+    Math.min(23, Number(params?.workEndHourIst) || 19)
+  );
+  const startDateIst =
+    params?.dateIso && /^\d{4}-\d{2}-\d{2}$/.test(params.dateIso.trim())
+      ? params.dateIso.trim()
+      : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+  // Fetch slightly wider range so any target date within next 14 days is covered
+  const cal = await listCalendarEvents(state, Math.max(daysAhead + 3, 14), { maxResults: 50 }, userId);
+  if (!cal.ok) return { ok: false, error: cal.error };
+
+  const { freeSlots, conflicts } = computeFreeSlotsAndConflicts(cal.events || [], {
+    startDateIst,
+    days: daysAhead,
+    durationMinutes,
+    workStartHourIst,
+    workEndHourIst,
+  });
+
+  return {
+    ok: true,
+    freeSlots,
+    conflicts,
+    eventsChecked: (cal.events || []).length,
+  };
 }

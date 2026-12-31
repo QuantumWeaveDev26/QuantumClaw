@@ -10,10 +10,31 @@ import {
   searchWorkspaceKnowledge,
 } from '../src/lib/wa-search';
 import { generatePerisclawBriefing, generateSmartHourlyPulse } from '../src/lib/proactive-briefing';
-import { buildLeadsReport, AGENT_TOOLS, executeAgentTool } from '../src/lib/agent-tools';
+import {
+  buildLeadsReport,
+  AGENT_TOOLS,
+  OUTBOUND_GUARDED_TOOLS,
+  executeAgentTool,
+} from '../src/lib/agent-tools';
 import { signOAuthTenantToken, verifyOAuthTenantToken } from '../src/lib/tenants';
-import { buildGoogleConnectUrl } from '../src/lib/google-workspace';
+import {
+  buildGoogleConnectUrl,
+  computeFreeSlotsAndConflicts,
+  GOOGLE_SCOPES,
+} from '../src/lib/google-workspace';
 import { isPromotionalChat, isTransactionalServiceChat } from '../src/lib/promo-filter';
+import {
+  autoCloseResolvedCommitments,
+  buildApproachingDeadlineNudges,
+  getActiveExposedSecretWarnings,
+  syncCrossDayCommitments,
+} from '../src/lib/commitment-tracker';
+import {
+  decryptVaultSecret,
+  encryptVaultSecret,
+  normalizeVaultOrigin,
+} from '../src/lib/vault-crypto';
+import { runQuantumClawAgent } from '../src/lib/agent-brain';
 import type { ClawWorkspace } from '../src/lib/types';
 
 // 1. Secret Redaction
@@ -492,9 +513,208 @@ async function verifyNewPerisclawTools() {
   assert(pulse1.shouldSend && Boolean(pulse1.text?.includes('paaavz')) && !pulse1.text?.includes('Star Health') && !pulse1.text?.includes('Secret Archived'), 'First hourly pulse must notify about fresh human chat only');
   const pulse2 = await generateSmartHourlyPulse({ state: mockWs, userId: 'owner' });
   assert(!pulse2.shouldSend, 'Second hourly pulse with no new messages must stay silent (zero spam)');
+
+  // 15. Persistent Cross-Day Commitment & Deadline Tracker + Proactive Secret Warnings
+  const commitAdd = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'manage_commitments',
+    {
+      action: 'add',
+      title: 'Send revised Bengaluru quote to Pavana',
+      contactName: 'paaavz',
+      bucket: 'needs_you',
+      dueAtIso: new Date(Date.now() + 45 * 60_000).toISOString(),
+    }
+  );
+  const commitAddParsed = JSON.parse(commitAdd.output);
+  assert(commitAddParsed.ok === true && commitAddParsed.commitment.id, 'manage_commitments(add) must succeed');
+
+  const nudges = await buildApproachingDeadlineNudges(mockWs);
+  assert(nudges.length >= 1 && nudges[0].text.includes('revised Bengaluru quote'), 'Approaching deadline nudge must fire within 2h window');
+  assert(mockWs.approvals.some((a) => a.status === 'pending' && a.targetName === 'paaavz'), 'Deadline nudge must stage 👍 approval draft');
+
+  // Auto-close resolution when owner replies substantively after commitment timestamp
+  const pavChat = mockWs.chats.find((c) => c.name === 'paaavz')!;
+  const addedMatter = mockWs.matters.find((m) => m.id === commitAddParsed.commitment.id)!;
+  addedMatter.updatedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  pavChat.messages.push({
+    id: 'pav-resolved',
+    direction: 'outbound',
+    body: 'Done, shared the revised Bengaluru quote PDF just now!',
+    timestamp: new Date().toISOString(),
+  });
+  const closedNum = autoCloseResolvedCommitments(mockWs);
+  assert(closedNum >= 1 && addedMatter.done === true, 'autoCloseResolvedCommitments must auto-close once owner replies substantively');
+
+  // Deterministic cross-day sync without OpenAI key
+  const syncRes = await syncCrossDayCommitments(mockWs, { force: true });
+  assert(typeof syncRes.totalOpen === 'number', 'syncCrossDayCommitments deterministic fallback must succeed');
+
+  // Proactive secret warnings + dismiss_exposed_secret
+  const activeSecrets = getActiveExposedSecretWarnings(mockWs);
+  assert(activeSecrets.length >= 1, 'Active exposed secret warning must be detected before dismissal');
+  const dismissRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'dismiss_exposed_secret',
+    { action: 'dismiss', fingerprintOrQuery: activeSecrets[0].secretId }
+  );
+  assert(JSON.parse(dismissRes.output).ok === true, 'dismiss_exposed_secret must acknowledge finding');
+  assert(
+    !getActiveExposedSecretWarnings(mockWs).some((w) => w.secretId === activeSecrets[0].secretId),
+    'Dismissed secret finding must stay dismissed'
+  );
+
+  // 16. WhatsApp Power Actions (Quote-Reply, @Mentions, Send-as-Assistant, Status Draft, /stop, /ignore, Idempotency)
+  const quoteDraftRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'draft_whatsapp_for_approval',
+    {
+      targetNameOrPhone: 'paaavz',
+      message: 'Please share the updated deck when free.',
+      userIntentQuote: 'reply as my assistant quoting Pavana',
+      quotedMessageId: 'p1',
+      quotedText: 'Can we talk today?',
+      quotedFromMe: false,
+      mentionPhones: ['919900112233'],
+      sendAsAssistant: true,
+    }
+  );
+  const quoteDraftData = JSON.parse(quoteDraftRes.output);
+  assert(quoteDraftData.ok === true && quoteDraftData.sendAsAssistant === true, 'draft_whatsapp_for_approval must preserve sendAsAssistant');
+  assert(quoteDraftData.message.toLowerCase().includes('assistant'), 'sendAsAssistant must clearly introduce Qone as assistant');
+  assert(quoteDraftData.quotedMessageId === 'p1' && quoteDraftData.mentionPhones?.[0] === '919900112233', 'quote-reply and @mention metadata must be preserved on draft');
+
+  const statusDraftRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'draft_whatsapp_status_for_approval',
+    { text: 'Shipping Qone 100% Perisclaw parity today!', userIntentQuote: 'post a whatsapp status' }
+  );
+  const statusDraftData = JSON.parse(statusDraftRes.output);
+  assert(statusDraftData.ok === true && statusDraftData.channel === 'whatsapp_status', 'Status update must be approval-first');
+  assert(OUTBOUND_GUARDED_TOOLS.has('draft_whatsapp_status_for_approval'), 'Status draft must be outbound-guarded');
+
+  // Outbound Send Idempotency Guard: pre-marking idempotencyKey prevents duplicate send
+  const latestDraft = mockWs.approvals.find((a) => a.id === statusDraftData.draftId)!;
+  mockWs.sentIdempotencyKeys = { [latestDraft.idempotencyKey || latestDraft.id]: nowIso };
+  const idemRes = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: `approve ${latestDraft.id}`,
+    userId: 'owner',
+    source: 'web_agent',
+  });
+  assert(idemRes.reply.toLowerCase().includes('duplicate send prevented'), 'Idempotency guard must block duplicate send: ' + idemRes.reply);
+
+  // Instant /stop and /ignore commands
+  const stopRes = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: '/stop',
+    userId: 'owner',
+    source: 'web_agent',
+  });
+  assert(stopRes.reply.includes('*Stopped.*'), '/stop must clear pending items cleanly');
+  const ignoreRes = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: '/ignore paaavz',
+    userId: 'owner',
+    source: 'web_agent',
+  });
+  assert(ignoreRes.reply.includes('Ignored paaavz') && pavChat.permission === 'read_only' && pavChat.triage === 'later', '/ignore must silence chat cleanly');
+
+  // 17. Gmail Triage + Reply-All CC + Calendar Free-Slot / Conflict Solver
+  assert(GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/gmail.modify'), 'GOOGLE_SCOPES must include gmail.modify');
+  mockWs.settings.googleOAuth = {
+    accessToken: 'fake-token',
+    email: 'naveen@brandmintai.io',
+    connectedAt: nowIso,
+  };
+  const ccEmailRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'draft_email_for_approval',
+    {
+      to: 'client@example.com',
+      cc: ['ceo@brandmintai.io', 'ops@brandmintai.io'],
+      subject: 'Proposal Follow-up',
+      body: 'Hi team, following up on our discussion.',
+      userIntentQuote: 'reply all to client',
+    }
+  );
+  const ccEmailData = JSON.parse(ccEmailRes.output);
+  assert(ccEmailData.ok === true && ccEmailData.cc?.length === 2, 'draft_email_for_approval must preserve CC recipients');
+
+  const slotCalc = computeFreeSlotsAndConflicts(
+    [
+      {
+        id: 'e1',
+        summary: 'Product Standup',
+        start: '2027-01-05T10:30:00+05:30',
+        end: '2027-01-05T11:30:00+05:30',
+      },
+      {
+        id: 'e2',
+        summary: 'Overlapping Client Demo',
+        start: '2027-01-05T11:00:00+05:30',
+        end: '2027-01-05T12:00:00+05:30',
+      },
+      {
+        id: 'e3',
+        summary: 'Afternoon Sync',
+        start: '2027-01-05T15:00:00+05:30',
+        end: '2027-01-05T16:00:00+05:30',
+      },
+    ],
+    {
+      startDateIst: '2027-01-05',
+      days: 1,
+      durationMinutes: 30,
+      workStartHourIst: 10,
+      workEndHourIst: 19,
+      nowMs: Date.parse('2027-01-05T08:00:00+05:30'),
+    }
+  );
+  assert(slotCalc.conflicts.length === 1 && slotCalc.conflicts[0].eventA === 'Product Standup', 'Calendar conflict detector must spot overlapping events');
+  assert(slotCalc.freeSlots.length === 3, `Expected 3 free windows (10-10:30, 12-15, 16-19), got ${slotCalc.freeSlots.length}`);
+
+  // 18. AES-256-GCM Origin-Locked Vault Crypto & 70+ Tool Registry Check
+  const sampleSecret = 'SuperSecret!BankPass#2026';
+  const enc = encryptVaultSecret(sampleSecret);
+  assert(enc.startsWith('v1:') && !enc.includes(sampleSecret), 'Encrypted vault secret must use v1 AES-256-GCM envelope and never contain plaintext');
+  assert(decryptVaultSecret(enc) === sampleSecret, 'AES-256-GCM decrypt must round-trip exact secret');
+  const tampered = enc.slice(0, -4) + 'AAAA';
+  assert(decryptVaultSecret(tampered) === null, 'Tampered AES-256-GCM ciphertext must fail auth tag verification');
+  assert(normalizeVaultOrigin('https://portal.jio.com/login?next=/plans') === 'https://portal.jio.com', 'normalizeVaultOrigin must lock strictly to scheme+host');
+  assert(normalizeVaultOrigin('javascript:alert(1)') === null, 'normalizeVaultOrigin must reject non-http(s) schemes');
+
+  mockWs.vaultLogins = [
+    {
+      id: 'v-1',
+      alias: 'Zoho Books',
+      origin: 'https://books.zoho.in',
+      username: 'finance@brandmintai.io',
+      passwordMasked: '••••••••',
+      passwordEncrypted: enc,
+      createdAt: nowIso,
+    },
+  ];
+  const vaultListRes = await executeAgentTool(
+    { state: mockWs, userId: 'owner', source: 'web_agent' },
+    'manage_vault_logins',
+    { action: 'list' }
+  );
+  assert(
+    !vaultListRes.output.includes(sampleSecret) &&
+      !vaultListRes.output.includes(enc) &&
+      vaultListRes.output.includes('hasEncryptedSecret":true'),
+    'manage_vault_logins(list) must NEVER leak plaintext or ciphertext passwords'
+  );
+
+  assert(
+    AGENT_TOOLS.length >= 70,
+    `Expected >= 70 Perisclaw-grade agent tools registered, got ${AGENT_TOOLS.length}`
+  );
+
   if (savedKey) process.env.OPENAI_API_KEY = savedKey;
 
-  console.log(`ALL 14 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+  console.log(`ALL 18 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
 }
 
 verifyNewPerisclawTools().catch((err) => {

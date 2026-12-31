@@ -4,6 +4,10 @@ import { sanitizeUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend, runQuantumClawAgent } from '@/lib/agent-brain';
 import { generatePerisclawBriefing, generateSmartHourlyPulse } from '@/lib/proactive-briefing';
 import {
+  buildApproachingDeadlineNudges,
+  syncCrossDayCommitments,
+} from '@/lib/commitment-tracker';
+import {
   formatPerisclawDraftCard,
   isMetaCloudConfigured,
   sendMetaCloudProactive,
@@ -470,6 +474,34 @@ export async function POST(req: NextRequest) {
       }
     } catch {
       // non-fatal
+    }
+
+    // 2g. Cross-Day Commitment Extraction & Approaching-Deadline Auto-Nudge (working hours 08:00–21:00 IST)
+    if (nowMinutesIst >= 8 * 60 && nowMinutesIst <= 21 * 60) {
+      const scanRes = await syncCrossDayCommitments(state).catch(() => ({ added: 0, closed: 0, totalOpen: 0 }));
+      if (scanRes.added > 0 || scanRes.closed > 0) {
+        actions.push(`${userId}:commitments:+${scanRes.added}/closed:${scanRes.closed}`);
+        mutated = true;
+      }
+      const nudges = await buildApproachingDeadlineNudges(state).catch(() => []);
+      for (const n of nudges) {
+        const sent = await deliverProactiveToOwner(ownerPhone, n.text, userId);
+        if (sent.ok) {
+          if (n.draft) {
+            n.draft.metaMessageId = sent.messageId;
+            n.draft.notifiedAt = nowIso;
+          }
+          if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+          state.agentHistory.push({
+            role: 'assistant',
+            text: n.text.slice(0, 2000),
+            time: nowIso,
+          });
+          if (state.agentHistory.length > 30) state.agentHistory = state.agentHistory.slice(-30);
+          actions.push(`${userId}:deadline_nudge:${n.matter.title}(${sent.via})`);
+          mutated = true;
+        }
+      }
     }
 
     // 3. Push any unnotified pending approval drafts to tenant owner via Qone (+91 91879 51540)

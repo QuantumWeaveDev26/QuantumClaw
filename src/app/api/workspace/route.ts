@@ -3,9 +3,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
+import { callWorkerEndpoint } from '@/lib/agent-tools';
 import { disconnectGoogleAccount, sendGmailMessage } from '@/lib/google-workspace';
 import { isBusinessLeadAlertChat, isPromotionalChat } from '@/lib/promo-filter';
 import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
+import { encryptVaultSecret, normalizeVaultOrigin } from '@/lib/vault-crypto';
 import {
   AssistantSkill,
   ChatPermission,
@@ -46,6 +48,21 @@ function buildWorkspaceStats(state: ClawWorkspace) {
   };
 }
 
+function sanitizeWorkspaceForClient(state: ClawWorkspace) {
+  return {
+    ...state,
+    vaultLogins: (state.vaultLogins || []).map((v) => ({
+      id: v.id,
+      alias: v.alias,
+      origin: v.origin,
+      username: v.username,
+      passwordMasked: v.passwordMasked,
+      hasEncryptedSecret: Boolean(v.passwordEncrypted),
+      createdAt: v.createdAt,
+    })),
+  };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const userId = getRequestUserId(req);
@@ -53,7 +70,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       userId,
-      workspace,
+      workspace: sanitizeWorkspaceForClient(workspace),
       stats: buildWorkspaceStats(workspace),
     });
   } catch (err) {
@@ -104,7 +121,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -127,7 +144,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           chat,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -153,7 +170,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           chat,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -203,7 +220,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           entry,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -214,7 +231,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -250,7 +267,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           mission,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -282,7 +299,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           mission,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -293,7 +310,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -341,7 +358,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           automation,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -361,7 +378,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           automation,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -372,7 +389,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -406,7 +423,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             ok: true,
             draft,
-            workspace: state,
+            workspace: sanitizeWorkspaceForClient(state),
             stats: buildWorkspaceStats(state),
           });
         }
@@ -417,29 +434,69 @@ export async function POST(req: NextRequest) {
               {
                 ok: false,
                 error: 'Sending is paused in Permissions',
-                workspace: state,
+                workspace: sanitizeWorkspaceForClient(state),
                 stats: buildWorkspaceStats(state),
               },
               { status: 403 }
             );
           }
 
-          const sendResult =
-            draft.channel === 'email' && draft.targetEmail
-              ? await sendGmailMessage(
-                  state,
-                  {
-                    to: draft.targetEmail,
-                    subject: draft.subject || 'Message from Qone',
-                    body: draft.message,
-                  },
-                  userId
-                )
-              : await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
+          const idemKey = draft.idempotencyKey || draft.id;
+          if (!state.sentIdempotencyKeys || typeof state.sentIdempotencyKeys !== 'object') {
+            state.sentIdempotencyKeys = {};
+          }
+          if (state.sentIdempotencyKeys[idemKey] || draft.status === 'approved_sent') {
+            draft.status = 'approved_sent';
+            saveWorkspace(state, userId);
+            return NextResponse.json({
+              ok: true,
+              duplicatePrevented: true,
+              draft,
+              workspace: sanitizeWorkspaceForClient(state),
+              stats: buildWorkspaceStats(state),
+            });
+          }
+
+          let sendResult: { ok: boolean; error?: string };
+          if (draft.channel === 'email' && draft.targetEmail) {
+            sendResult = await sendGmailMessage(
+              state,
+              {
+                to: draft.targetEmail,
+                cc: draft.cc,
+                subject: draft.subject || 'Message from Qone',
+                body: draft.message,
+                threadId: draft.threadId,
+                inReplyTo: draft.inReplyTo,
+              },
+              userId
+            );
+          } else if (draft.channel === 'whatsapp_status') {
+            const stRes = await callWorkerEndpoint(
+              'post-status',
+              { userId, text: draft.message },
+              20000
+            );
+            sendResult = { ok: stRes.ok, error: stRes.error };
+          } else {
+            sendResult = await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId, {
+              mentionPhones: draft.mentionPhones,
+              quotedMessageId: draft.quotedMessageId,
+              quotedText: draft.quotedText,
+              quotedFromMe: draft.quotedFromMe,
+            });
+          }
           draft.resolvedAt = now;
           if (sendResult.ok) {
             draft.status = 'approved_sent';
             draft.error = undefined;
+            state.sentIdempotencyKeys[idemKey] = now;
+            const idemKeys = Object.keys(state.sentIdempotencyKeys);
+            if (idemKeys.length > 250) {
+              for (const oldKey of idemKeys.slice(0, idemKeys.length - 250)) {
+                delete state.sentIdempotencyKeys[oldKey];
+              }
+            }
           } else {
             draft.status = 'failed';
             draft.error = sendResult.error;
@@ -450,7 +507,7 @@ export async function POST(req: NextRequest) {
             draft,
             sendResult,
             error: sendResult.error,
-            workspace: state,
+            workspace: sanitizeWorkspaceForClient(state),
             stats: buildWorkspaceStats(state),
           });
         }
@@ -469,32 +526,42 @@ export async function POST(req: NextRequest) {
           password?: string;
         };
         const alias = String(raw.alias || '').trim();
-        const origin = String(raw.origin || '').trim();
+        const rawOrigin = String(raw.origin || '').trim();
+        const normalizedOrigin = normalizeVaultOrigin(rawOrigin) || rawOrigin;
         const username = String(raw.username || '').trim();
         const password = String(raw.password || '');
-        if (!alias || !origin || !username) {
+        if (!alias || !normalizedOrigin || !username) {
           return NextResponse.json(
-            { ok: false, error: 'Alias, origin, and username are required.' },
+            { ok: false, error: 'Alias, valid origin URL, and username are required.' },
             { status: 400 }
           );
         }
         const passwordMasked = password
-          ? 'â€¢'.repeat(Math.min(Math.max(password.length, 6), 12))
-          : 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢';
+          ? '•'.repeat(Math.min(Math.max(password.length, 6), 12))
+          : '••••••••';
         const login: VaultLogin = {
           id: `vault-${Date.now()}`,
           alias,
-          origin,
+          origin: normalizedOrigin,
           username,
           passwordMasked,
+          passwordEncrypted: password ? encryptVaultSecret(password) : undefined,
           createdAt: now,
         };
         state.vaultLogins.unshift(login);
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          login,
-          workspace: state,
+          login: {
+            id: login.id,
+            alias: login.alias,
+            origin: login.origin,
+            username: login.username,
+            passwordMasked: login.passwordMasked,
+            hasEncryptedSecret: Boolean(login.passwordEncrypted),
+            createdAt: login.createdAt,
+          },
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -505,7 +572,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -515,7 +582,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           disconnectedEmail: previousEmail || null,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -568,7 +635,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             ok: true,
             app,
-            workspace: state,
+            workspace: sanitizeWorkspaceForClient(state),
             stats: buildWorkspaceStats(state),
           });
         }
@@ -578,7 +645,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           app,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -612,7 +679,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           app,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -623,7 +690,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -651,7 +718,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           client,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -662,7 +729,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -703,7 +770,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           skill,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -723,7 +790,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           skill,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -734,7 +801,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -753,7 +820,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           hardRules: state.settings.hardRules,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -767,7 +834,7 @@ export async function POST(req: NextRequest) {
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -783,7 +850,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           chat,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -802,7 +869,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           chat,
-          workspace: state,
+          workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });
       }
@@ -819,14 +886,14 @@ export async function POST(req: NextRequest) {
           ...state.teamDirectory.filter((t) => t.id !== id),
         ];
         saveWorkspace(state, userId);
-        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+        return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
       }
 
       case 'delete_team_member': {
         const id = String(body.id || '');
         state.teamDirectory = (state.teamDirectory || []).filter((t) => t.id !== id);
         saveWorkspace(state, userId);
-        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+        return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
       }
 
       case 'save_n8n_workflow': {
@@ -841,20 +908,20 @@ export async function POST(req: NextRequest) {
           ...state.n8nWorkflows.filter((w) => w.id !== id),
         ];
         saveWorkspace(state, userId);
-        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+        return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
       }
 
       case 'delete_n8n_workflow': {
         const id = String(body.id || '');
         state.n8nWorkflows = (state.n8nWorkflows || []).filter((w) => w.id !== id);
         saveWorkspace(state, userId);
-        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+        return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
       }
 
       case 'generate_flow_api_key': {
         state.settings.qoneFlowApiKey = `qf_${crypto.randomBytes(18).toString('hex')}`;
         saveWorkspace(state, userId);
-        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+        return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
       }
 
       case 'update_billing': {
@@ -875,7 +942,7 @@ export async function POST(req: NextRequest) {
           state.usage.dailyLimit = plan === 'agency' ? 5000 : plan === 'pro' ? 1500 : plan === 'starter' ? 500 : 100;
         }
         saveWorkspace(state, userId);
-        return NextResponse.json({ ok: true, workspace: state, stats: buildWorkspaceStats(state) });
+        return NextResponse.json({ ok: true, workspace: sanitizeWorkspaceForClient(state), stats: buildWorkspaceStats(state) });
       }
 
       case 'reset_account': {

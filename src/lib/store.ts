@@ -278,6 +278,14 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
         proactiveNotifiedChatKeys: Array.isArray(parsed.proactiveNotifiedChatKeys)
           ? parsed.proactiveNotifiedChatKeys
           : [],
+        lastCommitmentScanAt: parsed.lastCommitmentScanAt,
+        acknowledgedSecretIds: Array.isArray(parsed.acknowledgedSecretIds)
+          ? parsed.acknowledgedSecretIds
+          : [],
+        sentIdempotencyKeys:
+          parsed.sentIdempotencyKeys && typeof parsed.sentIdempotencyKeys === 'object'
+            ? parsed.sentIdempotencyKeys
+            : {},
         lastBriefItems: Array.isArray(parsed.lastBriefItems) ? parsed.lastBriefItems : [],
         briefedCalendarEventIds: Array.isArray(parsed.briefedCalendarEventIds) ? parsed.briefedCalendarEventIds : [],
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,
@@ -318,7 +326,20 @@ export function saveWorkspace(state: ClawWorkspace, userId = 'owner'): void {
   const targetPath = getWorkspacePathForUser(userId);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   state.updatedAt = new Date().toISOString();
-  fs.writeFileSync(targetPath, JSON.stringify(state, null, 2), 'utf-8');
+  // Atomic temp-file write + rename prevents partial/corrupted JSON under concurrent sync & scheduler writes
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf-8');
+  try {
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    // Windows fallback if destination briefly locked
+    fs.copyFileSync(tmpPath, targetPath);
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function resetWorkspace(userId = 'owner'): ClawWorkspace {

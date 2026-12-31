@@ -894,15 +894,112 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     if (!sock || !waLoggedIn) throw new Error('WhatsApp is not connected yet');
   }
 
-  async function sendDirectMessage(phone, message) {
+  async function sendDirectMessage(phone, message, opts = {}) {
     await waitForConnection();
     const text = String(message || '').trim();
     if (!text) throw new Error('Message text is required');
     const jid = resolveTargetJid(phone);
-    await sock.sendMessage(jid, { text });
+    const mentionJids = Array.isArray(opts?.mentionPhones)
+      ? opts.mentionPhones
+          .map((p) => {
+            const d = normalizePhone(p);
+            const norm = d.length === 10 ? `91${d}` : d;
+            return norm.length >= 10 ? `${norm}@s.whatsapp.net` : '';
+          })
+          .filter(Boolean)
+      : [];
+
+    const payload = {
+      text,
+      ...(mentionJids.length > 0 ? { mentions: mentionJids } : {}),
+    };
+
+    let sendOpts;
+    if (opts?.quotedMessageId) {
+      const qParticipant = opts.quotedParticipant ? resolveTargetJid(opts.quotedParticipant) : undefined;
+      sendOpts = {
+        quoted: {
+          key: {
+            remoteJid: jid,
+            id: String(opts.quotedMessageId),
+            fromMe: Boolean(opts.quotedFromMe),
+            ...(qParticipant ? { participant: qParticipant } : {}),
+          },
+          message: {
+            conversation: String(opts.quotedText || ''),
+          },
+        },
+      };
+    }
+
+    await sock.sendMessage(jid, payload, sendOpts);
     lastActivityAt = new Date().toISOString();
-    log(`Sent WhatsApp message to ${jid} (${text.length} chars).`);
+    log(`Sent WhatsApp message to ${jid} (${text.length} chars, mentions=${mentionJids.length}, quoted=${Boolean(sendOpts)}).`);
     return { ok: true, target: jid, sentAt: lastActivityAt };
+  }
+
+  async function postWhatsAppStatus({ text, backgroundColor = '#0F172A', font = 1 }) {
+    await waitForConnection();
+    const body = String(text || '').trim();
+    if (!body) throw new Error('Status text is required');
+    const statusJids = Array.from(contactsByJid.keys())
+      .filter((j) => j.endsWith('@s.whatsapp.net') && !isSelfJid(j))
+      .slice(0, 250);
+    if (sock?.user?.id) {
+      statusJids.unshift(`${jidToPhone(sock.user.id)}@s.whatsapp.net`);
+    }
+    await sock.sendMessage(
+      'status@broadcast',
+      { text: body },
+      {
+        backgroundColor: String(backgroundColor || '#0F172A'),
+        font: Number(font) || 1,
+        statusJidList: Array.from(new Set(statusJids)),
+      }
+    );
+    lastActivityAt = new Date().toISOString();
+    log(`Posted WhatsApp Status (${body.length} chars to ${statusJids.length} contacts).`);
+    return { ok: true, recipientsCount: statusJids.length, sentAt: lastActivityAt };
+  }
+
+  async function createWhatsAppGroup({ subject, participantPhones }) {
+    await waitForConnection();
+    const title = String(subject || '').trim();
+    if (!title) throw new Error('Group subject is required');
+    const jids = (Array.isArray(participantPhones) ? participantPhones : [])
+      .map((p) => {
+        const d = normalizePhone(p);
+        const norm = d.length === 10 ? `91${d}` : d;
+        return norm.length >= 10 ? `${norm}@s.whatsapp.net` : '';
+      })
+      .filter(Boolean);
+    if (jids.length === 0) throw new Error('At least one valid participant phone number is required');
+    const created = await sock.groupCreate(title, jids);
+    const groupId = created?.id ? `group-${String(created.id).split('@')[0]}` : '';
+    if (created?.id) groupNamesByJid.set(created.id, title);
+    lastActivityAt = new Date().toISOString();
+    log(`Created WhatsApp group "${title}" (${groupId}) with ${jids.length} participants.`);
+    return { ok: true, groupId, jid: created?.id, subject: title, participantCount: jids.length };
+  }
+
+  async function manageGroupParticipants({ groupId, participantPhones, action }) {
+    await waitForConnection();
+    const jid = resolveTargetJid(groupId);
+    if (!jid.endsWith('@g.us')) throw new Error('Valid WhatsApp group ID is required');
+    const validActions = new Set(['add', 'remove', 'promote', 'demote']);
+    if (!validActions.has(action)) throw new Error(`Unsupported group action: ${action}`);
+    const jids = (Array.isArray(participantPhones) ? participantPhones : [])
+      .map((p) => {
+        const d = normalizePhone(p);
+        const norm = d.length === 10 ? `91${d}` : d;
+        return norm.length >= 10 ? `${norm}@s.whatsapp.net` : '';
+      })
+      .filter(Boolean);
+    if (jids.length === 0) throw new Error('At least one valid participant phone number is required');
+    const res = await sock.groupParticipantsUpdate(jid, jids, action);
+    lastActivityAt = new Date().toISOString();
+    log(`Group "${jid}" participants ${action} (${jids.length} users).`);
+    return { ok: true, target: jid, action, results: res };
   }
 
   async function sendDocumentMessage(phone, { base64, fileName, mimetype, caption }) {
@@ -1293,16 +1390,19 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
           const res = ingestWhatsAppMessage(waMsg);
           if (!res) continue;
 
-          // In-chat `/qone <instruction>` command from owner in ANY DM or group!
+          // In-chat `/qone <instruction>` or `/ignore` command from owner in ANY DM or group!
           if (
             waMsg?.key?.fromMe &&
             (type === 'notify' || type === 'append') &&
-            /^\/qone\s+/i.test(res.info.body)
+            (/^\/qone\s+/i.test(res.info.body) || /^\/ignore$/i.test(res.info.body.trim()))
           ) {
-            const promptText = res.info.body.replace(/^\/qone\s+/i, '').trim();
             const rawJid = waMsg.key.remoteJid;
             const jid = canonicalJid(rawJid, waMsg.key.remoteJidAlt);
             const chatName = resolveChatName(jid, res.rec?.name || '');
+            const isBareIgnore = /^\/ignore$/i.test(res.info.body.trim());
+            const promptText = isBareIgnore
+              ? `/ignore ${chatName}`
+              : `[Context: Chat with ${chatName}] ${res.info.body.replace(/^\/qone\s+/i, '').trim()}`;
             if (promptText && sock && waLoggedIn) {
               fetchJson(`${appBaseUrl}/api/agent`, {
                 method: 'POST',
@@ -1312,13 +1412,13 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
                   'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
                 },
                 body: JSON.stringify({
-                  message: `[Context: Chat with ${chatName}] ${promptText}`,
+                  message: promptText,
                   source: 'self_chat',
                 }),
               })
                 .then(async (agentRes) => {
                   const reply = agentRes.data?.reply;
-                  if (reply && sock && waLoggedIn) {
+                  if (reply && sock && waLoggedIn && !isBareIgnore) {
                     await sock.sendMessage(rawJid, { text: `⚡ Qone: ${reply}` });
                   }
                 })
@@ -1408,6 +1508,9 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
     flushAllChatsToApp,
     fetchChatHistoryOnDemand,
     sendDirectMessage,
+    postWhatsAppStatus,
+    createWhatsAppGroup,
+    manageGroupParticipants,
     sendDocumentMessage,
     sendPollMessage,
     sendLocationMessage,

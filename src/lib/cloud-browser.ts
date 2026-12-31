@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { sanitizeUserId } from './tenants';
+import { decryptVaultSecret, normalizeVaultOrigin } from './vault-crypto';
+import type { VaultLogin } from './types';
 
 export const BROWSER_VIEWPORT_WIDTH = 1280;
 export const BROWSER_VIEWPORT_HEIGHT = 800;
@@ -1681,6 +1683,137 @@ export async function browserCompleteHumanTakeover(userId: string): Promise<{
       title: session.lastTitle,
       visibleText: '',
       error: message,
+    };
+  }
+}
+
+export async function browserVaultAutofillLogin(
+  userId: string,
+  vaultEntry: VaultLogin,
+  submit = true
+): Promise<BrowserPageSnapshot & { filledUsername?: boolean; filledPassword?: boolean; submitted?: boolean }> {
+  const session = await getOrRestoreSession(userId);
+  if (!session) {
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'No active browser session. Call browser_open_url on the portal login page first.',
+    };
+  }
+
+  const allowedOrigin = normalizeVaultOrigin(vaultEntry.origin);
+  if (!allowedOrigin) {
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'Vault entry does not have a valid http(s) origin.',
+    };
+  }
+
+  const secret = decryptVaultSecret(vaultEntry.passwordEncrypted);
+  if (!secret) {
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'Vault entry has no encrypted password saved. Re-save it in Qone Settings -> Browser Vault.',
+    };
+  }
+
+  try {
+    const page = await ensureActivePage(session);
+    resetIdleTimer(session);
+    const currentOrigin = normalizeVaultOrigin(page.url());
+    if (!currentOrigin || currentOrigin !== allowedOrigin) {
+      return {
+        ok: false,
+        url: page.url(),
+        title: session.lastTitle,
+        visibleText: '',
+        interactiveElements: [],
+        scrollContainers: [],
+        error: `Origin lock blocked autofill: active page is "${currentOrigin || 'unknown'}", but vault entry "${vaultEntry.alias}" is locked strictly to "${allowedOrigin}".`,
+      };
+    }
+
+    const beforeUrl = page.url();
+    const beforeText = await extractVisibleText(page, 4000);
+    let filledUsername = false;
+    let filledPassword = false;
+    let submitted = false;
+
+    const userSelectors = [
+      'input[type="email"]',
+      'input[autocomplete="username"]',
+      'input[name*="email" i]',
+      'input[name*="user" i]',
+      'input[name*="login" i]',
+      'input[type="tel"]',
+      'input[type="text"]',
+    ];
+    for (const sel of userSelectors) {
+      const picked = await pickBestVisibleMatch(page.locator(sel));
+      if (picked) {
+        await picked.loc.fill(vaultEntry.username, { timeout: 4000 });
+        filledUsername = true;
+        break;
+      }
+    }
+
+    const passPicked = await pickBestVisibleMatch(page.locator('input[type="password"]'));
+    if (passPicked) {
+      // Filled strictly in server memory — NEVER logged or returned to LLM!
+      await passPicked.loc.fill(secret, { timeout: 4000 });
+      filledPassword = true;
+    }
+
+    if (submit && (filledUsername || filledPassword)) {
+      const submitSelectors = [
+        'button[type="submit"]',
+        'input[type="submit"]',
+        'button:has-text("Sign in")',
+        'button:has-text("Log in")',
+        'button:has-text("Login")',
+        'button:has-text("Continue")',
+      ];
+      for (const sel of submitSelectors) {
+        const picked = await pickBestVisibleMatch(page.locator(sel));
+        if (picked) {
+          await picked.loc.click({ timeout: 3000 }).catch(() => {});
+          submitted = true;
+          break;
+        }
+      }
+      if (!submitted) {
+        await page.keyboard.press('Enter').catch(() => {});
+        submitted = true;
+      }
+      await waitForPageUpdateAfterAction(page, beforeText, beforeUrl, 4000);
+    }
+
+    const snap = await capturePageSnapshot(session);
+    resetIdleTimer(session);
+    return { ...snap, ok: filledUsername || filledPassword, filledUsername, filledPassword, submitted };
+  } catch (err) {
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 }

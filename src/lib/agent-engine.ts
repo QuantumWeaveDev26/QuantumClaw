@@ -95,7 +95,7 @@ function formatIstShort(iso?: string): string {
 function isStrictlyReadOnlyQuestion(prompt: string): boolean {
   const p = String(prompt || '').trim();
   const hasOutboundVerb =
-    /\b(send|text|whatsapp|message\s+(?:to\s+)?[a-z0-9+]|draft|reply|email\s+[a-z0-9]|mail\s+[a-z0-9]|ask\s+(?:him|her|them)|tell\s+(?:him|her|them)|ping\s+[a-z]|poll|location\s+pin|event\s+card|rsvp|schedule\s+(?:a\s+)?(?:message|whatsapp)|batch\s+send|mass\s+send|change\s+(?:it|the\s+draft)|edit\s+(?:it|the\s+draft)|revise|rewrite|rephrase|instead|make\s+it)\b/i.test(
+    /\b(send|text|whatsapp|message\s+(?:to\s+)?[a-z0-9+]|draft|reply|forward|post\s+(?:a\s+)?(?:whatsapp\s+)?status|create\s+(?:a\s+)?(?:whatsapp\s+)?group|add\s+.+\s+to\s+group|remove\s+.+\s+from\s+group|email\s+[a-z0-9]|mail\s+[a-z0-9]|ask\s+(?:him|her|them)|tell\s+(?:him|her|them)|ping\s+[a-z]|poll|location\s+pin|event\s+card|rsvp|schedule\s+(?:a\s+)?(?:message|whatsapp)|batch\s+send|mass\s+send|change\s+(?:it|the\s+draft)|edit\s+(?:it|the\s+draft)|revise|rewrite|rephrase|instead|make\s+it)\b/i.test(
       p
     );
   if (hasOutboundVerb) return false;
@@ -242,6 +242,13 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `- "Login to my Jio" / "Check my Jio plan" -> call \`browser_open_url\` on \`https://www.jio.com/selfcare/login/\` (or \`https://www.jio.com/selfcare/dashboard/\` if already logged in). If login screen appears, call \`browser_request_human_takeover\`. Once logged in, ALWAYS scroll sidebars (\`browser_scroll\`) + click every linked number (\`browser_click\` / \`browser_click_each_and_read\`) + click \`"View plan"\` for full plan details!`,
     `- "Every morning at 8 AM send my brief" / "Every Monday check my mobile plan" / "List my automations" -> call \`manage_scheduled_automations\`.`,
     `- "Alert me whenever someone mentions invoice/quotation" / "Watch chats from Pavana" / "List my watch rules" -> call \`manage_watch_rules\`.`,
+    `- "What did I promise?" / "List my open commitments / overdue items" / "Mark commitment done" -> call \`manage_commitments\`.`,
+    `- "Dismiss that secret alert" / "Which secrets are still flagged?" -> call \`dismiss_exposed_secret\`.`,
+    `- "Quote-reply to X's message" / "Tag @Akarsh in the group" / "Send as my assistant" -> pass \`quotedMessageId\`+\`quotedText\`, \`mentionPhones\`, or \`sendAsAssistant: true\` to \`draft_whatsapp_for_approval\`.`,
+    `- "Post a WhatsApp status" -> call \`draft_whatsapp_status_for_approval\` (approval-first, never posts unapproved!). "Create a WhatsApp group" / "Add/remove X from group" -> \`create_whatsapp_group\` / \`manage_whatsapp_group_members\`.`,
+    `- "Archive / star / label / mark read that email" -> \`manage_gmail_message\` (never deletes!). "Forward that email to X" -> \`draft_email_forward_for_approval\`. "Reply-All / CC someone" -> pass \`cc\` to \`draft_email_for_approval\`.`,
+    `- "When am I free tomorrow for a 45-min call?" / "Any calendar conflicts?" -> call \`find_calendar_free_slots\`.`,
+    `- "Log in using my saved vault password for X" / "List saved vault logins" -> \`manage_vault_logins\` & \`browser_vault_login\` (strictly origin-locked AES-256-GCM, password never enters chat).`,
     '',
     `USER_FACTS (Fact Memory Ledger — treat as authoritative ground truth):`,
     userFactsBlock,

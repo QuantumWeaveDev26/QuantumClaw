@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import {
   ApprovalDraft,
   ClawChat,
+  ClawMatter,
   ClawMission,
   ClawReminder,
   ClawWorkspace,
@@ -17,6 +19,11 @@ import {
 } from './wa-search';
 import { redactSecrets, scanExposedSecretsInChats } from './secret-guard';
 import {
+  getActiveExposedSecretWarnings,
+  syncCrossDayCommitments,
+} from './commitment-tracker';
+import { normalizeVaultOrigin } from './vault-crypto';
+import {
   appendGoogleSheetRow,
   buildGoogleConnectUrl,
   createCalendarEvent,
@@ -27,16 +34,19 @@ import {
   deleteCalendarEvent,
   disconnectGoogleAccount,
   fetchRecentGoogleMeetTranscripts,
+  findCalendarFreeSlots,
   getGmailMessageDetail,
   listCalendarEvents,
   listFilesInGoogleDriveFolder,
   listGmailMessages,
+  modifyGmailMessage,
   readGoogleDocText,
   readGoogleSheetRows,
   resolveDriveMimeType,
   searchGoogleDriveFiles,
   shareGoogleDriveFile,
   updateCalendarEvent,
+  type GmailTriageAction,
 } from './google-workspace';
 import {
   browserClickByTextOrSelector,
@@ -49,6 +59,7 @@ import {
   browserReadPage,
   browserRequestHumanTakeover,
   browserScroll,
+  browserVaultAutofillLogin,
   browserWait,
   getBrowserSessionStatus,
 } from './cloud-browser';
@@ -150,14 +161,41 @@ export async function callWorkerEndpoint(
   }
 }
 
+export interface WhatsAppSendOptions {
+  mentionPhones?: string[];
+  quotedMessageId?: string;
+  quotedText?: string;
+  quotedFromMe?: boolean;
+  quotedParticipant?: string;
+}
+
+const RECENT_WHATSAPP_SEND_HASHES = new Map<string, number>();
+
 export async function dispatchWhatsAppSend(
   phone: string,
   message: string,
-  userId = 'owner'
+  userId = 'owner',
+  opts?: WhatsAppSendOptions
 ): Promise<SendDispatchResult> {
-  const digits = normalizeDigits(phone);
+  const rawTarget = String(phone || '').trim();
+  const isGroupJid = rawTarget.includes('@g.us');
+  const digits = isGroupJid ? rawTarget : normalizeDigits(rawTarget);
   if (!digits) {
     return { ok: false, error: 'Missing target phone number.' };
+  }
+
+  // 60-second outbound send idempotency guard to prevent accidental retries from double-sending
+  const nowMs = Date.now();
+  for (const [k, ts] of RECENT_WHATSAPP_SEND_HASHES.entries()) {
+    if (nowMs - ts > 60_000) RECENT_WHATSAPP_SEND_HASHES.delete(k);
+  }
+  const sendHash = crypto
+    .createHash('sha256')
+    .update(`${userId}|${digits}|${message.trim()}|${opts?.quotedMessageId || ''}`)
+    .digest('hex')
+    .slice(0, 24);
+  if (RECENT_WHATSAPP_SEND_HASHES.has(sendHash)) {
+    return { ok: true };
   }
 
   const controller = new AbortController();
@@ -166,7 +204,16 @@ export async function dispatchWhatsAppSend(
     const res = await fetch(WORKER_SEND_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, phone: digits, message }),
+      body: JSON.stringify({
+        userId,
+        phone: digits,
+        message,
+        ...(opts?.mentionPhones?.length ? { mentionPhones: opts.mentionPhones } : {}),
+        ...(opts?.quotedMessageId ? { quotedMessageId: opts.quotedMessageId } : {}),
+        ...(opts?.quotedText ? { quotedText: opts.quotedText } : {}),
+        ...(typeof opts?.quotedFromMe === 'boolean' ? { quotedFromMe: opts.quotedFromMe } : {}),
+        ...(opts?.quotedParticipant ? { quotedParticipant: opts.quotedParticipant } : {}),
+      }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -180,6 +227,7 @@ export async function dispatchWhatsAppSend(
     if (data.ok === false) {
       return { ok: false, error: data.error || 'WhatsApp worker rejected send.' };
     }
+    RECENT_WHATSAPP_SEND_HASHES.set(sendHash, nowMs);
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to reach WhatsApp worker';
@@ -678,11 +726,15 @@ export function buildLeadsReport(
 export const OUTBOUND_GUARDED_TOOLS = new Set([
   'draft_whatsapp_for_approval',
   'draft_batch_whatsapp_for_approval',
+  'draft_whatsapp_status_for_approval',
   'draft_email_for_approval',
+  'draft_email_forward_for_approval',
   'schedule_whatsapp_message',
   'send_whatsapp_poll',
   'send_whatsapp_location',
   'send_whatsapp_event',
+  'create_whatsapp_group',
+  'manage_whatsapp_group_members',
 ]);
 
 export const AGENT_TOOLS = [
@@ -900,11 +952,16 @@ export const AGENT_TOOLS = [
     function: {
       name: 'draft_email_for_approval',
       description:
-        'Stage an email draft for explicit owner approval before sending via Gmail. NEVER sends automatically. Supports replying in-thread via optional threadId and inReplyTo.',
+        'Stage an email draft for explicit owner approval before sending via Gmail. NEVER sends automatically. Supports Reply-All via cc and replying in-thread via optional threadId and inReplyTo.',
       parameters: {
         type: 'object',
         properties: {
           to: { type: 'string', description: 'Recipient email address.' },
+          cc: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional CC email addresses (use for Reply-All or looping in colleagues).',
+          },
           subject: { type: 'string', description: 'Email subject line.' },
           body: { type: 'string', description: 'Polished ready-to-send email body.' },
           threadId: { type: 'string', description: 'Optional Gmail threadId when replying to an existing thread.' },
@@ -1388,7 +1445,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'draft_whatsapp_for_approval',
       description:
-        'Stage a WhatsApp message draft to a human contact/group for approval (or auto-send ONLY if sendsWithoutAsking is enabled on that chat). NEVER call this on read-only questions. ALWAYS rewrite into natural second-person text in the owner’s writing voice. NEVER draft messages to bot chats like Quantum Weave.',
+        'Stage a WhatsApp message draft to a human contact/group for approval (or auto-send ONLY if sendsWithoutAsking is enabled on that chat). Supports native quote-reply (quotedMessageId + quotedText), group @mentions (mentionPhones), and "Send as Assistant" persona mode (sendAsAssistant=true). NEVER call this on read-only questions. NEVER draft messages to bot chats like Quantum Weave.',
       parameters: {
         type: 'object',
         properties: {
@@ -1401,6 +1458,28 @@ export const AGENT_TOOLS = [
             type: 'string',
             description:
               'Short verbatim quote from the user’s prompt proving they explicitly asked to message/draft/reply to this contact.',
+          },
+          quotedMessageId: {
+            type: 'string',
+            description: 'Optional WhatsApp message ID to natively quote-reply to (from read_whatsapp_thread).',
+          },
+          quotedText: {
+            type: 'string',
+            description: 'Optional text snippet of the quoted message (paired with quotedMessageId).',
+          },
+          quotedFromMe: {
+            type: 'boolean',
+            description: 'Optional: true if the quoted message was sent by the owner.',
+          },
+          mentionPhones: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional list of group member names or phone numbers to natively @mention in a group chat.',
+          },
+          sendAsAssistant: {
+            type: 'boolean',
+            description:
+              'Set true ONLY when the user asks Qone to introduce itself as their AI assistant (e.g. "send as assistant" / "tell them you are my assistant") instead of writing in the owner’s own first-person voice.',
           },
           reason: { type: 'string', description: 'Optional short human-friendly context.' },
         },
@@ -1886,6 +1965,241 @@ export const AGENT_TOOLS = [
       },
     },
   },
+
+  // ---- CROSS-DAY COMMITMENTS, SECRET WARNINGS, WHATSAPP POWER ACTIONS, GMAIL TRIAGE, CALENDAR SLOTS & ENCRYPTED VAULT ----
+  {
+    type: 'function',
+    function: {
+      name: 'manage_commitments',
+      description:
+        'Manage Qone’s persistent Cross-Day Commitment & Deadline Tracker across WhatsApp threads: list open/overdue commitments, scan chats now (`sync`), add a manual commitment/deadline, mark one done (`complete`), or snooze its deadline (`snooze`).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'add', 'complete', 'snooze', 'sync'],
+            description: 'Operation to perform on persistent commitments.',
+          },
+          idOrQuery: {
+            type: 'string',
+            description: 'Commitment ID or partial title/contact name (for complete or snooze).',
+          },
+          title: { type: 'string', description: 'Commitment summary (for add).' },
+          contactName: { type: 'string', description: 'Contact or chat name (for add).' },
+          bucket: {
+            type: 'string',
+            enum: ['needs_you', 'waiting', 'later'],
+            description: 'Whether owner owes this ("needs_you") or is waiting on someone else ("waiting").',
+          },
+          dueAtIso: {
+            type: 'string',
+            description: 'Optional ISO 8601 deadline with +05:30 IST offset (for add or snooze).',
+          },
+          includeDone: { type: 'boolean', description: 'Include completed commitments when listing (default false).' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dismiss_exposed_secret',
+      description:
+        'List active proactive exposed-secret security warnings or dismiss a specific warning once the user has rotated/resolved the credential.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'dismiss'],
+            description: 'List active secret alerts or dismiss one by fingerprint/chatName.',
+          },
+          fingerprintOrQuery: {
+            type: 'string',
+            description: 'Fingerprint ID or chat name / secret kind to dismiss (required for dismiss).',
+          },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_whatsapp_status_for_approval',
+      description:
+        'Stage a WhatsApp Status (24h story text update) for explicit owner approval before posting to status@broadcast. NEVER posts automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Text update to post on the user’s WhatsApp Status.' },
+          userIntentQuote: {
+            type: 'string',
+            description: 'Short verbatim quote proving the user asked to post a WhatsApp status.',
+          },
+        },
+        required: ['text', 'userIntentQuote'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_whatsapp_group',
+      description: 'Create a new WhatsApp group with a given title and list of participant names or phone numbers.',
+      parameters: {
+        type: 'object',
+        properties: {
+          subject: { type: 'string', description: 'New WhatsApp group name (max 100 chars).' },
+          participants: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'List of contact names or phone numbers to add to the new group.',
+          },
+        },
+        required: ['subject', 'participants'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_whatsapp_group_members',
+      description: 'Add, remove, promote, or demote participants in an existing WhatsApp group.',
+      parameters: {
+        type: 'object',
+        properties: {
+          groupNameOrId: { type: 'string', description: 'Target WhatsApp group name or JID.' },
+          action: {
+            type: 'string',
+            enum: ['add', 'remove', 'promote', 'demote'],
+            description: 'Group participant action.',
+          },
+          participants: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Contact names or phone numbers to add/remove/promote/demote.',
+          },
+        },
+        required: ['groupNameOrId', 'action', 'participants'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_gmail_message',
+      description:
+        'Triage a Gmail message by messageId (from search_gmail): archive, mark_read, mark_unread, star, unstar, add_label, or remove_label. NEVER deletes emails.',
+      parameters: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: 'Gmail message ID returned by search_gmail.' },
+          action: {
+            type: 'string',
+            enum: ['archive', 'mark_read', 'mark_unread', 'star', 'unstar', 'add_label', 'remove_label'],
+            description: 'Gmail triage operation to apply.',
+          },
+          labelName: {
+            type: 'string',
+            description: 'Gmail label name (required when action is add_label or remove_label).',
+          },
+        },
+        required: ['messageId', 'action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'draft_email_forward_for_approval',
+      description:
+        'Fetch an existing Gmail message by messageId and stage a polished approval-first forwarded email draft (with optional intro note and CC list). NEVER sends without approval.',
+      parameters: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: 'Original Gmail message ID (from search_gmail).' },
+          to: { type: 'string', description: 'Recipient email address to forward to.' },
+          cc: { type: 'array', items: { type: 'string' }, description: 'Optional CC email addresses.' },
+          note: { type: 'string', description: 'Optional short cover note placed above the forwarded email.' },
+          userIntentQuote: {
+            type: 'string',
+            description: 'Short verbatim quote proving the user asked to forward this email.',
+          },
+        },
+        required: ['messageId', 'to'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_calendar_free_slots',
+      description:
+        'Analyze the user’s Google Calendar to find exact free IST meeting slots of a requested duration AND detect any overlapping/double-booked calendar conflicts.',
+      parameters: {
+        type: 'object',
+        properties: {
+          dateIso: {
+            type: 'string',
+            description: 'Optional starting date YYYY-MM-DD in IST (defaults to today IST).',
+          },
+          daysAhead: { type: 'number', description: 'Number of days to inspect (default 3, max 14).' },
+          durationMinutes: {
+            type: 'number',
+            description: 'Minimum free slot duration in minutes (default 30, e.g. 30 or 60).',
+          },
+          workStartHourIst: { type: 'number', description: 'Workday start hour in IST 24h (default 10).' },
+          workEndHourIst: { type: 'number', description: 'Workday end hour in IST 24h (default 19).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_vault_logins',
+      description:
+        'List saved origin-locked Browser Vault credentials (alias, origin, username only — NEVER returns passwords) or delete an obsolete vault login.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'delete'],
+            description: 'List saved vault logins or delete one by alias/id.',
+          },
+          idOrAlias: { type: 'string', description: 'Vault login ID or alias (required for delete).' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_vault_login',
+      description:
+        'Autofill a saved AES-256-GCM encrypted Browser Vault login directly into the active cloud browser login page. Strictly origin-locked: ONLY fills if the active page origin exactly matches the vault entry’s origin. The password is decrypted strictly inside server memory and NEVER exposed to chat or the LLM.',
+      parameters: {
+        type: 'object',
+        properties: {
+          aliasOrOrigin: {
+            type: 'string',
+            description: 'Saved vault entry alias (e.g. "Zoho CRM") or origin URL.',
+          },
+          submit: {
+            type: 'boolean',
+            description: 'Automatically click Sign in / Submit after autofill (default true).',
+          },
+        },
+        required: ['aliasOrOrigin'],
+      },
+    },
+  },
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -2112,6 +2426,9 @@ export async function executeAgentTool(
         };
       }
       const to = String(args.to || '').trim();
+      const cc = Array.isArray(args.cc)
+        ? args.cc.map((e) => String(e || '').trim()).filter((e) => e.includes('@'))
+        : undefined;
       const subject = String(args.subject || 'Quick note').trim();
       const body = String(args.body || '').trim();
       const threadId = args.threadId ? String(args.threadId).trim() : undefined;
@@ -2140,6 +2457,7 @@ export async function executeAgentTool(
         channel: 'email',
         targetPhone: '',
         targetEmail: to,
+        ...(cc && cc.length > 0 ? { cc } : {}),
         subject,
         ...(threadId ? { threadId } : {}),
         ...(inReplyTo ? { inReplyTo } : {}),
@@ -2149,6 +2467,7 @@ export async function executeAgentTool(
         source,
         status: 'pending',
         createdAt: now,
+        idempotencyKey: `email-${Date.now()}-${to.toLowerCase()}`,
       };
       state.approvals.unshift(draft);
       return {
@@ -2157,6 +2476,7 @@ export async function executeAgentTool(
           status: 'pending_approval',
           draftId: draft.id,
           to,
+          ...(cc && cc.length > 0 ? { cc } : {}),
           subject,
           ...(threadId ? { threadId } : {}),
           body,
@@ -2974,23 +3294,69 @@ export async function executeAgentTool(
         };
       }
 
+      const sendAsAssistant = args.sendAsAssistant === true;
+      let finalMessage = message;
+      if (
+        sendAsAssistant &&
+        !/\b(assistant|on\s+behalf\s+of|qone)\b/i.test(finalMessage)
+      ) {
+        const ownerName = state.settings.ownerName || 'my manager';
+        finalMessage = `Hi — this is ${state.settings.brandName || 'Qone'}, ${ownerName}'s assistant. ${finalMessage}`;
+      }
+
+      const quotedMessageId = args.quotedMessageId ? String(args.quotedMessageId).trim() : undefined;
+      const quotedText = args.quotedText ? String(args.quotedText).trim().slice(0, 300) : undefined;
+      const quotedFromMe = typeof args.quotedFromMe === 'boolean' ? args.quotedFromMe : undefined;
+
+      let resolvedMentionPhones: string[] | undefined;
+      if (Array.isArray(args.mentionPhones) && args.mentionPhones.length > 0) {
+        const outMentions: string[] = [];
+        for (const item of args.mentionPhones) {
+          const rawM = String(item || '').trim();
+          if (!rawM) continue;
+          const directM = normalizeWhatsAppPhone(rawM);
+          if (directM.length >= 10) {
+            outMentions.push(directM);
+          } else {
+            const cands = resolveWhatsAppRecipients(state, rawM);
+            if (cands[0]?.phone) outMentions.push(cands[0].phone);
+          }
+        }
+        if (outMentions.length > 0) {
+          resolvedMentionPhones = Array.from(new Set(outMentions));
+        }
+      }
+
       const draft: ApprovalDraft = {
         id: `appr-${Date.now()}`,
         channel: 'whatsapp',
         targetPhone,
         targetName,
-        message,
+        message: finalMessage,
         reason: args.reason
           ? String(args.reason).trim()
-          : `Natural-language WhatsApp request via ${source}`,
+          : sendAsAssistant
+            ? `Send as Assistant draft via ${source}`
+            : `Natural-language WhatsApp request via ${source}`,
         source,
         status: 'pending',
         createdAt: now,
+        ...(quotedMessageId ? { quotedMessageId } : {}),
+        ...(quotedText ? { quotedText } : {}),
+        ...(typeof quotedFromMe === 'boolean' ? { quotedFromMe } : {}),
+        ...(resolvedMentionPhones ? { mentionPhones: resolvedMentionPhones } : {}),
+        ...(sendAsAssistant ? { sendAsAssistant: true } : {}),
+        idempotencyKey: `wa-${Date.now()}-${targetPhone}`,
       };
 
       // Autonomous Mode ONLY if explicitly enabled on this specific chat
       if (matchedChat?.sendsWithoutAsking === true) {
-        const sendRes = await dispatchWhatsAppSend(targetPhone, message, userId);
+        const sendRes = await dispatchWhatsAppSend(targetPhone, finalMessage, userId, {
+          mentionPhones: resolvedMentionPhones,
+          quotedMessageId,
+          quotedText,
+          quotedFromMe,
+        });
         draft.resolvedAt = now;
         if (sendRes.ok) {
           draft.status = 'approved_sent';
@@ -3002,7 +3368,10 @@ export async function executeAgentTool(
               draftId: draft.id,
               targetName,
               targetPhone,
-              message,
+              message: finalMessage,
+              ...(sendAsAssistant ? { sendAsAssistant: true } : {}),
+              ...(quotedMessageId ? { quotedMessageId } : {}),
+              ...(resolvedMentionPhones ? { mentionPhones: resolvedMentionPhones } : {}),
             }),
             mutated: true,
             createdApproval: draft,
@@ -3032,9 +3401,12 @@ export async function executeAgentTool(
           draftId: draft.id,
           targetName,
           targetPhone,
-          message,
+          message: finalMessage,
+          ...(sendAsAssistant ? { sendAsAssistant: true } : {}),
+          ...(quotedMessageId ? { quotedMessageId, quotedText } : {}),
+          ...(resolvedMentionPhones ? { mentionPhones: resolvedMentionPhones } : {}),
           instruction:
-            'Show this WhatsApp draft clearly with recipient name and phone, and invite the user to reply "send" or react 👍.',
+            'Show this WhatsApp draft clearly with recipient name and phone (mentioning quote-reply, @mentions, or Send-as-Assistant mode if used), and invite the user to reply "send" or react 👍.',
         }),
         mutated: true,
         createdApproval: draft,
@@ -3906,6 +4278,493 @@ export async function executeAgentTool(
       }
 
       return { output: JSON.stringify({ ok: false, error: `Unsupported action: ${act}` }), mutated: false };
+    }
+
+    // ---- CROSS-DAY COMMITMENTS, SECRET WARNINGS, WHATSAPP POWER ACTIONS, GMAIL TRIAGE, CALENDAR SLOTS & ENCRYPTED VAULT ----
+    case 'manage_commitments': {
+      if (!Array.isArray(state.matters)) state.matters = [];
+      const act = String(args.action || 'list').toLowerCase();
+
+      if (act === 'sync') {
+        const syncRes = await syncCrossDayCommitments(state, { force: true });
+        const open = state.matters.filter((m) => !m.done).slice(0, 20);
+        return {
+          output: JSON.stringify({ ok: true, ...syncRes, open }),
+          mutated: syncRes.added > 0 || syncRes.closed > 0,
+        };
+      }
+
+      if (act === 'list') {
+        const includeDone = args.includeDone === true;
+        const items = state.matters
+          .filter((m) => includeDone || !m.done)
+          .slice(0, 25);
+        return {
+          output: JSON.stringify({
+            ok: true,
+            openCount: state.matters.filter((m) => !m.done).length,
+            totalCount: state.matters.length,
+            commitments: items,
+          }),
+          mutated: false,
+        };
+      }
+
+      if (act === 'add') {
+        const title = String(args.title || '').trim();
+        if (!title) {
+          return { output: JSON.stringify({ ok: false, error: 'title is required.' }), mutated: false };
+        }
+        const contactName = String(args.contactName || 'General').trim();
+        const matched = findMatchingChat(state, contactName);
+        const bucket =
+          args.bucket === 'waiting' || args.bucket === 'later' ? args.bucket : 'needs_you';
+        const dueAtIso =
+          args.dueAtIso && !Number.isNaN(Date.parse(String(args.dueAtIso)))
+            ? new Date(String(args.dueAtIso)).toISOString()
+            : undefined;
+        const item: ClawMatter = {
+          id: `matter-${Date.now().toString(36)}`,
+          chatId: matched?.id || 'manual',
+          chatName: matched?.name || contactName,
+          title,
+          summary: title,
+          bucket,
+          updatedAt: now,
+          ...(dueAtIso ? { dueAtIso } : {}),
+          done: false,
+        };
+        state.matters.unshift(item);
+        return {
+          output: JSON.stringify({ ok: true, commitment: item }),
+          mutated: true,
+        };
+      }
+
+      const key = String(args.idOrQuery || '').trim().toLowerCase();
+      const target = state.matters.find(
+        (m) =>
+          m.id.toLowerCase() === key ||
+          m.title.toLowerCase().includes(key) ||
+          m.chatName.toLowerCase().includes(key)
+      );
+      if (!target) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No commitment matched "${args.idOrQuery || ''}".`,
+            open: state.matters.filter((m) => !m.done).slice(0, 10).map((m) => ({
+              id: m.id,
+              chatName: m.chatName,
+              title: m.title,
+            })),
+          }),
+          mutated: false,
+        };
+      }
+
+      if (act === 'complete') {
+        target.done = true;
+        target.resolvedAt = now;
+        return { output: JSON.stringify({ ok: true, completed: target }), mutated: true };
+      }
+
+      if (act === 'snooze') {
+        const nextDue =
+          args.dueAtIso && !Number.isNaN(Date.parse(String(args.dueAtIso)))
+            ? new Date(String(args.dueAtIso)).toISOString()
+            : new Date(Date.now() + 24 * 3600_000).toISOString();
+        target.dueAtIso = nextDue;
+        target.nudgedAt = undefined;
+        return { output: JSON.stringify({ ok: true, snoozed: target }), mutated: true };
+      }
+
+      return { output: JSON.stringify({ ok: false, error: `Unsupported action: ${act}` }), mutated: false };
+    }
+
+    case 'dismiss_exposed_secret': {
+      const act = String(args.action || 'list').toLowerCase();
+      const active = getActiveExposedSecretWarnings(state);
+      if (act === 'list') {
+        return {
+          output: JSON.stringify({
+            ok: true,
+            activeCount: active.length,
+            warnings: active,
+          }),
+          mutated: false,
+        };
+      }
+      const q = String(args.fingerprintOrQuery || '').trim().toLowerCase();
+      if (!q) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'fingerprintOrQuery is required to dismiss.' }),
+          mutated: false,
+        };
+      }
+      const matched = active.filter(
+        (w) =>
+          w.secretId.toLowerCase() === q ||
+          w.chatName.toLowerCase().includes(q) ||
+          w.secretType.toLowerCase().includes(q)
+      );
+      if (matched.length === 0) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No active secret alert matched "${args.fingerprintOrQuery}".`,
+            active,
+          }),
+          mutated: false,
+        };
+      }
+      if (!Array.isArray(state.acknowledgedSecretIds)) state.acknowledgedSecretIds = [];
+      for (const m of matched) {
+        if (!state.acknowledgedSecretIds.includes(m.secretId)) {
+          state.acknowledgedSecretIds.push(m.secretId);
+        }
+      }
+      return {
+        output: JSON.stringify({
+          ok: true,
+          dismissedCount: matched.length,
+          dismissed: matched.map((m) => ({ secretType: m.secretType, chatName: m.chatName, secretId: m.secretId })),
+        }),
+        mutated: true,
+      };
+    }
+
+    case 'draft_whatsapp_status_for_approval': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Outbound sending is paused (Global Send Policy = NEVER).' }),
+          mutated: false,
+        };
+      }
+      const text = String(args.text || '').trim();
+      const userIntentQuote = String(args.userIntentQuote || '').trim();
+      if (!text || !userIntentQuote) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Both text and userIntentQuote are required.' }),
+          mutated: false,
+        };
+      }
+      const draft: ApprovalDraft = {
+        id: `status-${Date.now()}`,
+        channel: 'whatsapp_status',
+        targetPhone: 'status@broadcast',
+        targetName: 'WhatsApp Status (24h)',
+        message: text,
+        reason: 'WhatsApp Status text update (approval-first)',
+        source,
+        status: 'pending',
+        createdAt: now,
+        idempotencyKey: `status-${Date.now()}`,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          channel: 'whatsapp_status',
+          text,
+          instruction:
+            'Present the proposed WhatsApp Status text clearly and invite the user to reply "send" or react 👍 to publish it.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    case 'create_whatsapp_group': {
+      const subject = String(args.subject || '').trim().slice(0, 100);
+      const rawList = Array.isArray(args.participants)
+        ? args.participants.map((p) => String(p || '').trim()).filter(Boolean)
+        : [];
+      if (!subject || rawList.length === 0) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Group subject and at least 1 participant are required.' }),
+          mutated: false,
+        };
+      }
+      const resolvedPhones: string[] = [];
+      const unresolved: string[] = [];
+      for (const item of rawList) {
+        const direct = normalizeWhatsAppPhone(item);
+        if (direct.length >= 10) {
+          resolvedPhones.push(direct);
+        } else {
+          const cand = resolveWhatsAppRecipients(state, item)[0];
+          if (cand?.phone) resolvedPhones.push(cand.phone);
+          else unresolved.push(item);
+        }
+      }
+      if (resolvedPhones.length === 0) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Could not resolve phone numbers for any listed group participants.',
+            unresolved,
+          }),
+          mutated: false,
+        };
+      }
+      const res = await callWorkerEndpoint(
+        'create-group',
+        { userId, subject, participants: Array.from(new Set(resolvedPhones)) },
+        20000
+      );
+      return {
+        output: JSON.stringify({
+          ...res,
+          unresolved,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'manage_whatsapp_group_members': {
+      const groupQuery = String(args.groupNameOrId || '').trim();
+      const act = String(args.action || '').toLowerCase();
+      const rawList = Array.isArray(args.participants)
+        ? args.participants.map((p) => String(p || '').trim()).filter(Boolean)
+        : [];
+      if (!groupQuery || !['add', 'remove', 'promote', 'demote'].includes(act) || rawList.length === 0) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'groupNameOrId, valid action (add/remove/promote/demote), and participants are required.',
+          }),
+          mutated: false,
+        };
+      }
+      const groupChat = groupQuery.includes('@g.us')
+        ? { id: groupQuery, name: groupQuery, phone: groupQuery }
+        : (state.chats || []).find(
+            (c) => c.isGroup && (c.id === groupQuery || c.name.toLowerCase().includes(groupQuery.toLowerCase()))
+          );
+      if (!groupChat) {
+        return {
+          output: JSON.stringify({ ok: false, error: `Could not find a synced WhatsApp group matching "${groupQuery}".` }),
+          mutated: false,
+        };
+      }
+      const groupJid = groupChat.id.includes('@g.us')
+        ? groupChat.id
+        : groupChat.phone.includes('@g.us')
+          ? groupChat.phone
+          : `${groupChat.id.replace(/^wa-/, '').replace(/@.*$/, '')}@g.us`;
+      const resolvedPhones: string[] = [];
+      for (const item of rawList) {
+        const direct = normalizeWhatsAppPhone(item);
+        if (direct.length >= 10) resolvedPhones.push(direct);
+        else {
+          const cand = resolveWhatsAppRecipients(state, item)[0];
+          if (cand?.phone) resolvedPhones.push(cand.phone);
+        }
+      }
+      if (resolvedPhones.length === 0) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Could not resolve phone numbers for the specified participants.' }),
+          mutated: false,
+        };
+      }
+      const res = await callWorkerEndpoint(
+        'group-participants',
+        { userId, groupId: groupJid, action: act, participants: Array.from(new Set(resolvedPhones)) },
+        20000
+      );
+      return {
+        output: JSON.stringify({ ...res, groupName: groupChat.name }),
+        mutated: false,
+      };
+    }
+
+    case 'manage_gmail_message': {
+      const messageId = String(args.messageId || '').trim();
+      const action = String(args.action || '').trim() as GmailTriageAction;
+      const labelName = args.labelName ? String(args.labelName).trim() : undefined;
+      const res = await modifyGmailMessage(state, { messageId, action, labelName }, userId);
+      return {
+        output: JSON.stringify(
+          res.ok
+            ? res
+            : {
+                ok: false,
+                error: res.error,
+                ...(res.needsReconnect ? { connectUrl: buildGoogleConnectUrl(state, undefined, userId) } : {}),
+              }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'draft_email_forward_for_approval': {
+      if (state.settings.globalSendPolicy === 'never') {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Outbound sending is paused (Global Send Policy = NEVER).' }),
+          mutated: false,
+        };
+      }
+      const messageId = String(args.messageId || '').trim();
+      const to = String(args.to || '').trim();
+      const cc = Array.isArray(args.cc)
+        ? args.cc.map((e) => String(e || '').trim()).filter((e) => e.includes('@'))
+        : undefined;
+      const note = args.note ? String(args.note).trim() : '';
+      if (!messageId || !to || !to.includes('@')) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'Valid messageId and recipient email (to) are required.' }),
+          mutated: false,
+        };
+      }
+      const orig = await getGmailMessageDetail(state, messageId, userId);
+      if (!orig.ok || !orig.message) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: orig.error || 'Could not load original email to forward.',
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
+          }),
+          mutated: false,
+        };
+      }
+      const m = orig.message;
+      const fwdSubject = /^fwd:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`;
+      const fwdBody = [
+        note ? `${note}\n` : '',
+        '---------- Forwarded message ---------',
+        `From: ${m.from}`,
+        `Date: ${m.date}`,
+        `Subject: ${m.subject}`,
+        '',
+        redactSecrets(m.body || '').slice(0, 5000),
+      ]
+        .filter((line) => line !== '')
+        .join('\n');
+
+      const draft: ApprovalDraft = {
+        id: `fwd-${Date.now()}`,
+        channel: 'email',
+        targetPhone: '',
+        targetEmail: to,
+        ...(cc && cc.length > 0 ? { cc } : {}),
+        subject: fwdSubject,
+        targetName: to,
+        message: fwdBody,
+        reason: `Forward email "${m.subject}" via ${source}`,
+        source,
+        status: 'pending',
+        createdAt: now,
+        idempotencyKey: `fwd-${Date.now()}-${to.toLowerCase()}`,
+      };
+      state.approvals.unshift(draft);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          status: 'pending_approval',
+          draftId: draft.id,
+          to,
+          ...(cc && cc.length > 0 ? { cc } : {}),
+          subject: fwdSubject,
+          preview: fwdBody.slice(0, 500),
+          instruction:
+            'Present this forwarded email draft clearly and invite the user to reply "send" or react 👍 to forward it via Gmail.',
+        }),
+        mutated: true,
+        createdApproval: draft,
+      };
+    }
+
+    case 'find_calendar_free_slots': {
+      const res = await findCalendarFreeSlots(
+        state,
+        {
+          dateIso: args.dateIso ? String(args.dateIso).trim() : undefined,
+          daysAhead: typeof args.daysAhead === 'number' ? args.daysAhead : undefined,
+          durationMinutes: typeof args.durationMinutes === 'number' ? args.durationMinutes : undefined,
+          workStartHourIst: typeof args.workStartHourIst === 'number' ? args.workStartHourIst : undefined,
+          workEndHourIst: typeof args.workEndHourIst === 'number' ? args.workEndHourIst : undefined,
+        },
+        userId
+      );
+      return {
+        output: JSON.stringify(
+          res.ok
+            ? res
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'manage_vault_logins': {
+      const act = String(args.action || 'list').toLowerCase();
+      if (act === 'list') {
+        return {
+          output: JSON.stringify({
+            ok: true,
+            count: (state.vaultLogins || []).length,
+            vaultLogins: (state.vaultLogins || []).map((v) => ({
+              id: v.id,
+              alias: v.alias,
+              origin: v.origin,
+              username: v.username,
+              hasEncryptedSecret: Boolean(v.passwordEncrypted),
+              createdAt: v.createdAt,
+            })),
+          }),
+          mutated: false,
+        };
+      }
+      if (act === 'delete') {
+        const key = String(args.idOrAlias || '').trim().toLowerCase();
+        const before = (state.vaultLogins || []).length;
+        state.vaultLogins = (state.vaultLogins || []).filter(
+          (v) => v.id.toLowerCase() !== key && !v.alias.toLowerCase().includes(key)
+        );
+        const removed = before - state.vaultLogins.length;
+        return {
+          output: JSON.stringify({
+            ok: removed > 0,
+            removedCount: removed,
+            ...(removed === 0 ? { error: `No vault login matched "${args.idOrAlias || ''}".` } : {}),
+          }),
+          mutated: removed > 0,
+        };
+      }
+      return { output: JSON.stringify({ ok: false, error: `Unsupported action: ${act}` }), mutated: false };
+    }
+
+    case 'browser_vault_login': {
+      const query = String(args.aliasOrOrigin || '').trim().toLowerCase();
+      const queryOrigin = normalizeVaultOrigin(query);
+      const entry = (state.vaultLogins || []).find(
+        (v) =>
+          v.alias.toLowerCase() === query ||
+          v.alias.toLowerCase().includes(query) ||
+          (queryOrigin && normalizeVaultOrigin(v.origin) === queryOrigin)
+      );
+      if (!entry) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `No saved Browser Vault credential matched "${args.aliasOrOrigin || ''}". Add it first in Qone Settings -> Browser Vault.`,
+            savedAliases: (state.vaultLogins || []).map((v) => ({ alias: v.alias, origin: v.origin })),
+          }),
+          mutated: false,
+        };
+      }
+      const res = await browserVaultAutofillLogin(userId, entry, args.submit !== false);
+      return {
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
     }
 
     default:

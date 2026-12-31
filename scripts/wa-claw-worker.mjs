@@ -124,7 +124,42 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'POST' && pathname === '/send-direct') {
       const sess = getOrCreateSession(userId, true);
-      const result = await sess.sendDirectMessage(body.phone, body.message);
+      const result = await sess.sendDirectMessage(body.phone, body.message, {
+        mentionPhones: body.mentionPhones,
+        quotedMessageId: body.quotedMessageId,
+        quotedText: body.quotedText,
+        quotedFromMe: body.quotedFromMe,
+        quotedParticipant: body.quotedParticipant,
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/post-status') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.postWhatsAppStatus({
+        text: body.text,
+        backgroundColor: body.backgroundColor,
+        font: body.font,
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/create-group') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.createWhatsAppGroup({
+        subject: body.subject,
+        participantPhones: body.participantPhones,
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/group-participants') {
+      const sess = getOrCreateSession(userId, true);
+      const result = await sess.manageGroupParticipants({
+        groupId: body.groupId,
+        participantPhones: body.participantPhones,
+        action: body.action,
+      });
       return sendJson(res, 200, result);
     }
 

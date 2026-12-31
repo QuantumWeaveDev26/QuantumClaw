@@ -49,21 +49,32 @@ export interface ClawMatter {
   avatarUrl?: string;
   bucket: TriageBucket;
   dueLabel?: string;
+  dueAtIso?: string;
+  evidenceMsgId?: string;
   done?: boolean;
+  resolvedAt?: string;
+  nudgedAt?: string;
   updatedAt: string;
 }
 
 export interface ApprovalDraft {
   id: string;
-  channel?: 'whatsapp' | 'email' | 'whatsapp_batch';
+  channel?: 'whatsapp' | 'email' | 'whatsapp_batch' | 'whatsapp_status';
   targetPhone: string;
   targetPhones?: { name: string; phone: string }[];
   targetEmail?: string;
+  cc?: string[];
   subject?: string;
   threadId?: string;
   inReplyTo?: string;
   targetName: string;
   message: string;
+  quotedMessageId?: string;
+  quotedText?: string;
+  quotedFromMe?: boolean;
+  mentionPhones?: string[];
+  sendAsAssistant?: boolean;
+  idempotencyKey?: string;
   attachmentPath?: string;
   attachmentName?: string;
   reason: string;
@@ -123,6 +134,7 @@ export interface VaultLogin {
   origin: string;
   username: string;
   passwordMasked: string;
+  passwordEncrypted?: string;
   createdAt: string;
 }
 
@@ -324,6 +336,9 @@ export interface ClawWorkspace {
   proactiveSuggestedChatKeys?: string[];
   lastHourlyPulseAt?: string;
   proactiveNotifiedChatKeys?: string[];
+  lastCommitmentScanAt?: string;
+  acknowledgedSecretIds?: string[];
+  sentIdempotencyKeys?: Record<string, string>;
   lastBriefItems?: { index: number; chatId: string; chatName: string; title: string }[];
   lastGmailIntakeAt?: string;
   briefedCalendarEventIds?: string[];

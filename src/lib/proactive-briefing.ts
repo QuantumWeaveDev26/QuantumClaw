@@ -6,6 +6,10 @@ import { buildLeadsReport } from './agent-tools';
 import { buildGoogleConnectUrl, listCalendarEvents } from './google-workspace';
 import { buildOwnerWritingVoice } from './writing-voice';
 import { formatPerisclawDraftCard } from './meta-cloud-wa';
+import {
+  getActiveExposedSecretWarnings,
+  syncCrossDayCommitments,
+} from './commitment-tracker';
 
 export type BriefingKind = 'morning' | 'evening' | 'weekly';
 
@@ -67,6 +71,14 @@ export async function generatePerisclawBriefing(params: {
   const firstName = (state.settings.ownerName || 'there').trim().split(/\s+/)[0] || 'there';
   const ownerName = state.settings.ownerName || 'You';
   const humanChats = getRealHumanChats(state);
+
+  // 0. Refresh persistent cross-day commitments (auto-closes resolved loops!) & scan exposed secrets
+  await syncCrossDayCommitments(state).catch(() => {});
+  const openCommitments = (state.matters || []).filter((m) => !m.done).slice(0, 8);
+  const resolvedTodayCommitments = (state.matters || [])
+    .filter((m) => m.done && m.resolvedAt && getIstDateStr(new Date(m.resolvedAt)) === todayIst)
+    .slice(0, 6);
+  const exposedSecrets = getActiveExposedSecretWarnings(state);
 
   // 1. Top 8 priority human chats needing reply (with real recent messages!)
   const ranked = rankTopNeedsYou(state, 8);
@@ -171,6 +183,28 @@ export async function generatePerisclawBriefing(params: {
     `GOOGLE_CALENDAR:\n${calendarBlock}`,
     !googleConnected ? `GOOGLE_CONNECT_LINK_IF_MENTIONED: ${connectUrl}` : '',
     '',
+    `OPEN_CROSS_DAY_COMMITMENTS (${openCommitments.length} tracked across days — PRIORITIZE deadlines!):`,
+    openCommitments.length > 0
+      ? openCommitments
+          .map(
+            (m, i) =>
+              `${i + 1}. [${m.bucket}${m.dueLabel ? ` | ${m.dueLabel}` : ''}] ${m.title} (${m.chatName}) — ${m.summary}`
+          )
+          .join('\n')
+      : '(none)',
+    '',
+    `RESOLVED_COMMITMENTS_TODAY (${resolvedTodayCommitments.length}):`,
+    resolvedTodayCommitments.length > 0
+      ? resolvedTodayCommitments.map((m) => `- ${m.title} (${m.chatName})`).join('\n')
+      : '(none)',
+    '',
+    `EXPOSED_SECRET_SECURITY_WARNINGS (${exposedSecrets.length} — if > 0, flag #1 urgently and offer to ask them to delete it!):`,
+    exposedSecrets.length > 0
+      ? exposedSecrets
+          .map((s) => `- ${s.secretType} (${s.snippet.slice(0, 70)}) exposed in "${s.chatName}"`)
+          .join('\n')
+      : '(none — all clear)',
+    '',
     `ACTIVE_MISSIONS:\n${activeMissions.length > 0 ? activeMissions.map((m) => `- ${m.title} (${m.targetName}, deadline: ${m.deadlineIst}, status: ${m.status})`).join('\n') : '(none)'}`,
     '',
     `PENDING_APPROVAL_DRAFTS:\n${pendingDrafts.length > 0 ? pendingDrafts.map((d) => `- Draft for ${d.targetName}: "${redactSecrets(d.message).slice(0, 100)}"`).join('\n') : '(none)'}`,
@@ -273,6 +307,18 @@ export async function generatePerisclawBriefing(params: {
     lines.push(`All clear — no human chats waiting on your reply right now.`);
   }
 
+  if (exposedSecrets.length > 0) {
+    lines.push(
+      '',
+      `⚠️ *Security alert:* Exposed *${exposedSecrets[0].secretType}* found in *${exposedSecrets[0].chatName}* — rotate it first. Want me to ask them to delete that message?`
+    );
+  }
+  if (openCommitments.length > 0) {
+    lines.push('', `*Open Commitments & Deadlines (${openCommitments.length}):*`);
+    openCommitments.slice(0, 4).forEach((m) => {
+      lines.push(`• *${m.title}* (${m.chatName}${m.dueLabel ? ` — ${m.dueLabel}` : ''})`);
+    });
+  }
   if (leadsSummary.uniqueLeadsCount > 0) {
     lines.push('', `*Leads:* ${leadsSummary.uniqueLeadsCount} unique lead(s) ${kind === 'weekly' ? 'this week' : 'today'}.`);
   }
