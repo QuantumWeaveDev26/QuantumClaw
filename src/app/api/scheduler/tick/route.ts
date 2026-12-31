@@ -254,7 +254,7 @@ export async function POST(req: NextRequest) {
 
     // 2c. Pre-Call Google Meet Briefings (15-20 min before upcoming Calendar meetings)
     if (state.settings.googleOAuth?.accessToken) {
-      const soon = await listUpcomingMeetingsSoon(state, 18).catch(() => ({ ok: false, events: [] }));
+      const soon = await listUpcomingMeetingsSoon(state, 18, userId).catch(() => ({ ok: false, events: [] }));
       if (soon.ok && soon.events && soon.events.length > 0) {
         if (!Array.isArray(state.briefedCalendarEventIds)) state.briefedCalendarEventIds = [];
         for (const ev of soon.events) {
@@ -279,7 +279,7 @@ export async function POST(req: NextRequest) {
       if (nowMs - lastIntakeMs >= 15 * 60_000) {
         state.lastGmailIntakeAt = nowIso;
         mutated = true;
-        const gmailRes = await fetchUnreadImportantEmails(state, 4).catch(() => ({
+        const gmailRes = await fetchUnreadImportantEmails(state, 4, userId).catch(() => ({
           ok: false,
           messages: [],
         }));
@@ -307,7 +307,7 @@ export async function POST(req: NextRequest) {
         ? Date.parse((state as unknown as { lastGoogleContactsSyncAt?: string }).lastGoogleContactsSyncAt || '0')
         : 0;
       if (nowMs - lastContactsSyncMs >= 6 * 60 * 60_000) {
-        const gcRes = await listGoogleContacts(state).catch(() => ({ ok: false, contacts: [] }));
+        const gcRes = await listGoogleContacts(state, 2000, userId).catch(() => ({ ok: false, contacts: [] }));
         if (gcRes.ok && gcRes.contacts && gcRes.contacts.length > 0) {
           const phoneMap = new Map<string, string>();
           for (const c of state.contacts || []) {
@@ -340,7 +340,8 @@ export async function POST(req: NextRequest) {
         mutated = true;
         const meetRes = await fetchRecentGoogleMeetTranscripts(
           state,
-          state.syncedMeetDriveFileIds || []
+          state.syncedMeetDriveFileIds || [],
+          userId
         ).catch(() => ({ ok: false, transcripts: [] }));
         if (meetRes.ok && meetRes.transcripts && meetRes.transcripts.length > 0) {
           if (!Array.isArray(state.syncedMeetDriveFileIds)) state.syncedMeetDriveFileIds = [];

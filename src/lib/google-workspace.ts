@@ -1,5 +1,6 @@
 import { ClawWorkspace, GoogleOAuthTokens } from './types';
 import { saveWorkspace } from './store';
+import { signOAuthTenantToken } from './tenants';
 
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
@@ -30,9 +31,35 @@ export function getGoogleOAuthConfig(state: ClawWorkspace, requestOrigin?: strin
   return { clientId, clientSecret, baseUrl, redirectUri };
 }
 
-export function buildGoogleConnectUrl(state: ClawWorkspace, requestOrigin?: string): string {
+export function buildGoogleConnectUrl(
+  state: ClawWorkspace,
+  requestOrigin?: string,
+  userId?: string
+): string {
   const { baseUrl } = getGoogleOAuthConfig(state, requestOrigin);
+  if (userId) {
+    const signed = signOAuthTenantToken(userId);
+    return `${baseUrl}/api/oauth/google/start?t=${encodeURIComponent(signed)}`;
+  }
   return `${baseUrl}/api/oauth/google/start`;
+}
+
+export function disconnectGoogleAccount(state: ClawWorkspace, userId = 'owner'): { previousEmail?: string } {
+  const previousEmail = state.settings.googleOAuth?.email;
+  delete state.settings.googleOAuth;
+  const googleIds = new Set(['app-gmail', 'app-gcal', 'app-gdrive', 'app-gsheets', 'app-gcontacts']);
+  for (const app of state.connectedApps || []) {
+    if (googleIds.has(app.id)) {
+      app.connected = false;
+      app.connectedAt = undefined;
+    }
+  }
+  state.briefedCalendarEventIds = [];
+  state.syncedMeetDriveFileIds = [];
+  state.lastGmailIntakeAt = undefined;
+  state.lastMeetSyncAt = undefined;
+  saveWorkspace(state, userId);
+  return { previousEmail };
 }
 
 export function buildGoogleOAuthConsentUrl(
@@ -43,15 +70,16 @@ export function buildGoogleOAuthConsentUrl(
   const { clientId, redirectUri } = getGoogleOAuthConfig(state, requestOrigin);
   if (!clientId) return null;
 
+  const signedState = signOAuthTenantToken(userId, 60 * 60 * 1000);
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
     scope: GOOGLE_SCOPES.join(' '),
     access_type: 'offline',
-    prompt: 'consent',
+    prompt: 'select_account consent',
     include_granted_scopes: 'true',
-    state: userId,
+    state: signedState,
   });
 
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;

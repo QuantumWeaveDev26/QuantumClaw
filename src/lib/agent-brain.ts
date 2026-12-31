@@ -11,6 +11,7 @@ import { redactSecrets } from './secret-guard';
 import { getBrowserSessionStatus } from './cloud-browser';
 import {
   buildGoogleConnectUrl,
+  disconnectGoogleAccount,
   fetchRecentGoogleMeetTranscripts,
   listGoogleContacts,
   sendGmailMessage,
@@ -636,20 +637,40 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // 5. Connect Google / Sync Contacts / Sync Meet
+  // 5. Connect / Switch / Disconnect Google, Sync Contacts, Sync Meet
   if (
-    /^(?:connect|link)\s+(?:my\s+)?(?:google(?:\s+(?:account|workspace|sheets|calendar|drive))?|gmail|sheets?|calendar|drive)\b/i.test(
+    /^(?:disconnect|unlink|remove)\s+(?:my\s+)?(?:google(?:\s+(?:account|workspace|sheets|cal[ae]nd[ae]r|drive))?|gmail|sheets?|cal[ae]nd[ae]r|drive)\b/i.test(
       cleanPrompt
     )
   ) {
-    const connectUrl = buildGoogleConnectUrl(state);
+    const { previousEmail } = disconnectGoogleAccount(state, userId);
+    const connectUrl = buildGoogleConnectUrl(state, undefined, userId);
+    return {
+      reply: [
+        previousEmail
+          ? `Disconnected *${previousEmail}* from your private Qone workspace.`
+          : `Your Google connection has been cleared.`,
+        '',
+        `Tap your personal link below to connect your own Google account (Gmail, Calendar, Drive, Sheets & Contacts):`,
+        connectUrl,
+      ].join('\n'),
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  if (
+    /^(?:connect|link|reconnect|switch|change)\s+(?:my\s+)?(?:google(?:\s+(?:account|workspace|sheets|cal[ae]nd[ae]r|drive))?|gmail|sheets?|cal[ae]nd[ae]r|drive)\b/i.test(
+      cleanPrompt
+    )
+  ) {
+    const connectUrl = buildGoogleConnectUrl(state, undefined, userId);
     const alreadyEmail = state.settings.googleOAuth?.email;
     return {
       reply: [
         alreadyEmail
-          ? `*Google Account Connected:* ${alreadyEmail}`
-          : `*Connect Your Google Account (1-Click):*`,
-        `Tap this link to connect Gmail, Google Sheets, Calendar, Drive & Contacts:`,
+          ? `*Currently Connected Google Account:* ${alreadyEmail}\nTap your personal link below to reconnect or switch to another Google account:`
+          : `*Connect Your Google Account (1-Click):*\nTap your personal link below to connect Gmail, Google Sheets, Calendar, Drive & Contacts:`,
         connectUrl,
       ].join('\n'),
       provider: 'local',
@@ -661,7 +682,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     const gcRes = await listGoogleContacts(state, 2000, userId);
     if (!gcRes.ok) {
       return {
-        reply: `${gcRes.error}\n\nConnect Google: ${buildGoogleConnectUrl(state)}`,
+        reply: `${gcRes.error}\n\nConnect Google: ${buildGoogleConnectUrl(state, undefined, userId)}`,
         provider: 'local',
         mutated: false,
       };
@@ -720,7 +741,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     );
     if (!syncRes.ok) {
       return {
-        reply: `${syncRes.error}\n\nConnect Google: ${buildGoogleConnectUrl(state)}`,
+        reply: `${syncRes.error}\n\nConnect Google: ${buildGoogleConnectUrl(state, undefined, userId)}`,
         provider: 'local',
         mutated: false,
       };

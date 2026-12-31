@@ -25,6 +25,7 @@ import {
   createGoogleDriveFolder,
   createGoogleSheet,
   deleteCalendarEvent,
+  disconnectGoogleAccount,
   fetchRecentGoogleMeetTranscripts,
   getGmailMessageDetail,
   listCalendarEvents,
@@ -1174,7 +1175,17 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'get_google_connect_link',
-      description: 'Return Google OAuth connection status and the 1-click connect URL for Gmail, Calendar, Drive, Sheets & Contacts.',
+      description:
+        'Return Google OAuth connection status and a personal, tenant-signed 1-click connect/switch URL for Gmail, Calendar, Drive, Sheets & Contacts. Always share connectUrl whenever the user asks to connect or switch Google/Calendar/Gmail.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'disconnect_google_account',
+      description:
+        'Disconnect and clear the currently linked Google account (Gmail, Calendar, Drive, Sheets, Contacts) from THIS user’s workspace and return a fresh personal 1-click connect URL to link a different Google account.',
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
@@ -1969,7 +1980,7 @@ export async function executeAgentTool(
 
     // ---- GMAIL & GOOGLE WORKSPACE ----
     case 'get_google_connect_link': {
-      const url = buildGoogleConnectUrl(state);
+      const url = buildGoogleConnectUrl(state, undefined, userId);
       const email = state.settings.googleOAuth?.email;
       return {
         output: JSON.stringify({
@@ -1982,6 +1993,19 @@ export async function executeAgentTool(
       };
     }
 
+    case 'disconnect_google_account': {
+      const { previousEmail } = disconnectGoogleAccount(state, userId);
+      const url = buildGoogleConnectUrl(state, undefined, userId);
+      return {
+        output: JSON.stringify({
+          ok: true,
+          disconnectedEmail: previousEmail || null,
+          connectUrl: url,
+        }),
+        mutated: true,
+      };
+    }
+
     case 'search_gmail': {
       const query = String(args.query || 'in:inbox');
       const maxResults = Math.min(25, Math.max(1, Number(args.maxResults) || 10));
@@ -1991,7 +2015,7 @@ export async function executeAgentTool(
           output: JSON.stringify({
             ok: false,
             error: res.error,
-            connectUrl: buildGoogleConnectUrl(state),
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
           }),
           mutated: false,
         };
@@ -2019,7 +2043,7 @@ export async function executeAgentTool(
           output: JSON.stringify({
             ok: false,
             error: res.error,
-            connectUrl: buildGoogleConnectUrl(state),
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
           }),
           mutated: false,
         };
@@ -2065,7 +2089,7 @@ export async function executeAgentTool(
           output: JSON.stringify({
             ok: false,
             error: 'Gmail is not connected yet.',
-            connectUrl: buildGoogleConnectUrl(state),
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
           }),
           mutated: false,
         };
@@ -2118,7 +2142,7 @@ export async function executeAgentTool(
         output: JSON.stringify(
           res.ok
             ? { ok: true, count: res.events?.length || 0, events: res.events || [] }
-            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2141,7 +2165,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2161,7 +2185,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2171,7 +2195,7 @@ export async function executeAgentTool(
       const res = await deleteCalendarEvent(state, String(args.eventId || '').trim(), userId);
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2194,7 +2218,7 @@ export async function executeAgentTool(
         output: JSON.stringify(
           res.ok
             ? { ok: true, count: res.files?.length || 0, files: res.files || [] }
-            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2209,7 +2233,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2224,7 +2248,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2242,7 +2266,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2254,7 +2278,7 @@ export async function executeAgentTool(
         output: JSON.stringify(
           res.ok
             ? { ...res, text: redactSecrets(res.text || '') }
-            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+            : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2272,7 +2296,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2290,7 +2314,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2312,7 +2336,7 @@ export async function executeAgentTool(
           output: JSON.stringify({
             ok: false,
             error: searchRes.error,
-            connectUrl: buildGoogleConnectUrl(state),
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
           }),
           mutated: false,
         };
@@ -2353,7 +2377,7 @@ export async function executeAgentTool(
       );
       return {
         output: JSON.stringify(
-          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state) }
+          res.ok ? res : { ok: false, error: res.error, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
         ),
         mutated: false,
       };
@@ -2375,7 +2399,7 @@ export async function executeAgentTool(
           output: JSON.stringify({
             ok: false,
             error: searchRes.error,
-            connectUrl: buildGoogleConnectUrl(state),
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
           }),
           mutated: false,
         };
@@ -2435,7 +2459,7 @@ export async function executeAgentTool(
           savedLocallyInQone: Boolean(name && (phone || email)),
           googleContactsSynced: res.ok,
           googleError: res.ok ? undefined : res.error,
-          connectUrl: res.ok ? undefined : buildGoogleConnectUrl(state),
+          connectUrl: res.ok ? undefined : buildGoogleConnectUrl(state, undefined, userId),
         }),
         mutated: true,
       };
@@ -2452,7 +2476,7 @@ export async function executeAgentTool(
           output: JSON.stringify({
             ok: false,
             error: res.error,
-            connectUrl: buildGoogleConnectUrl(state),
+            connectUrl: buildGoogleConnectUrl(state, undefined, userId),
           }),
           mutated: false,
         };

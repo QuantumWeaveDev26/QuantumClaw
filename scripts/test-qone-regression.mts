@@ -9,6 +9,8 @@ import {
   searchWorkspaceKnowledge,
 } from '../src/lib/wa-search';
 import { buildLeadsReport, AGENT_TOOLS, executeAgentTool } from '../src/lib/agent-tools';
+import { signOAuthTenantToken, verifyOAuthTenantToken } from '../src/lib/tenants';
+import { buildGoogleConnectUrl } from '../src/lib/google-workspace';
 import { isPromotionalChat, isTransactionalServiceChat } from '../src/lib/promo-filter';
 import type { ClawWorkspace } from '../src/lib/types';
 
@@ -273,8 +275,9 @@ assert(
 );
 
 // 11. Tool inventory & WhatsApp bold/link formatting + postpaid promo filter sanity checks
-assert(AGENT_TOOLS.length >= 59, `Expected 59+ agent tools, got ${AGENT_TOOLS.length}`);
+assert(AGENT_TOOLS.length >= 60, `Expected 60+ agent tools, got ${AGENT_TOOLS.length}`);
 const toolNames = new Set(AGENT_TOOLS.map((t) => t.function.name));
+assert(toolNames.has('disconnect_google_account'), 'Missing disconnect_google_account tool');
 for (const reqBrowserTool of [
   'browser_open_url',
   'browser_read_page',
@@ -385,7 +388,19 @@ async function verifyNewPerisclawTools() {
   });
   assert(JSON.parse(dWatch.output).ok && (mockWs.watchRules || []).length === 0, 'Delete watch rule failed');
 
-  console.log(`ALL 12 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+  // 13. Multi-tenant OAuth token signing & strict isolation proof
+  const ceoToken = signOAuthTenantToken('u_ceo_test123');
+  assert(verifyOAuthTenantToken(ceoToken) === 'u_ceo_test123', 'Signed OAuth token must resolve to exact tenant');
+  assert(verifyOAuthTenantToken(ceoToken + 'tamper') === null, 'Tampered OAuth token must be rejected (never default to owner)');
+  assert(verifyOAuthTenantToken('') === null, 'Empty OAuth token must be rejected');
+  const ceoUrl = buildGoogleConnectUrl(mockWs, 'https://qone.agentarjun.tech', 'u_ceo_test123');
+  const parsedUrl = new URL(ceoUrl);
+  assert(
+    verifyOAuthTenantToken(parsedUrl.searchParams.get('t')) === 'u_ceo_test123',
+    'buildGoogleConnectUrl must carry valid signed tenant token'
+  );
+
+  console.log(`ALL 13 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
 }
 
 verifyNewPerisclawTools().catch((err) => {

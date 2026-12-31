@@ -380,17 +380,25 @@ export async function POST(req: NextRequest) {
             workspace,
             rule.actionConfig.sheetName,
             'application/vnd.google-apps.spreadsheet',
-            1
+            1,
+            false,
+            userId
           ).catch(() => ({ ok: false, files: [] }));
           const sheet = found.files?.[0];
           if (sheet) {
-            await appendGoogleSheetRow(workspace, sheet.id, [
-              new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
-              name,
-              phone || id,
-              lastMessage.slice(0, 300),
-              rule.name,
-            ]).catch(() => {});
+            await appendGoogleSheetRow(
+              workspace,
+              sheet.id,
+              [
+                new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+                name,
+                phone || id,
+                lastMessage.slice(0, 300),
+                rule.name,
+              ],
+              'A1',
+              userId
+            ).catch(() => {});
           }
         } else if (rule.actionType === 'auto_draft' && !isGroup && phone.length >= 10) {
           const draftBody =

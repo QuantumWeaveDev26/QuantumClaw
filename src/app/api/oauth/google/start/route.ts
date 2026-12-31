@@ -1,12 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace } from '@/lib/store';
-import { getRequestUserId } from '@/lib/tenants';
+import { getAuthenticatedUserId, verifyOAuthTenantToken } from '@/lib/tenants';
 import { buildGoogleOAuthConsentUrl, getGoogleOAuthConfig } from '@/lib/google-workspace';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const userId = getRequestUserId(req);
+  // Strictly bind OAuth start to either:
+  // 1) a cryptographically signed tenant token from that user's own WhatsApp chat (?t=...), OR
+  // 2) an authenticated qclaw_session cookie.
+  // NEVER fall back to 'owner' for unauthenticated requests (prevents cross-tenant calendar/Gmail leaks!).
+  const tokenParam = req.nextUrl.searchParams.get('t');
+  const tokenUserId = tokenParam ? verifyOAuthTenantToken(tokenParam) : null;
+  if (tokenParam && !tokenUserId) {
+    return NextResponse.redirect(new URL('/login?next=%2Fapi%2Foauth%2Fgoogle%2Fstart', req.url));
+  }
+
+  const userId = tokenUserId || getAuthenticatedUserId(req);
+  if (!userId) {
+    const loginUrl = new URL('/login', req.url);
+    loginUrl.searchParams.set('next', '/api/oauth/google/start');
+    return NextResponse.redirect(loginUrl);
+  }
+
   const state = getWorkspace(userId);
   const origin = req.nextUrl.origin;
   const consentUrl = buildGoogleOAuthConsentUrl(state, origin, userId);

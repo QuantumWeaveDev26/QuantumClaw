@@ -313,6 +313,7 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
     initial.settings.ownerName = 'Qone User';
     initial.settings.ownerPhone = '';
     initial.settings.authorizedPhones = [];
+    initial.automations = initial.automations.map((a) => ({ ...a, targetPhones: [] }));
     initial.wiki = [];
     initial.missions = [];
   }
@@ -321,7 +322,15 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
 }
 
 export function saveWorkspace(state: ClawWorkspace, userId = 'owner'): void {
-  const targetPath = getWorkspacePathForUser(userId);
+  // Defense-in-depth: never let a non-owner tenant's state accidentally overwrite 'owner'
+  // if a helper forgot to forward userId!
+  const orgId = String(state?.settings?.orgId || '');
+  let resolvedUserId = userId;
+  if (resolvedUserId === 'owner' && orgId.startsWith('org_') && orgId !== 'org_qclaw_2026') {
+    const inferred = orgId.slice(4).trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    if (inferred) resolvedUserId = inferred;
+  }
+  const targetPath = getWorkspacePathForUser(resolvedUserId);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   state.updatedAt = new Date().toISOString();
   fs.writeFileSync(targetPath, JSON.stringify(state, null, 2), 'utf-8');
@@ -329,6 +338,15 @@ export function saveWorkspace(state: ClawWorkspace, userId = 'owner'): void {
 
 export function resetWorkspace(userId = 'owner'): ClawWorkspace {
   const fresh = createInitialWorkspace();
+  if (userId !== 'owner') {
+    fresh.settings.orgId = `org_${userId}`;
+    fresh.settings.ownerName = 'Qone User';
+    fresh.settings.ownerPhone = '';
+    fresh.settings.authorizedPhones = [];
+    fresh.automations = fresh.automations.map((a) => ({ ...a, targetPhones: [] }));
+    fresh.wiki = [];
+    fresh.missions = [];
+  }
   saveWorkspace(fresh, userId);
   return fresh;
 }

@@ -158,11 +158,6 @@ export function authenticateTenantUser(params: {
   const password = String(params.password || '');
   const phone = normalizeUserPhone(params.phone || '');
 
-  if (params.mode === 'google_demo') {
-    const owner = users.find((u) => u.id === 'owner');
-    if (owner) return { ok: true, user: owner };
-  }
-
   if (email) {
     const found = users.find((u) => u.email.toLowerCase() === email);
     if (!found) {
@@ -225,18 +220,75 @@ export function verifySessionToken(token?: string | null): SessionPayload | null
   }
 }
 
-export function getRequestUserId(req: NextRequest): string {
-  const headerId = req.headers.get('x-qone-user-id');
-  if (headerId) return sanitizeUserId(headerId);
+export function signOAuthTenantToken(userId: string, ttlMs = 24 * 60 * 60 * 1000): string {
+  const cleanId = sanitizeUserId(userId);
+  const payloadObj = {
+    purpose: 'google_oauth',
+    userId: cleanId,
+    exp: Date.now() + ttlMs,
+    nonce: crypto.randomBytes(6).toString('hex'),
+  };
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  return `${payload}.${signHmac(payload)}`;
+}
 
-  const queryId = req.nextUrl.searchParams.get('userId');
-  if (queryId && req.headers.get('x-qone-internal') === '1') {
-    return sanitizeUserId(queryId);
+export function verifyOAuthTenantToken(token?: string | null): string | null {
+  if (!token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expected = signHmac(payload);
+  try {
+    if (
+      sig.length !== expected.length ||
+      !crypto.timingSafeEqual(Buffer.from(sig, 'utf-8'), Buffer.from(expected, 'utf-8'))
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      purpose?: string;
+      userId?: string;
+      exp?: number;
+    };
+    if (decoded.purpose !== 'google_oauth') return null;
+    if (!decoded.userId || !decoded.exp || Date.now() > decoded.exp) return null;
+    return sanitizeUserId(decoded.userId);
+  } catch {
+    return null;
+  }
+}
+
+function isTrustedInternalRequest(req: NextRequest): boolean {
+  if (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')) {
+    return false;
+  }
+  const host = (req.headers.get('host') || '').toLowerCase();
+  return (
+    host.startsWith('127.0.0.1:') ||
+    host.startsWith('localhost:') ||
+    host === '127.0.0.1' ||
+    host === 'localhost'
+  );
+}
+
+export function getAuthenticatedUserId(req: NextRequest): string | null {
+  if (isTrustedInternalRequest(req)) {
+    const headerId = req.headers.get('x-qone-user-id');
+    if (headerId) return sanitizeUserId(headerId);
+    const queryId = req.nextUrl.searchParams.get('userId');
+    if (queryId && req.headers.get('x-qone-internal') === '1') {
+      return sanitizeUserId(queryId);
+    }
   }
 
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   const session = verifySessionToken(token);
-  if (session?.id) return session.id;
+  return session?.id || null;
+}
 
-  return 'owner';
+export function getRequestUserId(req: NextRequest): string {
+  return getAuthenticatedUserId(req) || 'owner';
 }

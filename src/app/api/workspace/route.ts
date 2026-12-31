@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
-import { sendGmailMessage } from '@/lib/google-workspace';
+import { disconnectGoogleAccount, sendGmailMessage } from '@/lib/google-workspace';
 import { isMetaCloudConfigured, sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 import {
   AssistantSkill,
@@ -425,11 +425,15 @@ export async function POST(req: NextRequest) {
 
           const sendResult =
             draft.channel === 'email' && draft.targetEmail
-              ? await sendGmailMessage(state, {
-                  to: draft.targetEmail,
-                  subject: draft.subject || 'Message from Qone',
-                  body: draft.message,
-                })
+              ? await sendGmailMessage(
+                  state,
+                  {
+                    to: draft.targetEmail,
+                    subject: draft.subject || 'Message from Qone',
+                    body: draft.message,
+                  },
+                  userId
+                )
               : await dispatchWhatsAppSend(draft.targetPhone, draft.message, userId);
           draft.resolvedAt = now;
           if (sendResult.ok) {
@@ -505,13 +509,34 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      case 'disconnect_google': {
+        const { previousEmail } = disconnectGoogleAccount(state, userId);
+        return NextResponse.json({
+          ok: true,
+          disconnectedEmail: previousEmail || null,
+          workspace: state,
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
       case 'toggle_app': {
         const id = String(body.id || '');
         const app = state.connectedApps.find((a) => a.id === id);
         if (!app) {
           return NextResponse.json({ ok: false, error: 'App not found.' }, { status: 404 });
         }
-        app.connected = typeof body.connected === 'boolean' ? body.connected : !app.connected;
+        const nextConnected = typeof body.connected === 'boolean' ? body.connected : !app.connected;
+        const googleIds = new Set(['app-gmail', 'app-gcal', 'app-gdrive', 'app-gsheets', 'app-gcontacts']);
+        if (!nextConnected && googleIds.has(id)) {
+          disconnectGoogleAccount(state, userId);
+          return NextResponse.json({
+            ok: true,
+            app,
+            workspace: state,
+            stats: buildWorkspaceStats(state),
+          });
+        }
+        app.connected = nextConnected;
         app.connectedAt = app.connected ? now : undefined;
         saveWorkspace(state, userId);
         return NextResponse.json({

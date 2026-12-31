@@ -291,7 +291,7 @@ export async function POST(req: NextRequest) {
                 ]
                   .filter(Boolean)
                   .join('\n')
-              : `${up.error}\n\n1-Click Reconnect: ${buildGoogleConnectUrl(state)}`;
+              : `${up.error}\n\n1-Click Reconnect: ${buildGoogleConnectUrl(state, undefined, tenantId)}`;
             await sendMetaCloudWhatsAppMessage(fromPhone, reply).catch(() => {});
             continue;
           }
@@ -363,7 +363,7 @@ export async function POST(req: NextRequest) {
                 ]
                   .filter(Boolean)
                   .join('\n')
-              : `${up.error}\n\n1-Click Reconnect: ${buildGoogleConnectUrl(state)}`;
+              : `${up.error}\n\n1-Click Reconnect: ${buildGoogleConnectUrl(state, undefined, tenantId)}`;
             await sendMetaCloudWhatsAppMessage(fromPhone, reply).catch(() => {});
 
             if (!Array.isArray(state.agentHistory)) state.agentHistory = [];

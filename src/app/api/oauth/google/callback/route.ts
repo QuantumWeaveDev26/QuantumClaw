@@ -1,13 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace } from '@/lib/store';
-import { sanitizeUserId } from '@/lib/tenants';
+import { verifyOAuthTenantToken } from '@/lib/tenants';
 import { exchangeGoogleAuthCode, getGoogleOAuthConfig } from '@/lib/google-workspace';
 import { sendMetaCloudProactive } from '@/lib/meta-cloud-wa';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const userId = sanitizeUserId(req.nextUrl.searchParams.get('state') || 'owner');
+  const stateParam = req.nextUrl.searchParams.get('state');
+  const userId = verifyOAuthTenantToken(stateParam);
+  const fallbackBase = (process.env.PUBLIC_BASE_URL || req.nextUrl.origin).replace(/\/+$/, '');
+
+  if (!userId) {
+    return NextResponse.redirect(
+      new URL('/today?google_error=invalid_or_expired_oauth_state', fallbackBase)
+    );
+  }
+
   const state = getWorkspace(userId);
   const { baseUrl } = getGoogleOAuthConfig(state, req.nextUrl.origin);
   const code = req.nextUrl.searchParams.get('code');
