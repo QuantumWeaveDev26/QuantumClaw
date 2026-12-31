@@ -62,10 +62,9 @@ export function isPromotionalOrAutomatedMessage(params: {
   if (ownerDigits.length >= 10 && phone.endsWith(ownerDigits.slice(-10))) return true;
 
   // 0. WhatsApp Business Cloud API Template / Interactive / Button / List messages
-  // Real humans cannot send templateMessage/carouselMessage; if owner never replied, it's 100% automated!
+  // Real humans cannot send templateMessage/carouselMessage; ALWAYS automated even if user tapped a quick-reply button earlier!
   if (
     !params.isGroup &&
-    !params.hasOwnerReplied &&
     (params.isBusinessTemplate || AUTOMATED_TEMPLATE_PLACEHOLDER_REGEX.test(body))
   ) {
     return true;
@@ -126,8 +125,13 @@ export function isPromotionalChat(chat: ClawChat, ownerPhone?: string): boolean 
   const bizName = (chat.verifiedBusinessName || '').trim();
   const phone = (chat.phone || '').replace(/\D/g, '');
   const ownerDigits = (ownerPhone || '').replace(/\D/g, '');
+  const latestMsg = msgs[msgs.length - 1];
+  const latestIsBusinessTemplate =
+    AUTOMATED_TEMPLATE_PLACEHOLDER_REGEX.test(latestBody.trim()) ||
+    Boolean(latestMsg?.isBusinessTemplate);
   const hasTemplateMsg =
     Boolean(chat.isBusinessTemplate) ||
+    latestIsBusinessTemplate ||
     msgs.some((m) => m.isBusinessTemplate || AUTOMATED_TEMPLATE_PLACEHOLDER_REGEX.test((m.body || '').trim()));
 
   // Self / bot chats are never treated as human inbox items
@@ -140,8 +144,9 @@ export function isPromotionalChat(chat: ClawChat, ownerPhone?: string): boolean 
     return true;
   }
 
-  // 1-way WhatsApp Business Cloud API template senders are always automated/promotional
-  if (!chat.isGroup && !hasOwnerReplied && hasTemplateMsg) {
+  // WhatsApp Business Cloud API template senders are ALWAYS automated/promotional
+  // (even if the user once tapped a quick-reply button like "Track Order" or "STOP"!)
+  if (!chat.isGroup && (latestIsBusinessTemplate || (!hasOwnerReplied && hasTemplateMsg))) {
     return true;
   }
 

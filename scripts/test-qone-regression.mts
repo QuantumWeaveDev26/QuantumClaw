@@ -433,7 +433,10 @@ async function verifyNewPerisclawTools() {
       lastDirection: 'inbound',
       lastMessage: '[Template message]',
       lastTimestamp: nowIso,
-      messages: [{ id: 'jm1', direction: 'inbound', body: '[Template message]', isBusinessTemplate: true, timestamp: nowIso }],
+      messages: [
+        { id: 'jm0', direction: 'outbound', body: 'Track Order', timestamp: '2026-12-01T08:00:00Z' },
+        { id: 'jm1', direction: 'inbound', body: '[Template message]', isBusinessTemplate: true, timestamp: nowIso },
+      ],
     },
     {
       id: '917666330044',

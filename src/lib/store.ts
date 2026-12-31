@@ -156,21 +156,7 @@ export function createInitialWorkspace(): ClawWorkspace {
     },
     chats: [],
     approvals: [],
-    missions: [
-      {
-        id: 'mission-demo-1',
-        title: 'Vendor Proposal Sign-Off',
-        goal: 'Follow up politely every 24h until the signed agreement is received, and alert owner immediately if they ask for a price change.',
-        targetName: 'Sample Vendor',
-        targetPhone: '',
-        deadlineIst: 'Friday 6:00 PM IST',
-        status: 'paused',
-        requireApproval: true,
-        checkInIntervalHours: 24,
-        log: [{ time: now, note: 'Template mission ready â€” add a phone number and activate to test autonomous follow-ups.' }],
-        createdAt: now,
-      },
-    ],
+    missions: [],
     automations: [
       {
         id: 'auto-morning-digest',

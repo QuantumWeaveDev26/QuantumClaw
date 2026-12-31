@@ -531,6 +531,7 @@ export async function POST(req: NextRequest) {
           }
           if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
             chat.isPromotional = false;
+            chat.triage = 'later';
             activeHuman++;
           } else if (isPromotionalChat(chat, ownerDigits)) {
             chat.isPromotional = true;
@@ -541,6 +542,10 @@ export async function POST(req: NextRequest) {
             activeHuman++;
           }
         }
+        // Clean out legacy paused Sample Vendor demo mission if present
+        state.missions = (state.missions || []).filter(
+          (m) => !(m.id === 'mission-demo-1' && m.targetName === 'Sample Vendor' && m.status === 'paused')
+        );
         saveWorkspace(state, userId);
         return NextResponse.json({
           ok: true,

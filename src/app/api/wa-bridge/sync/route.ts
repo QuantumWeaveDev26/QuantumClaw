@@ -581,6 +581,7 @@ export async function POST(req: NextRequest) {
     }
     if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
       chat.isPromotional = false;
+      chat.triage = 'later';
     } else if (isPromotionalChat(chat, ownerDigitsFinal)) {
       chat.isPromotional = true;
       chat.triage = 'later';

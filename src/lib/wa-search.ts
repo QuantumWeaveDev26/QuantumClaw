@@ -1322,8 +1322,8 @@ export function rankTopNeedsYou(
 
     const sorted = getSortedMessages(chat);
     const hasOwnerReplied = sorted.some((m) => m.direction === 'outbound');
-    // Exclude 1-way automated CRM / lead alert bot feeds from human needs_you replies
-    if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage) && !hasOwnerReplied) {
+    // Always exclude automated CRM / QWAI lead-alert bot feeds from human needs_you replies
+    if (isBusinessLeadAlertChat(chat.name, chat.phone, chat.lastMessage)) {
       continue;
     }
 
