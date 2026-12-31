@@ -322,15 +322,7 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
 }
 
 export function saveWorkspace(state: ClawWorkspace, userId = 'owner'): void {
-  // Defense-in-depth: never let a non-owner tenant's state accidentally overwrite 'owner'
-  // if a helper forgot to forward userId!
-  const orgId = String(state?.settings?.orgId || '');
-  let resolvedUserId = userId;
-  if (resolvedUserId === 'owner' && orgId.startsWith('org_') && orgId !== 'org_qclaw_2026') {
-    const inferred = orgId.slice(4).trim().replace(/[^a-zA-Z0-9_-]/g, '');
-    if (inferred) resolvedUserId = inferred;
-  }
-  const targetPath = getWorkspacePathForUser(resolvedUserId);
+  const targetPath = getWorkspacePathForUser(userId);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   state.updatedAt = new Date().toISOString();
   fs.writeFileSync(targetPath, JSON.stringify(state, null, 2), 'utf-8');

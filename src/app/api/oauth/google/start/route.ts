@@ -10,15 +10,16 @@ export async function GET(req: NextRequest) {
   // 1) a cryptographically signed tenant token from that user's own WhatsApp chat (?t=...), OR
   // 2) an authenticated qclaw_session cookie.
   // NEVER fall back to 'owner' for unauthenticated requests (prevents cross-tenant calendar/Gmail leaks!).
+  const publicBase = (process.env.PUBLIC_BASE_URL || req.nextUrl.origin).replace(/\/+$/, '');
   const tokenParam = req.nextUrl.searchParams.get('t');
   const tokenUserId = tokenParam ? verifyOAuthTenantToken(tokenParam) : null;
   if (tokenParam && !tokenUserId) {
-    return NextResponse.redirect(new URL('/login?next=%2Fapi%2Foauth%2Fgoogle%2Fstart', req.url));
+    return NextResponse.redirect(new URL('/login?next=%2Fapi%2Foauth%2Fgoogle%2Fstart', publicBase));
   }
 
   const userId = tokenUserId || getAuthenticatedUserId(req);
   if (!userId) {
-    const loginUrl = new URL('/login', req.url);
+    const loginUrl = new URL('/login', publicBase);
     loginUrl.searchParams.set('next', '/api/oauth/google/start');
     return NextResponse.redirect(loginUrl);
   }

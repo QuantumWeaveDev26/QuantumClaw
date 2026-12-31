@@ -88,8 +88,8 @@ export function buildGoogleOAuthConsentUrl(
 export async function exchangeGoogleAuthCode(
   state: ClawWorkspace,
   code: string,
-  requestOrigin?: string,
-  userId = 'owner'
+  requestOrigin: string | undefined,
+  userId: string
 ): Promise<{ ok: boolean; email?: string; error?: string }> {
   const { clientId, clientSecret, redirectUri } = getGoogleOAuthConfig(state, requestOrigin);
   if (!clientId || !clientSecret) {
@@ -164,7 +164,7 @@ export async function exchangeGoogleAuthCode(
 
 export async function getValidGoogleAccessToken(
   state: ClawWorkspace,
-  userId = 'owner'
+  userId: string
 ): Promise<{ ok: boolean; accessToken?: string; email?: string; error?: string }> {
   const oauth = state.settings.googleOAuth;
   if (!oauth?.accessToken) {
