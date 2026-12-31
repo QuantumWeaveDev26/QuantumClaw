@@ -169,10 +169,12 @@ export async function POST(req: NextRequest) {
           `Current browser URL: ${completed.url || '(unknown)'}`,
           `Current page title: ${completed.title || '(untitled)'}`,
           ``,
-          `Current visible page content:`,
-          pageSnippet || '(Page had no readable text — use browser_read_page or navigate further if needed.)',
+          `Initial visible page snapshot:`,
+          pageSnippet || '(Page had no readable text — call browser_read_page now.)',
           ``,
-          `Now resume and answer the user's original request cleanly and concisely:`,
+          `IMPORTANT: Do NOT stop at just the currently selected account/tab on this first screen! Actively explore the logged-in portal using browser_read_page, browser_scroll (to uncover any hidden items in sidebars/lists), browser_click, and browser_click_each_and_read (e.g., click every linked number/account/tab and click "View plan" or "Details" if needed) so you gather complete, verified per-item facts before replying.`,
+          ``,
+          `Now resume and answer the user's original request thoroughly and accurately:`,
           resumePrompt,
         ].join('\n');
 

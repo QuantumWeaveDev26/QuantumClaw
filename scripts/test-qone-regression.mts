@@ -272,11 +272,32 @@ assert(
   'Leads must dedupe 3 pings -> 2 unique leads: ' + leadRepText
 );
 
-// 11. Tool inventory & WhatsApp bold formatting + postpaid promo filter sanity checks
-assert(AGENT_TOOLS.length >= 53, `Expected 53+ agent tools, got ${AGENT_TOOLS.length}`);
+// 11. Tool inventory & WhatsApp bold/link formatting + postpaid promo filter sanity checks
+assert(AGENT_TOOLS.length >= 59, `Expected 59+ agent tools, got ${AGENT_TOOLS.length}`);
+const toolNames = new Set(AGENT_TOOLS.map((t) => t.function.name));
+for (const reqBrowserTool of [
+  'browser_open_url',
+  'browser_read_page',
+  'browser_click',
+  'browser_click_each_and_read',
+  'browser_scroll',
+  'browser_inspect_screen',
+  'browser_go_back',
+  'browser_press_key',
+  'browser_wait',
+  'browser_fill',
+  'browser_request_human_takeover',
+]) {
+  assert(toolNames.has(reqBrowserTool), `Missing required browser tool: ${reqBrowserTool}`);
+}
 assert(
   validateAndSanitizeReply('**Today Brief**: **2 leads**', monday) === '*Today Brief*: *2 leads*',
   'Double-asterisk bold must convert to WhatsApp single-asterisk *bold*'
+);
+assert(
+  validateAndSanitizeReply('Open [Jio Login](https://qone.agentarjun.tech/browser)', monday) ===
+    'Open Jio Login: https://qone.agentarjun.tech/browser',
+  'Markdown links must convert to WhatsApp-clickable bare URLs'
 );
 assert(
   isPromotionalChat(

@@ -1576,6 +1576,12 @@ export function validateAndSanitizeReply(reply: string, now?: Date): string {
   return cleanedLines
     .join('\n')
     .replace(/\*\*([^*\n]+?)\*\*/g, '*$1*')
+    // Convert markdown links [Label](https://...) into WhatsApp-clickable bare URLs
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => {
+      const cleanLabel = String(label || '').trim();
+      if (!cleanLabel || cleanLabel === url || /^https?:\/\//i.test(cleanLabel)) return url;
+      return `${cleanLabel}: ${url}`;
+    })
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

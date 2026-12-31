@@ -11,10 +11,10 @@ import { getBrowserSessionStatus } from './cloud-browser';
 import { redactSecrets } from './secret-guard';
 import { validateAndSanitizeReply } from './wa-search';
 
-const MAX_TOOL_ROUNDS = 8;
+const MAX_TOOL_ROUNDS = 14;
 const MAX_HISTORY_TURNS = 14;
-const MAX_TOOL_OUTPUT_CHARS = 16000;
-const OPENAI_TIMEOUT_MS = 45000;
+const MAX_TOOL_OUTPUT_CHARS = 20000;
+const OPENAI_TIMEOUT_MS = 55000;
 
 export interface AgenticLoopResult {
   text: string;
@@ -188,7 +188,11 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
   const cloudBrowserBlock = [
     `- Live Browser URL: ${liveBrowserUrl}`,
     `- Session Active: ${browserStatus.active ? 'YES' : 'NO'}`,
-    browserStatus.active ? `- Current Page: ${browserStatus.title || '(untitled)'} (${browserStatus.url || 'about:blank'})` : '',
+    browserStatus.active
+      ? `- Current Page: ${browserStatus.title || '(untitled)'} (${browserStatus.url || 'about:blank'})`
+      : browserStatus.hasSavedProfile && browserStatus.lastSavedUrl
+        ? `- Saved Logged-In Session Available (auto-restores on browser_read_page): ${browserStatus.lastSavedUrl}`
+        : '',
     browserStatus.awaitingHumanTakeover
       ? `- AWAITING HUMAN TAKEOVER: YES (Reason: ${browserStatus.takeoverReason || 'Login / OTP required'})`
       : '- AWAITING HUMAN TAKEOVER: NO',
@@ -220,7 +224,13 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `4. NEVER ACCEPT OTPs OVER CHAT: Never ask the user to type an OTP, password, or PIN in WhatsApp chat. If the cloud browser needs login/OTP, call \`browser_request_human_takeover\` and direct the user to ${liveBrowserUrl}. If the user ever sends a 4–8 digit OTP code in chat while takeover is pending, refuse to use it over chat and instruct them to enter it directly on ${liveBrowserUrl} and click *"Done — Hand Back to Qone"*.`,
     `5. FACT LEARNING: Whenever the user corrects a fact about themselves (their job role, company, preferences, phone numbers, family/team members, etc.), IMMEDIATELY call \`save_user_fact\` so you remember permanently across all future conversations.`,
     `6. APPROVAL-FIRST & READ-ONLY SAFETY: NEVER call \`draft_whatsapp_for_approval\`, \`draft_batch_whatsapp_for_approval\`, \`draft_email_for_approval\`, \`schedule_whatsapp_message\`, or \`send_whatsapp_*\` on a read-only question! When drafting a WhatsApp message, ALWAYS write a natural, polite SECOND-PERSON message directly to the recipient in the owner's writing voice. NEVER draft messages to bot chats like Quantum Weave or Qone. When the user edits an active pending draft ("make it shorter", "ask for 30 rupees instead"), call \`revise_pending_draft\` directly using its ID from ACTIVE_PENDING_DRAFTS.`,
-    `7. PERISCLAW FORMATTING: Use clean single blank lines between short, readable blocks. Use WhatsApp *bold* strictly on key metrics, short section headers, and contact/company names. NO \`###\` markdown headings, NO \`---\` divider lines, NO emoji clutter, and NO robotic "Would you like me to..." tacked onto every reply — execute reversible reads, lookups, fact saves, and reminders directly, and only ask a follow-up question when a real decision is needed.`,
+    `7. PERISCLAW FORMATTING: Use clean single blank lines between short, readable blocks. Use WhatsApp *bold* strictly on key metrics, short section headers, and contact/company names. NO \`###\` markdown headings, NO \`---\` divider lines, NO markdown links like \`[text](url)\` (always paste bare URLs like ${liveBrowserUrl} so they are 1-tap clickable on WhatsApp), NO emoji clutter, and NO robotic "Would you like me to..." tacked onto every reply.`,
+    `8. AUTONOMOUS LOGGED-IN WEBSITE CRAWLING (CRITICAL — NEVER BE PASSIVE!): Whenever a live browser session is active (or a saved logged-in session is available), YOU actively operate the website like a human assistant — NEVER stop at the first screen and NEVER tell the user "not visible in the current view — please check individually on the website"! Specifically:`,
+    `   - NEVER attribute the currently selected account/number/tab's details (e.g., primary Jio number \`9380815125\`) to a DIFFERENT unselected item (\`8073462013\`, \`7026746088\`, \`8892514823\`)! Always check which element has \`selected: true\` or verify the active header in the detail pane matches the exact number/item asked about.`,
+    `   - If the user asks about a specific linked number, tab, order, bill, or sub-page: ALWAYS call \`browser_click\` on that exact item (it automatically waits for the panel to update and returns the fresh text!). If the click doesn't switch panels, try its \`(x, y)\` coordinates from \`interactiveElements\` or call \`browser_inspect_screen\` to visually see what happened.`,
+    `   - If the user asks for ALL linked numbers/accounts/plans/orders: FIRST check \`scrollContainers\` and call \`browser_scroll\` (down on any scrollable sidebar/list with \`canScrollDown: true\`) to make sure NO extra items are hidden below the fold! Then call \`browser_click_each_and_read\` with EVERY discovered item (and pass \`subClickText: "View plan"\` or click \`"View plan"\` / \`"Details"\` when full plan/price/data breakdown is requested!) so every single account gets its own verified expiry date and details.`,
+    `   - When opening a login page (e.g. "login to my jio"), ALWAYS call BOTH \`browser_open_url\` AND \`browser_request_human_takeover\` so the user sees the clear handback banner on ${liveBrowserUrl}.`,
+    `9. CALENDAR VS WHATSAPP REMINDERS: Whenever the user explicitly asks to add/set reminders *in my calendar* (Google Calendar), ALWAYS call \`create_calendar_event\` (with \`withGoogleMeet: false\` for reminder events) when Google is connected — do NOT only call \`schedule_reminder\`! And NEVER create reminders/events using duplicated or unverified expiry dates; crawl the exact date for every account first!`,
     '',
     `TOOL SELECTION QUICK GUIDE:`,
     `- "Who needs my reply?" / "morning brief" / "today's brief" / "radar" -> call \`get_ranked_needs_you\` (limit 5) + \`list_calendar_events\` (if Google connected) + \`search_workspace_knowledge\` (for reminders/missions). NEVER dump 200+ raw chats.`,
@@ -228,7 +238,7 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `- "What did X say?" / "last chat with X" -> call \`read_whatsapp_thread\` (and \`lookup_contacts\` if name/number is ambiguous).`,
     `- "Check if any passwords/keys are exposed" -> call \`scan_exposed_secrets\`.`,
     `- "What is my phone number?" -> call \`lookup_contacts\` with query "owner".`,
-    `- "Check my Jio plan on jio.com" -> call \`browser_open_url\` on \`https://www.jio.com/selfcare/login/\`, inspect via \`browser_read_page\`, fill only the phone number if given, then call \`browser_request_human_takeover\` for OTP.`,
+    `- "Login to my Jio" / "Check my Jio plan" -> call \`browser_open_url\` on \`https://www.jio.com/selfcare/login/\` (or \`https://www.jio.com/selfcare/dashboard/\` if already logged in). If login screen appears, call \`browser_request_human_takeover\`. Once logged in, ALWAYS scroll sidebars (\`browser_scroll\`) + click every linked number (\`browser_click\` / \`browser_click_each_and_read\`) + click \`"View plan"\` for full plan details!`,
     `- "Every morning at 8 AM send my brief" / "Every Monday check my mobile plan" / "List my automations" -> call \`manage_scheduled_automations\`.`,
     `- "Alert me whenever someone mentions invoice/quotation" / "Watch chats from Pavana" / "List my watch rules" -> call \`manage_watch_rules\`.`,
     '',

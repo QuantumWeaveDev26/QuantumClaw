@@ -5,7 +5,7 @@ import { sanitizeUserId } from './tenants';
 
 export const BROWSER_VIEWPORT_WIDTH = 1280;
 export const BROWSER_VIEWPORT_HEIGHT = 800;
-export const BROWSER_IDLE_TIMEOUT_MS = 600_000; // 10 minutes -> 0 MB idle RAM
+export const BROWSER_IDLE_TIMEOUT_MS = 900_000; // 15 minutes -> 0 MB idle RAM, cookies stay saved on disk
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const PROFILES_ROOT = path.join(DATA_DIR, 'cloud-browser-profiles');
@@ -27,6 +27,8 @@ export interface BrowserSession {
 
 export interface BrowserSessionStatus {
   active: boolean;
+  hasSavedProfile: boolean;
+  lastSavedUrl?: string;
   userId: string;
   url: string;
   title: string;
@@ -48,6 +50,37 @@ export interface InteractiveElementInfo {
   ariaLabel?: string;
   name?: string;
   href?: string;
+  selected?: boolean;
+  x?: number;
+  y?: number;
+  region?: 'main' | 'nav';
+}
+
+export interface ScrollContainerInfo {
+  label: string;
+  x: number;
+  y: number;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  canScrollDown: boolean;
+  canScrollUp: boolean;
+}
+
+export interface BrowserPageSnapshot {
+  ok: boolean;
+  url: string;
+  title: string;
+  visibleText: string;
+  interactiveElements: InteractiveElementInfo[];
+  scrollContainers: ScrollContainerInfo[];
+  error?: string;
+}
+
+interface SavedProfileMeta {
+  lastUrl?: string;
+  lastTitle?: string;
+  updatedAt?: string;
 }
 
 interface CloudBrowserGlobalStore {
@@ -67,6 +100,41 @@ function getStore(): CloudBrowserGlobalStore {
     };
   }
   return globalForCloudBrowser.__qoneCloudBrowserStore;
+}
+
+function getProfileDir(userId: string): string {
+  return path.join(PROFILES_ROOT, sanitizeUserId(userId));
+}
+
+function getProfileMetaPath(userId: string): string {
+  return path.join(getProfileDir(userId), 'qone-last-session.json');
+}
+
+function readSavedProfileMeta(userId: string): SavedProfileMeta | null {
+  try {
+    const p = getProfileMetaPath(userId);
+    if (!fs.existsSync(p)) return null;
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as SavedProfileMeta;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedProfileMeta(userId: string, url: string, title: string): void {
+  if (!url || url === 'about:blank' || !/^https?:\/\//i.test(url)) return;
+  try {
+    const dir = getProfileDir(userId);
+    fs.mkdirSync(dir, { recursive: true });
+    const meta: SavedProfileMeta = {
+      lastUrl: url,
+      lastTitle: title || '',
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(getProfileMetaPath(userId), JSON.stringify(meta, null, 2), 'utf-8');
+  } catch {
+    // non-fatal
+  }
 }
 
 export function detectChromiumExecutablePath(): string | null {
@@ -174,7 +242,10 @@ async function syncSessionMeta(session: BrowserSession): Promise<{ url: string; 
     const page = await ensureActivePage(session);
     const url = page.url();
     const title = await page.title().catch(() => session.lastTitle || '');
-    if (url && url !== 'about:blank') session.lastUrl = url;
+    if (url && url !== 'about:blank') {
+      session.lastUrl = url;
+      writeSavedProfileMeta(session.userId, url, title || session.lastTitle);
+    }
     session.lastTitle = title || session.lastTitle;
     return { url: session.lastUrl || url, title: session.lastTitle };
   } catch {
@@ -203,7 +274,7 @@ async function getOrLaunchSession(userId: string): Promise<BrowserSession> {
       );
     }
 
-    const profileDir = path.join(PROFILES_ROOT, cleanId);
+    const profileDir = getProfileDir(cleanId);
     fs.mkdirSync(profileDir, { recursive: true });
 
     const context = await chromium.launchPersistentContext(profileDir, {
@@ -247,10 +318,12 @@ async function getOrLaunchSession(userId: string): Promise<BrowserSession> {
 
     context.on('page', (newPage) => {
       session.page = newPage;
-      newPage.setViewportSize({
-        width: BROWSER_VIEWPORT_WIDTH,
-        height: BROWSER_VIEWPORT_HEIGHT,
-      }).catch(() => {});
+      newPage
+        .setViewportSize({
+          width: BROWSER_VIEWPORT_WIDTH,
+          height: BROWSER_VIEWPORT_HEIGHT,
+        })
+        .catch(() => {});
     });
 
     context.on('close', () => {
@@ -273,6 +346,32 @@ async function getOrLaunchSession(userId: string): Promise<BrowserSession> {
   }
 }
 
+/**
+ * Returns an active live session, or automatically restores the user's last logged-in URL
+ * from their persistent Chromium cookie profile if idle timeout / container restart closed it.
+ */
+async function getOrRestoreSession(userId: string): Promise<BrowserSession | null> {
+  const live = getLiveSession(userId);
+  if (live) return live;
+
+  const saved = readSavedProfileMeta(userId);
+  if (!saved?.lastUrl) return null;
+
+  try {
+    const session = await getOrLaunchSession(userId);
+    const page = await ensureActivePage(session);
+    const cur = page.url();
+    if (!cur || cur === 'about:blank') {
+      await page.goto(saved.lastUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => {});
+      await syncSessionMeta(session);
+    }
+    return session;
+  } catch {
+    return null;
+  }
+}
+
 async function extractVisibleText(page: Page, maxChars: number): Promise<string> {
   try {
     const raw = await page.evaluate(() => {
@@ -291,26 +390,57 @@ async function extractVisibleText(page: Page, maxChars: number): Promise<string>
   }
 }
 
-async function extractInteractiveElements(page: Page, limit = 40): Promise<InteractiveElementInfo[]> {
+async function extractInteractiveElements(page: Page, limit = 75): Promise<InteractiveElementInfo[]> {
   try {
     return await page.evaluate((maxItems: number) => {
-      const selector = [
+      const explicitSelector = [
         'a[href]',
         'button',
         'input:not([type="hidden"])',
         'textarea',
         'select',
+        'label',
         '[role="button"]',
         '[role="link"]',
         '[role="tab"]',
+        '[role="radio"]',
+        '[role="checkbox"]',
+        '[role="option"]',
+        '[role="menuitem"]',
+        '[role="listitem"]',
+        '[role="switch"]',
+        '[tabindex]:not([tabindex="-1"])',
+        '[onclick]',
       ].join(',');
 
-      const nodes = Array.from(document.querySelectorAll(selector));
-      const results: InteractiveElementInfo[] = [];
+      const candidates = new Set<Element>(Array.from(document.querySelectorAll(explicitSelector)));
+
+      // Also detect modern SPA clickable cards/rows (cursor: pointer on div/li/article/section)
+      // such as MyJio linked phone number cards, Airtel accounts, order rows, and dashboard tiles!
+      const cardNodes = Array.from(document.querySelectorAll('div, li, article, section, tr'));
+      for (const el of cardNodes) {
+        if (candidates.size >= 450) break;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 24 || rect.height < 18 || rect.width > 950 || rect.height > 260) continue;
+        const style = window.getComputedStyle(el);
+        if (style.cursor !== 'pointer') continue;
+        if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) continue;
+        const txt = ((el as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 180) continue;
+        // Skip wrapper divs if a direct child already carries the exact same text and cursor: pointer
+        const hasSameTextPointerChild = Array.from(el.children).some((ch) => {
+          const chTxt = ((ch as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim();
+          return chTxt === txt && window.getComputedStyle(ch).cursor === 'pointer';
+        });
+        if (hasSameTextPointerChild) continue;
+        candidates.add(el);
+      }
+
+      const mainItems: InteractiveElementInfo[] = [];
+      const navItems: InteractiveElementInfo[] = [];
       const seen = new Set<string>();
 
-      for (const el of nodes) {
-        if (results.length >= maxItems) break;
+      for (const el of candidates) {
         const rect = el.getBoundingClientRect();
         if (rect.width < 4 || rect.height < 4) continue;
         const style = window.getComputedStyle(el);
@@ -324,7 +454,7 @@ async function extractInteractiveElements(page: Page, limit = 40): Promise<Inter
         const text = (htmlEl.innerText || el.textContent || inputEl.value || '')
           .replace(/\s+/g, ' ')
           .trim()
-          .slice(0, 100);
+          .slice(0, 120);
         const placeholder = (el.getAttribute('placeholder') || '').trim().slice(0, 80);
         const ariaLabel = (el.getAttribute('aria-label') || '').trim().slice(0, 80);
         const name = (el.getAttribute('name') || '').trim().slice(0, 60);
@@ -333,11 +463,29 @@ async function extractInteractiveElements(page: Page, limit = 40): Promise<Inter
         const href = tag === 'a' ? (el.getAttribute('href') || '').trim().slice(0, 140) : '';
 
         if (!text && !placeholder && !ariaLabel && !name) continue;
-        const dedupeKey = `${tag}|${text}|${placeholder}|${ariaLabel}|${name}`;
+        const dedupeKey = `${text.toLowerCase()}|${placeholder}|${ariaLabel}|${name}|${type}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
 
-        results.push({
+        // Detect active/selected/checked state (critical for radio cards like Jio linked numbers & tabs!)
+        let selected = false;
+        if (
+          el.getAttribute('aria-checked') === 'true' ||
+          el.getAttribute('aria-selected') === 'true' ||
+          el.getAttribute('aria-current') === 'true' ||
+          el.getAttribute('aria-current') === 'page' ||
+          (tag === 'input' && (type === 'radio' || type === 'checkbox') && inputEl.checked)
+        ) {
+          selected = true;
+        } else {
+          const checkedChild = el.querySelector(
+            'input[type="radio"]:checked, input[type="checkbox"]:checked, [aria-checked="true"], [aria-selected="true"]'
+          );
+          if (checkedChild) selected = true;
+        }
+
+        const isNavOrFooter = Boolean(el.closest('header, nav, footer')) || rect.top < 115;
+        const item: InteractiveElementInfo = {
           tag,
           ...(role ? { role } : {}),
           ...(type ? { type } : {}),
@@ -346,22 +494,137 @@ async function extractInteractiveElements(page: Page, limit = 40): Promise<Inter
           ...(ariaLabel ? { ariaLabel } : {}),
           ...(name ? { name } : {}),
           ...(href ? { href } : {}),
-        });
+          ...(selected ? { selected: true } : {}),
+          x: Math.round(rect.left + rect.width / 2),
+          y: Math.round(rect.top + rect.height / 2),
+          region: isNavOrFooter ? 'nav' : 'main',
+        };
+
+        if (isNavOrFooter) {
+          navItems.push(item);
+        } else {
+          mainItems.push(item);
+        }
       }
 
-      return results;
+      // Prioritize main content / sidebar interactive cards BEFORE top nav/footer links!
+      return [...mainItems, ...navItems].slice(0, maxItems);
     }, limit);
   } catch {
     return [];
   }
 }
 
+async function extractScrollContainers(page: Page): Promise<ScrollContainerInfo[]> {
+  try {
+    return await page.evaluate(() => {
+      const results: ScrollContainerInfo[] = [];
+      const docEl = document.scrollingElement || document.documentElement;
+      if (docEl && docEl.scrollHeight > docEl.clientHeight + 40) {
+        results.push({
+          label: 'Page Window',
+          x: Math.round(window.innerWidth / 2),
+          y: Math.round(window.innerHeight / 2),
+          scrollTop: Math.round(docEl.scrollTop),
+          scrollHeight: Math.round(docEl.scrollHeight),
+          clientHeight: Math.round(docEl.clientHeight),
+          canScrollDown: docEl.scrollTop + docEl.clientHeight < docEl.scrollHeight - 20,
+          canScrollUp: docEl.scrollTop > 20,
+        });
+      }
+
+      const nodes = Array.from(document.querySelectorAll('div, aside, section, ul, nav, main'));
+      for (const el of nodes) {
+        if (results.length >= 6) break;
+        const style = window.getComputedStyle(el);
+        const oy = style.overflowY;
+        if (oy !== 'auto' && oy !== 'scroll' && oy !== 'overlay') continue;
+        if (el.scrollHeight <= el.clientHeight + 40) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 120 || rect.height < 120) continue;
+
+        const firstLine = ((el as HTMLElement).innerText || '')
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l.length >= 3);
+        const label = (el.getAttribute('aria-label') || firstLine || 'Scrollable panel').slice(0, 60);
+
+        results.push({
+          label,
+          x: Math.round(rect.left + Math.min(rect.width / 2, 160)),
+          y: Math.round(rect.top + Math.min(rect.height / 2, 240)),
+          scrollTop: Math.round(el.scrollTop),
+          scrollHeight: Math.round(el.scrollHeight),
+          clientHeight: Math.round(el.clientHeight),
+          canScrollDown: el.scrollTop + el.clientHeight < el.scrollHeight - 15,
+          canScrollUp: el.scrollTop > 15,
+        });
+      }
+      return results;
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function capturePageSnapshot(session: BrowserSession): Promise<BrowserPageSnapshot> {
+  const page = await ensureActivePage(session);
+  const meta = await syncSessionMeta(session);
+  const [visibleText, interactiveElements, scrollContainers] = await Promise.all([
+    extractVisibleText(page, 9000),
+    extractInteractiveElements(page, 75),
+    extractScrollContainers(page),
+  ]);
+  return {
+    ok: true,
+    url: meta.url,
+    title: meta.title,
+    visibleText,
+    interactiveElements,
+    scrollContainers,
+  };
+}
+
+async function waitForPageUpdateAfterAction(
+  page: Page,
+  beforeText: string,
+  beforeUrl: string,
+  maxWaitMs = 3600
+): Promise<{ pageChanged: boolean }> {
+  const start = Date.now();
+  await page.waitForLoadState('domcontentloaded', { timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(550);
+
+  let changed = false;
+  while (Date.now() - start < maxWaitMs) {
+    const curUrl = page.url();
+    const curText = await extractVisibleText(page, 6000);
+    if (curUrl !== beforeUrl || curText !== beforeText) {
+      changed = true;
+      // Let any secondary async API cards / skeleton loaders settle cleanly
+      await page.waitForLoadState('networkidle', { timeout: 1400 }).catch(() => {});
+      await page.waitForTimeout(350);
+      break;
+    }
+    await page.waitForTimeout(250);
+  }
+
+  if (!changed) {
+    await page.waitForLoadState('networkidle', { timeout: 1200 }).catch(() => {});
+  }
+  return { pageChanged: changed };
+}
+
 export function getBrowserSessionStatus(userId: string): BrowserSessionStatus {
   const cleanId = sanitizeUserId(userId);
   const session = getLiveSession(cleanId);
+  const saved = readSavedProfileMeta(cleanId);
+
   if (!session) {
     return {
       active: false,
+      hasSavedProfile: Boolean(saved?.lastUrl),
+      ...(saved?.lastUrl ? { lastSavedUrl: saved.lastUrl } : {}),
       userId: cleanId,
       url: '',
       title: '',
@@ -374,6 +637,8 @@ export function getBrowserSessionStatus(userId: string): BrowserSessionStatus {
 
   return {
     active: true,
+    hasSavedProfile: true,
+    ...(saved?.lastUrl ? { lastSavedUrl: saved.lastUrl } : {}),
     userId: cleanId,
     url: session.lastUrl,
     title: session.lastTitle,
@@ -390,7 +655,15 @@ export function getBrowserSessionStatus(userId: string): BrowserSessionStatus {
 export async function browserOpenUrl(
   userId: string,
   url: string
-): Promise<{ ok: boolean; url: string; title: string; textSummary: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  url: string;
+  title: string;
+  textSummary: string;
+  interactiveElements?: InteractiveElementInfo[];
+  scrollContainers?: ScrollContainerInfo[];
+  error?: string;
+}> {
   const normalized = normalizeHttpUrl(url);
   if (!normalized.ok) {
     return { ok: false, url: '', title: '', textSummary: '', error: normalized.error };
@@ -401,18 +674,19 @@ export async function browserOpenUrl(
     const page = await ensureActivePage(session);
     resetIdleTimer(session);
 
-    await page.goto(normalized.url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-    await page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => {});
+    await page.goto(normalized.url, { waitUntil: 'domcontentloaded', timeout: 22_000 });
+    await page.waitForLoadState('networkidle', { timeout: 4_500 }).catch(() => {});
 
-    const meta = await syncSessionMeta(session);
-    const textSummary = await extractVisibleText(page, 2500);
+    const snap = await capturePageSnapshot(session);
     resetIdleTimer(session);
 
     return {
       ok: true,
-      url: meta.url,
-      title: meta.title,
-      textSummary,
+      url: snap.url,
+      title: snap.title,
+      textSummary: snap.visibleText.slice(0, 4500),
+      interactiveElements: snap.interactiveElements.slice(0, 45),
+      scrollContainers: snap.scrollContainers,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -420,15 +694,8 @@ export async function browserOpenUrl(
   }
 }
 
-export async function browserReadPage(userId: string): Promise<{
-  ok: boolean;
-  url: string;
-  title: string;
-  visibleText: string;
-  interactiveElements: InteractiveElementInfo[];
-  error?: string;
-}> {
-  const session = getLiveSession(userId);
+export async function browserReadPage(userId: string): Promise<BrowserPageSnapshot> {
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return {
       ok: false,
@@ -436,25 +703,244 @@ export async function browserReadPage(userId: string): Promise<{
       title: '',
       visibleText: '',
       interactiveElements: [],
+      scrollContainers: [],
       error: 'No active browser session. Open a URL first.',
+    };
+  }
+
+  try {
+    resetIdleTimer(session);
+    return await capturePageSnapshot(session);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: message,
+    };
+  }
+}
+
+async function performSmartClickOnPage(
+  page: Page,
+  cleanTarget: string,
+  coords?: { x?: number; y?: number }
+): Promise<{ ok: boolean; clicked?: string; error?: string }> {
+  if (typeof coords?.x === 'number' && typeof coords?.y === 'number') {
+    const cx = Math.max(0, Math.min(BROWSER_VIEWPORT_WIDTH, Math.round(coords.x)));
+    const cy = Math.max(0, Math.min(BROWSER_VIEWPORT_HEIGHT, Math.round(coords.y)));
+    await page.mouse.click(cx, cy);
+    return { ok: true, clicked: `coords(${cx},${cy})` };
+  }
+
+  // Normalize Indian phone variants so "+918073462013" or "91 8073462013" also matches "8073462013" on Jio/Airtel!
+  const targetVariants: string[] = [cleanTarget];
+  const digitsOnly = cleanTarget.replace(/\D/g, '');
+  if (digitsOnly.length === 12 && digitsOnly.startsWith('91')) {
+    targetVariants.push(digitsOnly.slice(2));
+  } else if (digitsOnly.length >= 10 && digitsOnly !== cleanTarget) {
+    targetVariants.push(digitsOnly.slice(-10));
+  }
+
+  for (const variant of targetVariants) {
+    const strategies: Array<{ label: string; find: () => ReturnType<Page['locator']> }> = [
+      { label: `radio["${variant}"]`, find: () => page.getByRole('radio', { name: variant }).first() },
+      { label: `tab["${variant}"]`, find: () => page.getByRole('tab', { name: variant }).first() },
+      { label: `button[exact="${variant}"]`, find: () => page.getByRole('button', { name: variant, exact: true }).first() },
+      { label: `link[exact="${variant}"]`, find: () => page.getByRole('link', { name: variant, exact: true }).first() },
+      { label: `text[exact="${variant}"]`, find: () => page.getByText(variant, { exact: true }).first() },
+      { label: `button["${variant}"]`, find: () => page.getByRole('button', { name: variant }).first() },
+      { label: `link["${variant}"]`, find: () => page.getByRole('link', { name: variant }).first() },
+      { label: `text["${variant}"]`, find: () => page.getByText(variant).first() },
+      { label: `selector(${variant})`, find: () => page.locator(variant).first() },
+    ];
+
+    for (const strategy of strategies) {
+      try {
+        const loc = strategy.find();
+        const count = await loc.count();
+        if (count === 0) continue;
+
+        await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+
+        // If this text node lives inside a card/row that has a radio input or clickable card container,
+        // click the radio input / clickable ancestor OR click center coords so React onClick handlers ALWAYS fire!
+        try {
+          await loc.click({ timeout: 6000 });
+          return { ok: true, clicked: strategy.label };
+        } catch {
+          // Try clicking the bounding box center (bypasses transparent overlay / custom radio styling)
+          const box = await loc.boundingBox().catch(() => null);
+          if (box && box.width > 0 && box.height > 0) {
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            return { ok: true, clicked: `${strategy.label}:box` };
+          }
+        }
+      } catch {
+        // try next strategy
+      }
+    }
+
+    // Final DOM fallback: find any element containing `variant` text, walk up to its clickable card/radio, and click it!
+    const domClicked = await page
+      .evaluate((needle: string) => {
+        const lower = needle.toLowerCase();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+        let best: HTMLElement | null = null;
+        let bestLen = Infinity;
+        while (walker.nextNode()) {
+          const el = walker.currentNode as HTMLElement;
+          const rect = el.getBoundingClientRect();
+          if (rect.width < 4 || rect.height < 4) continue;
+          const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length > 260) continue;
+          if (txt.toLowerCase().includes(lower) && txt.length < bestLen) {
+            best = el;
+            bestLen = txt.length;
+          }
+        }
+        if (!best) return null;
+
+        // Walk up up to 5 ancestors looking for a radio/button/pointer card
+        let clickable: HTMLElement = best;
+        let cur: HTMLElement | null = best;
+        for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++) {
+          const role = cur.getAttribute('role') || '';
+          const tag = cur.tagName.toLowerCase();
+          const cursor = window.getComputedStyle(cur).cursor;
+          const radioInside = cur.querySelector('input[type="radio"], [role="radio"]') as HTMLElement | null;
+          if (radioInside) {
+            clickable = radioInside;
+            break;
+          }
+          if (
+            tag === 'button' ||
+            tag === 'a' ||
+            tag === 'label' ||
+            role === 'radio' ||
+            role === 'button' ||
+            role === 'tab' ||
+            cursor === 'pointer'
+          ) {
+            clickable = cur;
+          }
+          cur = cur.parentElement;
+        }
+        clickable.scrollIntoView({ block: 'center', inline: 'nearest' });
+        clickable.click();
+        const r = clickable.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      }, variant)
+      .catch(() => null);
+
+    if (domClicked) {
+      // Also dispatch real mouse click at the card center in case framework listens to pointer/mouse events
+      if (domClicked.x > 0 && domClicked.y > 0) {
+        await page.mouse.click(domClicked.x, domClicked.y).catch(() => {});
+      }
+      return { ok: true, clicked: `dom_card("${variant}")` };
+    }
+  }
+
+  return { ok: false, error: `Could not find clickable element matching "${cleanTarget}".` };
+}
+
+export async function browserClickByTextOrSelector(
+  userId: string,
+  target: string,
+  opts?: { x?: number; y?: number; waitForChangeMs?: number }
+): Promise<BrowserPageSnapshot & { clicked?: string; pageChanged?: boolean }> {
+  const session = await getOrRestoreSession(userId);
+  if (!session) {
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'No active browser session. Open a URL first.',
+    };
+  }
+
+  const cleanTarget = String(target || '').trim();
+  if (!cleanTarget && (typeof opts?.x !== 'number' || typeof opts?.y !== 'number')) {
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'Click target or (x, y) coordinates are required.',
     };
   }
 
   try {
     const page = await ensureActivePage(session);
     resetIdleTimer(session);
-    const meta = await syncSessionMeta(session);
-    const [visibleText, interactiveElements] = await Promise.all([
-      extractVisibleText(page, 8000),
-      extractInteractiveElements(page, 40),
-    ]);
+
+    const beforeUrl = page.url();
+    const beforeText = await extractVisibleText(page, 6000);
+
+    const clickRes = await performSmartClickOnPage(page, cleanTarget, { x: opts?.x, y: opts?.y });
+    if (!clickRes.ok) {
+      const snap = await capturePageSnapshot(session);
+      return { ...snap, ok: false, error: clickRes.error };
+    }
+
+    const waitMs = Math.max(800, Math.min(6000, Number(opts?.waitForChangeMs) || 3600));
+    const { pageChanged } = await waitForPageUpdateAfterAction(page, beforeText, beforeUrl, waitMs);
+
+    // If first click landed on text inside a custom radio card and didn't change DOM, try clicking the radio circle/card via DOM!
+    let finalChanged = pageChanged;
+    if (!pageChanged && cleanTarget && typeof opts?.x !== 'number') {
+      const retryDigits = cleanTarget.replace(/\D/g, '');
+      const needle = retryDigits.length >= 10 ? retryDigits.slice(-10) : cleanTarget;
+      const retried = await page
+        .evaluate((term: string) => {
+          const all = Array.from(document.querySelectorAll('div, li, label, section, article'));
+          const card = all.find((el) => {
+            const txt = ((el as HTMLElement).innerText || '').trim();
+            const r = el.getBoundingClientRect();
+            return (
+              txt.toLowerCase().includes(term.toLowerCase()) &&
+              txt.length <= 160 &&
+              r.width >= 100 &&
+              r.width <= 460 &&
+              r.height >= 40 &&
+              r.height <= 180
+            );
+          });
+          if (!card) return null;
+          card.scrollIntoView({ block: 'center' });
+          const radio = card.querySelector('input[type="radio"], [role="radio"], svg, span[class*="radio" i]') as HTMLElement | null;
+          const targetEl = radio || (card as HTMLElement);
+          const rect = targetEl.getBoundingClientRect();
+          targetEl.click();
+          return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+        }, needle)
+        .catch(() => null);
+
+      if (retried && retried.x > 0 && retried.y > 0) {
+        await page.mouse.click(retried.x, retried.y).catch(() => {});
+        const secondWait = await waitForPageUpdateAfterAction(page, beforeText, beforeUrl, 2800);
+        finalChanged = secondWait.pageChanged;
+      }
+    }
+
+    const snap = await capturePageSnapshot(session);
+    resetIdleTimer(session);
 
     return {
+      ...snap,
       ok: true,
-      url: meta.url,
-      title: meta.title,
-      visibleText,
-      interactiveElements,
+      clicked: clickRes.clicked,
+      pageChanged: finalChanged,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -464,74 +950,114 @@ export async function browserReadPage(userId: string): Promise<{
       title: session.lastTitle,
       visibleText: '',
       interactiveElements: [],
+      scrollContainers: [],
       error: message,
     };
   }
 }
 
-export async function browserClickByTextOrSelector(
+/**
+ * High-speed sequential SPA crawler: clicks through a list of items (e.g. linked Jio/Airtel numbers,
+ * tabs, orders, accounts), waits for the dashboard panel to update for EACH item, optionally clicks
+ * a sub-action (like "View plan"), and returns every item's fresh view in a single tool call!
+ */
+export async function browserClickEachAndRead(
   userId: string,
-  target: string
-): Promise<{ ok: boolean; url: string; title: string; clicked?: string; error?: string }> {
-  const session = getLiveSession(userId);
+  targets: string[],
+  opts?: { waitForChangeMs?: number; subClickText?: string }
+): Promise<{
+  ok: boolean;
+  url: string;
+  title: string;
+  results: Array<{
+    target: string;
+    ok: boolean;
+    clicked?: string;
+    pageChanged?: boolean;
+    url: string;
+    visibleText: string;
+    subClickText?: string;
+    subVisibleText?: string;
+    error?: string;
+  }>;
+  error?: string;
+}> {
+  const session = await getOrRestoreSession(userId);
   if (!session) {
-    return { ok: false, url: '', title: '', error: 'No active browser session. Open a URL first.' };
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      results: [],
+      error: 'No active browser session. Open a URL first.',
+    };
   }
 
-  const cleanTarget = String(target || '').trim();
-  if (!cleanTarget) {
-    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: 'Click target is required.' };
+  const cleanTargets = (targets || [])
+    .map((t) => String(t || '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
+  if (cleanTargets.length === 0) {
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      results: [],
+      error: 'At least one target item is required.',
+    };
   }
 
-  try {
-    const page = await ensureActivePage(session);
-    resetIdleTimer(session);
+  const waitMs = Math.max(1200, Math.min(5000, Number(opts?.waitForChangeMs) || 3500));
+  const subClick = String(opts?.subClickText || '').trim();
+  const results: Array<{
+    target: string;
+    ok: boolean;
+    clicked?: string;
+    pageChanged?: boolean;
+    url: string;
+    visibleText: string;
+    subClickText?: string;
+    subVisibleText?: string;
+    error?: string;
+  }> = [];
 
-    const strategies: Array<{ label: string; find: () => ReturnType<Page['locator']> }> = [
-      { label: `button[exact="${cleanTarget}"]`, find: () => page.getByRole('button', { name: cleanTarget, exact: true }).first() },
-      { label: `link[exact="${cleanTarget}"]`, find: () => page.getByRole('link', { name: cleanTarget, exact: true }).first() },
-      { label: `text[exact="${cleanTarget}"]`, find: () => page.getByText(cleanTarget, { exact: true }).first() },
-      { label: `button["${cleanTarget}"]`, find: () => page.getByRole('button', { name: cleanTarget }).first() },
-      { label: `link["${cleanTarget}"]`, find: () => page.getByRole('link', { name: cleanTarget }).first() },
-      { label: `text["${cleanTarget}"]`, find: () => page.getByText(cleanTarget).first() },
-      { label: `selector(${cleanTarget})`, find: () => page.locator(cleanTarget).first() },
-    ];
+  for (const target of cleanTargets) {
+    const res = await browserClickByTextOrSelector(userId, target, { waitForChangeMs: waitMs });
+    let subVisibleText: string | undefined;
 
-    let matchedLabel = '';
-    for (const strategy of strategies) {
-      try {
-        const loc = strategy.find();
-        const count = await loc.count();
-        if (count > 0) {
-          await loc.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
-          await loc.click({ timeout: 8000 });
-          matchedLabel = strategy.label;
-          break;
+    if (res.ok && subClick) {
+      const preSubUrl = res.url;
+      const subRes = await browserClickByTextOrSelector(userId, subClick, { waitForChangeMs: 2800 });
+      if (subRes.ok) {
+        subVisibleText = subRes.visibleText.slice(0, 2600);
+        // Navigate back if sub-click changed URL so the next item in the sidebar is reachable again
+        if (subRes.url && subRes.url !== preSubUrl) {
+          await browserGoBack(userId);
+          await new Promise((r) => setTimeout(r, 700));
         }
-      } catch {
-        // try next strategy
       }
     }
 
-    if (!matchedLabel) {
-      return {
-        ok: false,
-        url: session.lastUrl,
-        title: session.lastTitle,
-        error: `Could not find clickable element matching "${cleanTarget}".`,
-      };
-    }
-
-    await page.waitForLoadState('domcontentloaded', { timeout: 4000 }).catch(() => {});
-    await page.waitForTimeout(500);
-    const meta = await syncSessionMeta(session);
-    resetIdleTimer(session);
-
-    return { ok: true, url: meta.url, title: meta.title, clicked: matchedLabel };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: message };
+    results.push({
+      target,
+      ok: res.ok,
+      clicked: res.clicked,
+      pageChanged: res.pageChanged,
+      url: res.url,
+      visibleText: res.visibleText.slice(0, 3200),
+      ...(subClick && subVisibleText ? { subClickText: subClick, subVisibleText } : {}),
+      ...(res.error ? { error: res.error } : {}),
+    });
   }
+
+  const meta = await syncSessionMeta(session);
+  return {
+    ok: true,
+    url: meta.url,
+    title: meta.title,
+    results,
+  };
 }
 
 export async function browserFillField(
@@ -539,7 +1065,7 @@ export async function browserFillField(
   labelOrSelector: string,
   value: string
 ): Promise<{ ok: boolean; url: string; title: string; filled?: string; error?: string }> {
-  const session = getLiveSession(userId);
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return { ok: false, url: '', title: '', error: 'No active browser session. Open a URL first.' };
   }
@@ -601,7 +1127,7 @@ export async function browserClickCoords(
   x: number,
   y: number
 ): Promise<{ ok: boolean; url: string; title: string; error?: string }> {
-  const session = getLiveSession(userId);
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return { ok: false, url: '', title: '', error: 'No active browser session.' };
   }
@@ -629,7 +1155,7 @@ export async function browserTypeHuman(
   userId: string,
   text: string
 ): Promise<{ ok: boolean; url: string; title: string; error?: string }> {
-  const session = getLiveSession(userId);
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return { ok: false, url: '', title: '', error: 'No active browser session.' };
   }
@@ -654,15 +1180,31 @@ export async function browserTypeHuman(
 export async function browserPressKey(
   userId: string,
   key: string
-): Promise<{ ok: boolean; url: string; title: string; error?: string }> {
-  const session = getLiveSession(userId);
+): Promise<BrowserPageSnapshot> {
+  const session = await getOrRestoreSession(userId);
   if (!session) {
-    return { ok: false, url: '', title: '', error: 'No active browser session.' };
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'No active browser session.',
+    };
   }
 
   const rawKey = String(key || '').trim();
   if (!rawKey) {
-    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: 'Key is required.' };
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'Key is required.',
+    };
   }
 
   const keyAliases: Record<string, string> = {
@@ -690,65 +1232,173 @@ export async function browserPressKey(
     const page = await ensureActivePage(session);
     resetIdleTimer(session);
     await page.keyboard.press(resolvedKey);
-    await page.waitForTimeout(250);
-    const meta = await syncSessionMeta(session);
+    await page.waitForTimeout(450);
+    const snap = await capturePageSnapshot(session);
     resetIdleTimer(session);
-    return { ok: true, url: meta.url, title: meta.title };
+    return snap;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: message };
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: message,
+    };
   }
 }
 
 export async function browserScroll(
   userId: string,
-  deltaY: number
-): Promise<{ ok: boolean; url: string; title: string; error?: string }> {
-  const session = getLiveSession(userId);
+  deltaY: number,
+  opts?: { x?: number; y?: number; containerText?: string }
+): Promise<BrowserPageSnapshot> {
+  const session = await getOrRestoreSession(userId);
   if (!session) {
-    return { ok: false, url: '', title: '', error: 'No active browser session.' };
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'No active browser session.',
+    };
   }
 
   try {
     const page = await ensureActivePage(session);
     resetIdleTimer(session);
-    const dy = Number.isFinite(Number(deltaY)) ? Number(deltaY) : 320;
-    await page.mouse.wheel(0, dy);
-    await page.waitForTimeout(150);
-    const meta = await syncSessionMeta(session);
+    const dy = Number.isFinite(Number(deltaY)) ? Number(deltaY) : 500;
+
+    let scrolledContainer = false;
+    if (opts?.containerText) {
+      const needle = opts.containerText.toLowerCase();
+      scrolledContainer = await page
+        .evaluate(
+          ({ term, amount }) => {
+            const nodes = Array.from(document.querySelectorAll('div, aside, section, ul, nav, main'));
+            for (const el of nodes) {
+              if (el.scrollHeight <= el.clientHeight + 20) continue;
+              const txt = ((el as HTMLElement).innerText || '').toLowerCase();
+              const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+              if (txt.includes(term) || aria.includes(term)) {
+                el.scrollBy({ top: amount, behavior: 'instant' as ScrollBehavior });
+                return true;
+              }
+            }
+            return false;
+          },
+          { term: needle, amount: dy }
+        )
+        .catch(() => false);
+    }
+
+    if (!scrolledContainer) {
+      if (typeof opts?.x === 'number' && typeof opts?.y === 'number') {
+        await page.mouse.move(
+          Math.max(0, Math.min(BROWSER_VIEWPORT_WIDTH, Math.round(opts.x))),
+          Math.max(0, Math.min(BROWSER_VIEWPORT_HEIGHT, Math.round(opts.y)))
+        );
+      }
+      await page.mouse.wheel(0, dy);
+    }
+
+    await page.waitForTimeout(400);
+    const snap = await capturePageSnapshot(session);
     resetIdleTimer(session);
-    return { ok: true, url: meta.url, title: meta.title };
+    return snap;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: message };
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: message,
+    };
   }
 }
 
-export async function browserGoBack(
-  userId: string
-): Promise<{ ok: boolean; url: string; title: string; error?: string }> {
-  const session = getLiveSession(userId);
+export async function browserWait(userId: string, ms = 2000): Promise<BrowserPageSnapshot> {
+  const session = await getOrRestoreSession(userId);
   if (!session) {
-    return { ok: false, url: '', title: '', error: 'No active browser session.' };
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'No active browser session.',
+    };
+  }
+
+  try {
+    const page = await ensureActivePage(session);
+    resetIdleTimer(session);
+    const clamped = Math.max(400, Math.min(6000, Math.round(Number(ms) || 2000)));
+    await page.waitForTimeout(clamped);
+    await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+    return await capturePageSnapshot(session);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: message,
+    };
+  }
+}
+
+export async function browserGoBack(userId: string): Promise<BrowserPageSnapshot> {
+  const session = await getOrRestoreSession(userId);
+  if (!session) {
+    return {
+      ok: false,
+      url: '',
+      title: '',
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: 'No active browser session.',
+    };
   }
 
   try {
     const page = await ensureActivePage(session);
     resetIdleTimer(session);
     await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {});
-    const meta = await syncSessionMeta(session);
+    await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+    const snap = await capturePageSnapshot(session);
     resetIdleTimer(session);
-    return { ok: true, url: meta.url, title: meta.title };
+    return snap;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: message };
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      visibleText: '',
+      interactiveElements: [],
+      scrollContainers: [],
+      error: message,
+    };
   }
 }
 
 export async function browserReload(
   userId: string
 ): Promise<{ ok: boolean; url: string; title: string; error?: string }> {
-  const session = getLiveSession(userId);
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return { ok: false, url: '', title: '', error: 'No active browser session.' };
   }
@@ -757,6 +1407,7 @@ export async function browserReload(
     const page = await ensureActivePage(session);
     resetIdleTimer(session);
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
+    await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
     const meta = await syncSessionMeta(session);
     resetIdleTimer(session);
     return { ok: true, url: meta.url, title: meta.title };
@@ -795,11 +1446,82 @@ export async function browserGetScreenshotJpeg(userId: string): Promise<Buffer |
   return task;
 }
 
+export async function browserInspectWithVision(
+  userId: string,
+  question: string,
+  openaiApiKey: string
+): Promise<{ ok: boolean; url: string; title: string; analysis?: string; error?: string }> {
+  const session = await getOrRestoreSession(userId);
+  if (!session) {
+    return { ok: false, url: '', title: '', error: 'No active browser session. Open a URL first.' };
+  }
+  if (!openaiApiKey) {
+    return { ok: false, url: session.lastUrl, title: session.lastTitle, error: 'OpenAI API key missing.' };
+  }
+
+  try {
+    const jpeg = await browserGetScreenshotJpeg(userId);
+    if (!jpeg) {
+      return { ok: false, url: session.lastUrl, title: session.lastTitle, error: 'Failed to capture browser screenshot.' };
+    }
+
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${openaiApiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o',
+        temperature: 0.1,
+        max_tokens: 700,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `You are inspecting a live 1280x800 browser screenshot for Qone. Be 100% factual and precise — identify which account/tab/radio button is currently selected vs unselected, list all visible clickable elements/numbers/buttons, and answer:\n${question || 'Describe what is on screen, which account/item is currently selected, and what clickable items are visible.'}`,
+              },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/jpeg;base64,${jpeg.toString('base64')}` },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        url: session.lastUrl,
+        title: session.lastTitle,
+        error: `Vision HTTP ${res.status}`,
+      };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const analysis = data.choices?.[0]?.message?.content?.trim() || '';
+    const meta = await syncSessionMeta(session);
+    return { ok: true, url: meta.url, title: meta.title, analysis };
+  } catch (err) {
+    return {
+      ok: false,
+      url: session.lastUrl,
+      title: session.lastTitle,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function browserRequestHumanTakeover(
   userId: string,
   params: { reason: string; resumePrompt: string; senderPhone?: string }
 ): Promise<{ ok: boolean; status: BrowserSessionStatus; error?: string }> {
-  const session = getLiveSession(userId);
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return {
       ok: false,
@@ -830,7 +1552,7 @@ export async function browserCompleteHumanTakeover(userId: string): Promise<{
   visibleText: string;
   error?: string;
 }> {
-  const session = getLiveSession(userId);
+  const session = await getOrRestoreSession(userId);
   if (!session) {
     return {
       ok: false,

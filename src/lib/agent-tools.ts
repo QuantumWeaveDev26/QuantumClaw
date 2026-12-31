@@ -39,10 +39,16 @@ import {
 } from './google-workspace';
 import {
   browserClickByTextOrSelector,
+  browserClickEachAndRead,
   browserFillField,
+  browserGoBack,
+  browserInspectWithVision,
   browserOpenUrl,
+  browserPressKey,
   browserReadPage,
   browserRequestHumanTakeover,
+  browserScroll,
+  browserWait,
   getBrowserSessionStatus,
 } from './cloud-browser';
 import { uploadAndSendMetaCloudMedia } from './meta-cloud-wa';
@@ -1402,13 +1408,13 @@ export const AGENT_TOOLS = [
     },
   },
 
-  // ---- LIVE CLOUD BROWSER + HUMAN OTP TAKEOVER ----
+  // ---- LIVE CLOUD BROWSER + AUTONOMOUS CRAWLER + HUMAN OTP TAKEOVER ----
   {
     type: 'function',
     function: {
       name: 'browser_open_url',
       description:
-        'Open a URL in Qone’s on-demand cloud Chromium browser (e.g., https://www.jio.com/selfcare/login/ or any portal/website) and return the page title and visible text.',
+        'Open a URL in Qone’s persistent cloud Chromium browser (cookies stay logged in across visits). Returns title, visible text, clickable elements (with selected state & x/y coords), and scrollable containers.',
       parameters: {
         type: 'object',
         properties: {
@@ -1423,7 +1429,7 @@ export const AGENT_TOOLS = [
     function: {
       name: 'browser_read_page',
       description:
-        'Read the current live browser page’s URL, title, visible text, and interactive buttons/links/inputs.',
+        'Read the active (or last logged-in) cloud browser page: URL, title, visible text, clickable cards/radios/buttons/tabs (showing which one is `selected: true` and its x/y coords), and `scrollContainers` (showing if a sidebar or list has more items below the fold).',
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
@@ -1431,13 +1437,136 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_click',
-      description: 'Click a button, link, or element on the current cloud browser page by visible text or CSS selector.',
+      description:
+        'Click ANY button, link, tab, radio card, linked account/phone number, or (x, y) coordinate on the current cloud browser page. Automatically waits for the website/SPA panel to refresh and IMMEDIATELY returns the updated visibleText, interactiveElements, scrollContainers, and pageChanged flag.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Visible button/link text or CSS selector.' },
+          target: {
+            type: 'string',
+            description:
+              'Visible text, phone number (e.g. "8073462013"), button/tab label (e.g. "View plan"), or CSS selector. Optional if x and y are provided.',
+          },
+          x: { type: 'number', description: 'Optional viewport X coordinate (0-1280) from interactiveElements.' },
+          y: { type: 'number', description: 'Optional viewport Y coordinate (0-800) from interactiveElements.' },
+          waitForChangeMs: {
+            type: 'number',
+            description: 'Optional max ms to wait for SPA panel update after click (default 3600).',
+          },
         },
-        required: ['target'],
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_click_each_and_read',
+      description:
+        'Crawl multiple clickable items on a logged-in dashboard in ONE fast pass (e.g. every linked Jio/Airtel mobile number ["8073462013", "7026746088", "8892514823"], multiple tabs, accounts, or order rows). Sequentially clicks each item, waits for the panel to update, optionally clicks a sub-button like "View plan" for full breakdown, and returns every item’s fresh page text.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targets: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Ordered list of visible item texts / numbers / labels to click one by one (up to 12).',
+          },
+          subClickText: {
+            type: 'string',
+            description:
+              'Optional button to click inside each selected item for deeper details (e.g. "View plan" or "Details"). Automatically navigates back before the next item if URL changes.',
+          },
+          waitForChangeMs: {
+            type: 'number',
+            description: 'Optional max ms to wait per item for SPA update (default 3500).',
+          },
+        },
+        required: ['targets'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_scroll',
+      description:
+        'Scroll the main page OR an inner scrollable sidebar/panel (such as "Linked Jio number(s)" or a table) to reveal hidden items below or above the fold, and return the newly visible text, elements, and scrollContainers.',
+      parameters: {
+        type: 'object',
+        properties: {
+          direction: {
+            type: 'string',
+            enum: ['down', 'up'],
+            description: 'Scroll direction (default "down").',
+          },
+          amount: {
+            type: 'number',
+            description: 'Pixels to scroll (default 500, max 1600).',
+          },
+          containerText: {
+            type: 'string',
+            description:
+              'Optional text inside a specific scrollable sidebar/panel to scroll (e.g. "Linked Jio number" or "Primary Account"). Omit to scroll the main window or use x/y.',
+          },
+          x: { type: 'number', description: 'Optional X coordinate of the scrollable panel (from scrollContainers).' },
+          y: { type: 'number', description: 'Optional Y coordinate of the scrollable panel (from scrollContainers).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_inspect_screen',
+      description:
+        'Visually inspect a live screenshot of the current cloud browser screen using GPT-4o Vision. Use whenever DOM text is ambiguous, to verify which radio/tab is highlighted, or to read visual badges/charts/dates.',
+      parameters: {
+        type: 'object',
+        properties: {
+          question: {
+            type: 'string',
+            description: 'Specific visual question to answer about the current browser screen.',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_go_back',
+      description: 'Navigate back to the previous page in the cloud browser and return its fresh content.',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_press_key',
+      description: 'Press a keyboard key (e.g. "Enter", "Escape", "Tab", "PageDown", "ArrowDown") in the cloud browser and return the updated page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          key: { type: 'string', description: 'Key name to press.' },
+        },
+        required: ['key'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_wait',
+      description: 'Wait 1–6 seconds for a slow dashboard, loader, or API response to finish rendering, then return the fresh page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ms: { type: 'number', description: 'Milliseconds to wait (400 to 6000, default 2000).' },
+        },
+        required: [],
       },
     },
   },
@@ -1473,7 +1602,7 @@ export const AGENT_TOOLS = [
           resumePrompt: {
             type: 'string',
             description:
-              'Exact task Qone should execute automatically once the user clicks "Done — Hand Back to Qone" (e.g., "Read my active Jio mobile plan, data balance, and expiry date for 9110847894").',
+              'Exact task Qone should execute automatically once the user clicks "Done — Hand Back to Qone" (e.g., "Crawl all linked Jio numbers and fetch each number’s exact plan and expiry date").',
           },
         },
         required: ['reason', 'resumePrompt'],
@@ -2932,7 +3061,7 @@ export async function executeAgentTool(
       };
     }
 
-    // ---- LIVE CLOUD BROWSER + HUMAN OTP TAKEOVER ----
+    // ---- LIVE CLOUD BROWSER + AUTONOMOUS CRAWLER + HUMAN OTP TAKEOVER ----
     case 'browser_open_url': {
       const url = String(args.url || '').trim();
       const res = await browserOpenUrl(userId, url);
@@ -2959,9 +3088,104 @@ export async function executeAgentTool(
     }
 
     case 'browser_click': {
-      const res = await browserClickByTextOrSelector(userId, String(args.target || ''));
+      const res = await browserClickByTextOrSelector(userId, String(args.target || ''), {
+        x: typeof args.x === 'number' ? args.x : undefined,
+        y: typeof args.y === 'number' ? args.y : undefined,
+        waitForChangeMs: typeof args.waitForChangeMs === 'number' ? args.waitForChangeMs : undefined,
+      });
       return {
-        output: JSON.stringify({ ...res, liveBrowserUrl: `${baseUrl}/browser` }),
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_click_each_and_read': {
+      const targets = Array.isArray(args.targets) ? args.targets.map((t) => String(t)) : [];
+      const res = await browserClickEachAndRead(userId, targets, {
+        waitForChangeMs: typeof args.waitForChangeMs === 'number' ? args.waitForChangeMs : undefined,
+        subClickText: args.subClickText ? String(args.subClickText) : undefined,
+      });
+      return {
+        output: JSON.stringify({
+          ...res,
+          results: (res.results || []).map((item) => ({
+            ...item,
+            visibleText: redactSecrets(item.visibleText || ''),
+            ...(item.subVisibleText ? { subVisibleText: redactSecrets(item.subVisibleText) } : {}),
+          })),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_scroll': {
+      const dir = String(args.direction || 'down').toLowerCase() === 'up' ? -1 : 1;
+      const amt = Math.max(120, Math.min(1600, Math.round(Number(args.amount) || 500)));
+      const res = await browserScroll(userId, dir * amt, {
+        x: typeof args.x === 'number' ? args.x : undefined,
+        y: typeof args.y === 'number' ? args.y : undefined,
+        containerText: args.containerText ? String(args.containerText) : undefined,
+      });
+      return {
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_inspect_screen': {
+      const apiKey = (process.env.OPENAI_API_KEY || state.settings.openaiApiKey || '').trim();
+      const res = await browserInspectWithVision(userId, String(args.question || ''), apiKey);
+      return {
+        output: JSON.stringify({
+          ...res,
+          ...(res.analysis ? { analysis: redactSecrets(res.analysis) } : {}),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_go_back': {
+      const res = await browserGoBack(userId);
+      return {
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_press_key': {
+      const res = await browserPressKey(userId, String(args.key || 'Enter'));
+      return {
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'browser_wait': {
+      const res = await browserWait(userId, typeof args.ms === 'number' ? args.ms : 2000);
+      return {
+        output: JSON.stringify({
+          ...res,
+          visibleText: redactSecrets(res.visibleText || ''),
+          liveBrowserUrl: `${baseUrl}/browser`,
+        }),
         mutated: false,
       };
     }
