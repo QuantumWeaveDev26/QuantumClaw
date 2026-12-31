@@ -261,8 +261,18 @@ export function verifyOAuthTenantToken(token?: string | null): string | null {
   }
 }
 
+const INTERNAL_WORKER_SECRET =
+  process.env.QCLAW_INTERNAL_SECRET || `${AUTH_SECRET}:internal_worker`;
+
 function isTrustedInternalRequest(req: NextRequest): boolean {
-  if (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')) {
+  if (req.headers.get('cf-connecting-ip')) {
+    return false;
+  }
+  const secret = req.headers.get('x-qone-internal-secret');
+  if (secret && secret === INTERNAL_WORKER_SECRET) {
+    return true;
+  }
+  if (req.headers.get('x-forwarded-for')) {
     return false;
   }
   const host = (req.headers.get('host') || '').toLowerCase();

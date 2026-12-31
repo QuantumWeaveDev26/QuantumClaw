@@ -1,8 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+const INTERNAL_WORKER_SECRET =
+  process.env.QCLAW_INTERNAL_SECRET ||
+  `${process.env.QCLAW_AUTH_SECRET || 'Q1_hmac_secret_2026_v1'}:internal_worker`;
+
 function isInternalLoopbackRequest(req: NextRequest): boolean {
-  // Never trust loopback when proxied through Cloudflare / Caddy / external host
-  if (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')) {
+  // Never trust internal header when proxied through Cloudflare
+  if (req.headers.get('cf-connecting-ip')) {
+    return false;
+  }
+  const secret = req.headers.get('x-qone-internal-secret');
+  if (secret && secret === INTERNAL_WORKER_SECRET) {
+    return true;
+  }
+  if (req.headers.get('x-forwarded-for')) {
     return false;
   }
   const host = (req.headers.get('host') || '').toLowerCase();

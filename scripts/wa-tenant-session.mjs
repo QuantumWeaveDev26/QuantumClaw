@@ -66,6 +66,10 @@ async function fetchJson(url, options = {}, timeoutMs = 25000) {
   }
 }
 
+const INTERNAL_WORKER_SECRET =
+  process.env.QCLAW_INTERNAL_SECRET ||
+  `${process.env.QCLAW_AUTH_SECRET || 'Q1_hmac_secret_2026_v1'}:internal_worker`;
+
 export function createTenantSession({ userId, dataDir, appBaseUrl }) {
   const isOwner = userId === 'owner';
   const tenantRoot = isOwner ? dataDir : path.join(dataDir, 'tenants', userId);
@@ -618,6 +622,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
         headers: {
           'Content-Type': 'application/json',
           'x-qone-user-id': userId,
+          'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
         },
         body: JSON.stringify({ chats: payloadChats, contacts: payloadContacts }),
       },
@@ -983,7 +988,11 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
             }
             fetchJson(`${appBaseUrl}/api/wa-bridge/sync`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-qone-user-id': userId },
+              headers: {
+                'Content-Type': 'application/json',
+                'x-qone-user-id': userId,
+                'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
+              },
               body: JSON.stringify({
                 chats: [{ id: chatIdFromJid(resolvedId), archived: ch.archived }],
               }),
@@ -1012,6 +1021,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
               headers: {
                 'Content-Type': 'application/json',
                 'x-qone-user-id': userId,
+                'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
               },
               body: JSON.stringify({
                 emoji,
@@ -1049,6 +1059,7 @@ export function createTenantSession({ userId, dataDir, appBaseUrl }) {
                 headers: {
                   'Content-Type': 'application/json',
                   'x-qone-user-id': userId,
+                  'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
                 },
                 body: JSON.stringify({
                   message: `[Context: Chat with ${chatName}] ${promptText}`,

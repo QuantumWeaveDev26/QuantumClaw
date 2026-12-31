@@ -21,6 +21,9 @@ const PORT = Number(process.env.WA_WORKER_PORT || 3011);
 const APP_PORT = Number(process.env.PORT || process.env.APP_PORT || 3010);
 const APP_BASE_URL = process.env.APP_BASE_URL || `http://127.0.0.1:${APP_PORT}`;
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, 'data');
+const INTERNAL_WORKER_SECRET =
+  process.env.QCLAW_INTERNAL_SECRET ||
+  `${process.env.QCLAW_AUTH_SECRET || 'Q1_hmac_secret_2026_v1'}:internal_worker`;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -171,7 +174,14 @@ const server = http.createServer(async (req, res) => {
       const autoParam = body.automationId ? `&automationId=${encodeURIComponent(body.automationId)}` : '';
       const r = await fetch(
         `${APP_BASE_URL}/api/scheduler/tick?forceBriefing=1&userId=${encodeURIComponent(userId)}${autoParam}`,
-        { method: 'POST', headers: { 'x-qone-user-id': userId, 'x-qone-internal': '1' } }
+        {
+          method: 'POST',
+          headers: {
+            'x-qone-user-id': userId,
+            'x-qone-internal': '1',
+            'x-qone-internal-secret': INTERNAL_WORKER_SECRET,
+          },
+        }
       );
       const data = await r.json().catch(() => ({ ok: r.ok }));
       return sendJson(res, r.ok ? 200 : 503, data);
@@ -209,7 +219,10 @@ server.listen(PORT, '127.0.0.1', () => {
   // 24/7 Proactive Scheduler Tick across ALL tenants every 60 seconds
   setInterval(async () => {
     try {
-      await fetch(`${APP_BASE_URL}/api/scheduler/tick`, { method: 'POST' });
+      await fetch(`${APP_BASE_URL}/api/scheduler/tick`, {
+        method: 'POST',
+        headers: { 'x-qone-internal-secret': INTERNAL_WORKER_SECRET },
+      });
     } catch {
       // non-fatal
     }
