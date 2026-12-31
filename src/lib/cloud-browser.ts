@@ -277,6 +277,16 @@ async function getOrLaunchSession(userId: string): Promise<BrowserSession> {
     const profileDir = getProfileDir(cleanId);
     fs.mkdirSync(profileDir, { recursive: true });
 
+    // Remove stale Chromium SingletonLock/Socket/Cookie symlinks left behind if a previous
+    // Docker container restarted with a different hostname while a browser session was open.
+    for (const staleLock of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', path.join('Default', 'LOCK')]) {
+      try {
+        fs.unlinkSync(path.join(profileDir, staleLock));
+      } catch {
+        // file does not exist or already unlocked
+      }
+    }
+
     const context = await chromium.launchPersistentContext(profileDir, {
       executablePath,
       headless: true,
