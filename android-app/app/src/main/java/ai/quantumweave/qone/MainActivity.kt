@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -72,6 +73,8 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     private var wasBackgrounded: Boolean = false
     private var lastLoadedUrl: String = QoneConfig.TODAY_URL
     private var pageLoadReady: Boolean = false
+    private var isVoiceFabRequestedByWeb: Boolean = false
+    private var isKeyboardCurrentlyVisible: Boolean = false
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -114,26 +117,25 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         val isNightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val obsidian = ContextCompat.getColor(this, R.color.qone_obsidian)
-        val lightSurface = ContextCompat.getColor(this, R.color.qone_surface_light)
 
         enableEdgeToEdge(
             statusBarStyle = if (isNightMode) {
                 SystemBarStyle.dark(obsidian)
             } else {
-                SystemBarStyle.light(lightSurface, obsidian)
+                SystemBarStyle.light(Color.WHITE, Color.WHITE)
             },
-            navigationBarStyle = if (isNightMode) {
-                SystemBarStyle.dark(obsidian)
-            } else {
-                SystemBarStyle.light(lightSurface, obsidian)
-            }
+            navigationBarStyle = SystemBarStyle.dark(obsidian)
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
 
         prefs = QonePreferences(this)
         biometricLockManager = BiometricLockManager(this)
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.rootContainer.setBackgroundColor(if (isNightMode) obsidian else Color.WHITE)
 
         splashScreen.setKeepOnScreenCondition { false }
 
@@ -213,6 +215,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
             val isKeyboardVisible = imeInsets.bottom > systemBars.bottom
+            isKeyboardCurrentlyVisible = isKeyboardVisible
 
             binding.rootContainer.updatePadding(
                 left = systemBars.left,
@@ -225,13 +228,19 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                 binding.bottomNavDivider.isVisible = false
                 binding.voiceFab.isVisible = false
                 binding.rootContainer.updatePadding(bottom = imeInsets.bottom)
+                binding.bottomNav.updatePadding(bottom = 0)
             } else {
-                val hideChrome = QoneConfig.shouldHideChromeForUrl(binding.qoneWebView.url)
+                val hideChrome = QoneConfig.shouldHideChromeForUrl(binding.qoneWebView.url ?: lastLoadedUrl)
                 binding.bottomNav.isVisible = !hideChrome
                 binding.bottomNavDivider.isVisible = !hideChrome
-                binding.voiceFab.isVisible = !hideChrome
-                binding.rootContainer.updatePadding(bottom = 0)
-                binding.bottomNav.updatePadding(bottom = systemBars.bottom)
+                binding.voiceFab.isVisible = isVoiceFabRequestedByWeb && !hideChrome
+                if (hideChrome) {
+                    binding.rootContainer.updatePadding(bottom = systemBars.bottom)
+                    binding.bottomNav.updatePadding(bottom = 0)
+                } else {
+                    binding.rootContainer.updatePadding(bottom = 0)
+                    binding.bottomNav.updatePadding(bottom = systemBars.bottom)
+                }
             }
 
             insets
@@ -245,6 +254,9 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
 
+        webView.isHorizontalScrollBarEnabled = false
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -257,6 +269,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
+            textZoom = 100
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
             cacheMode = WebSettings.LOAD_DEFAULT
@@ -277,6 +290,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 pageLoadReady = false
+                isVoiceFabRequestedByWeb = false
                 if (!url.isNullOrBlank()) {
                     lastLoadedUrl = url
                     updateChromeForUrl(url)
@@ -433,8 +447,12 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         binding.swipeRefreshLayout.setColorSchemeColors(emerald)
         binding.swipeRefreshLayout.setProgressBackgroundColorSchemeColor(surface)
         binding.swipeRefreshLayout.setDistanceToTriggerSync(300)
+        // Disable drag-to-refresh by default on interactive SPA shells (/today, /browser)
+        // so scrolling up inside inner chat threads never accidentally triggers a reload.
+        binding.swipeRefreshLayout.isEnabled = false
         binding.swipeRefreshLayout.setOnChildScrollUpCallback { _, _ ->
-            binding.qoneWebView.scrollY > 0
+            binding.qoneWebView.scrollY > 0 ||
+                isInteractiveAppShellUrl(binding.qoneWebView.url ?: lastLoadedUrl)
         }
         binding.swipeRefreshLayout.setOnRefreshListener {
             if (isNetworkAvailable()) {
@@ -445,6 +463,24 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                 showOfflineOverlay(true)
             }
         }
+    }
+
+    private fun isInteractiveAppShellUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return true
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val path = uri.path?.lowercase().orEmpty()
+        return path.isEmpty() ||
+            path == "/" ||
+            path.startsWith("/today") ||
+            path.startsWith("/browser")
+    }
+
+    private fun updateSwipeRefreshForUrl(url: String?) {
+        val disablePullToRefresh = isInteractiveAppShellUrl(url)
+        if (disablePullToRefresh && binding.swipeRefreshLayout.isRefreshing) {
+            binding.swipeRefreshLayout.isRefreshing = false
+        }
+        binding.swipeRefreshLayout.isEnabled = !disablePullToRefresh
     }
 
     private fun setupBottomNavigation() {
@@ -527,9 +563,10 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     }
 
     private fun setupVoiceFab() {
+        binding.voiceFab.visibility = View.GONE
         binding.voiceFab.setOnClickListener {
             onVibrateLight()
-            onTriggerVoiceInput()
+            launchVoiceInput()
         }
     }
 
@@ -864,9 +901,16 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
 
     private fun updateChromeForUrl(url: String) {
         val hideChrome = QoneConfig.shouldHideChromeForUrl(url)
-        binding.bottomNav.isVisible = !hideChrome
-        binding.bottomNavDivider.isVisible = !hideChrome
-        binding.voiceFab.isVisible = !hideChrome
+        val desiredNavVisible = !hideChrome && !isKeyboardCurrentlyVisible
+        val chromeChanged = binding.bottomNav.isVisible != desiredNavVisible
+        binding.bottomNav.isVisible = desiredNavVisible
+        binding.bottomNavDivider.isVisible = desiredNavVisible
+        binding.voiceFab.isVisible = isVoiceFabRequestedByWeb && desiredNavVisible
+        updateSwipeRefreshForUrl(url)
+
+        if (chromeChanged) {
+            ViewCompat.requestApplyInsets(binding.rootContainer)
+        }
 
         QoneConfig.inferTabFromUrl(url)?.let { syncBottomNavSelection(it) }
     }
@@ -932,28 +976,40 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         runCatching { cm.unregisterNetworkCallback(callback) }
     }
 
+    private fun launchVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.voice_prompt))
+        }
+        if (intent.resolveActivity(packageManager) != null) {
+            suppressNextResumeLock = true
+            voiceRecognizerLauncher.launch(intent)
+        } else {
+            Snackbar.make(
+                binding.rootContainer,
+                getString(R.string.voice_unavailable),
+                Snackbar.LENGTH_SHORT
+            ).setAnchorView(binding.bottomNav).show()
+        }
+    }
+
     // --- QoneJsBridge.HostCallbacks ---
 
     override fun onTriggerVoiceInput() {
         runOnUiThread {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.voice_prompt))
-            }
-            if (intent.resolveActivity(packageManager) != null) {
-                suppressNextResumeLock = true
-                voiceRecognizerLauncher.launch(intent)
-            } else {
-                Snackbar.make(
-                    binding.rootContainer,
-                    getString(R.string.voice_unavailable),
-                    Snackbar.LENGTH_SHORT
-                ).setAnchorView(binding.bottomNav).show()
-            }
+            launchVoiceInput()
+        }
+    }
+
+    override fun onSetVoiceFabVisible(visible: Boolean) {
+        runOnUiThread {
+            isVoiceFabRequestedByWeb = visible
+            val hideChrome = QoneConfig.shouldHideChromeForUrl(binding.qoneWebView.url ?: lastLoadedUrl)
+            binding.voiceFab.isVisible = isVoiceFabRequestedByWeb && !hideChrome && !isKeyboardCurrentlyVisible
         }
     }
 

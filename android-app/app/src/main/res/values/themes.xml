@@ -20,6 +20,9 @@
         <item name="colorOutline">@color/qone_border_light</item>
         <item name="android:colorBackground">@color/qone_surface_light</item>
         <item name="android:windowBackground">@color/qone_surface_light</item>
+        <item name="android:statusBarColor">@color/qone_white</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/qone_obsidian</item>
     </style>
 
     <style name="Widget.Qone.BottomNav.ActiveIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">

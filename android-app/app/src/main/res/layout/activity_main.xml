@@ -39,7 +39,7 @@
 
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-    <!-- Native Voice-to-Qone Floating Action Button -->
+    <!-- Native Voice-to-Qone Floating Action Button (hidden by default; opt-in via JS bridge) -->
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/voiceFab"
         android:layout_width="wrap_content"
@@ -47,6 +47,7 @@
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="16dp"
         android:contentDescription="@string/voice_fab_description"
+        android:visibility="gone"
         app:backgroundTint="@color/qone_emerald"
         app:elevation="6dp"
         app:fabSize="normal"
@@ -71,6 +72,7 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@color/qone_nav_bg"
+        app:backgroundTint="@color/qone_nav_bg"
         app:elevation="0dp"
         app:itemActiveIndicatorStyle="@style/Widget.Qone.BottomNav.ActiveIndicator"
         app:itemIconTint="@color/nav_item_color"

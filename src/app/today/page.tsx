@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Bell,
   Calendar,
@@ -342,7 +343,7 @@ function renderMessageMedia(
         <img
           src={m.mediaUrl}
           alt={m.fileName || 'WhatsApp image'}
-          className="max-w-[260px] max-h-[260px] rounded-xl object-cover border border-black/10"
+          className="max-w-full sm:max-w-[260px] max-h-[260px] rounded-xl object-cover border border-black/10"
         />
       </a>
     );
@@ -353,7 +354,7 @@ function renderMessageMedia(
         src={m.mediaUrl}
         controls
         preload="metadata"
-        className="max-w-[280px] max-h-[240px] rounded-xl mb-1.5 bg-black"
+        className="max-w-full sm:max-w-[280px] max-h-[240px] rounded-xl mb-1.5 bg-black"
       />
     );
   }
@@ -363,7 +364,7 @@ function renderMessageMedia(
         src={m.mediaUrl}
         controls
         preload="metadata"
-        className="max-w-[250px] h-9 mb-1.5"
+        className="max-w-full sm:max-w-[250px] h-9 mb-1.5"
       />
     );
   }
@@ -385,6 +386,134 @@ function renderMessageMedia(
     );
   }
   return null;
+}
+
+function renderInlineLinks(text: string, keyPrefix: string, inverse: boolean): React.ReactNode {
+  const urlRe = /(https?:\/\/[^\s<>]+)/g;
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = urlRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const rawUrl = match[1];
+    const trimmedUrl = rawUrl.replace(/[.,!?;:)\]]+$/, '');
+    const trailing = rawUrl.slice(trimmedUrl.length);
+    if (trimmedUrl) {
+      parts.push(
+        <a
+          key={`${keyPrefix}-link-${idx++}`}
+          href={trimmedUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={
+            inverse
+              ? 'underline text-emerald-300 hover:text-emerald-200 break-all'
+              : 'underline text-emerald-700 hover:text-emerald-800 break-all'
+          }
+        >
+          {trimmedUrl}
+        </a>
+      );
+    }
+    if (trailing) {
+      parts.push(trailing);
+    }
+    lastIndex = urlRe.lastIndex;
+  }
+  if (lastIndex === 0) return text;
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function renderWhatsAppFormattedText(text: string, inverse = false): React.ReactNode {
+  if (!text) return null;
+  const lines = text.split('\n');
+  const tokenRe =
+    /(https?:\/\/[^\s<>]+)|`([^`\n]+)`|\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*|\*([^\s*](?:[^*\n]*?[^\s*])?)\*|(^|[^\w])_([^\s_](?:[^_\n]*?[^\s_])?)_(?=$|[^\w])/g;
+
+  return lines.map((line, lineIdx) => {
+    const nodes: React.ReactNode[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let tokenIdx = 0;
+    tokenRe.lastIndex = 0;
+
+    while ((match = tokenRe.exec(line)) !== null) {
+      if (match.index > lastIndex) {
+        nodes.push(line.slice(lastIndex, match.index));
+      }
+      const [full, urlMatch, codeMatch, doubleBoldMatch, boldMatch, italicPrefix, italicMatch] =
+        match;
+
+      if (urlMatch) {
+        const trimmedUrl = urlMatch.replace(/[.,!?;:)\]]+$/, '');
+        const trailing = urlMatch.slice(trimmedUrl.length);
+        if (trimmedUrl) {
+          nodes.push(
+            <a
+              key={`l${lineIdx}-u${tokenIdx++}`}
+              href={trimmedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={
+                inverse
+                  ? 'underline text-emerald-300 hover:text-emerald-200 break-all'
+                  : 'underline text-emerald-700 hover:text-emerald-800 break-all'
+              }
+            >
+              {trimmedUrl}
+            </a>
+          );
+        }
+        if (trailing) nodes.push(trailing);
+      } else if (codeMatch !== undefined) {
+        nodes.push(
+          <code
+            key={`l${lineIdx}-c${tokenIdx++}`}
+            className={`px-1 py-0.5 rounded font-mono text-[0.9em] break-all ${
+              inverse ? 'bg-white/15 text-emerald-200' : 'bg-[#F3F4F6] text-[#111827]'
+            }`}
+          >
+            {codeMatch}
+          </code>
+        );
+      } else if (doubleBoldMatch !== undefined || boldMatch !== undefined) {
+        const boldText = doubleBoldMatch ?? boldMatch ?? '';
+        nodes.push(
+          <strong key={`l${lineIdx}-b${tokenIdx++}`} className="font-semibold">
+            {renderInlineLinks(boldText, `l${lineIdx}-b${tokenIdx}`, inverse)}
+          </strong>
+        );
+      } else if (italicMatch !== undefined) {
+        if (italicPrefix) nodes.push(italicPrefix);
+        nodes.push(
+          <em key={`l${lineIdx}-i${tokenIdx++}`} className="italic">
+            {renderInlineLinks(italicMatch, `l${lineIdx}-i${tokenIdx}`, inverse)}
+          </em>
+        );
+      } else {
+        nodes.push(full);
+      }
+
+      lastIndex = tokenRe.lastIndex;
+    }
+
+    if (lastIndex < line.length) {
+      nodes.push(line.slice(lastIndex));
+    }
+
+    return (
+      <React.Fragment key={`line-${lineIdx}`}>
+        {nodes}
+        {lineIdx < lines.length - 1 ? '\n' : null}
+      </React.Fragment>
+    );
+  });
 }
 
 function QuantumClawMark({ size = 34 }: { size?: number }) {
@@ -443,6 +572,7 @@ export default function Q1App() {
   const [bridgeBusy, setBridgeBusy] = useState(false);
 
   // Today 3-pane state
+  const [mobileTodayPane, setMobileTodayPane] = useState<'feed' | 'chat' | 'assistant'>('feed');
   const [todayFilter, setTodayFilter] = useState<'all' | 'needs_you' | 'waiting' | 'later' | 'done'>('all');
   const [todaySearch, setTodaySearch] = useState('');
   const [extractingMatters, setExtractingMatters] = useState(false);
@@ -456,6 +586,7 @@ export default function Q1App() {
   const [assistantBusy, setAssistantBusy] = useState(false);
 
   // Inbox state
+  const [mobileInboxPane, setMobileInboxPane] = useState<'list' | 'thread' | 'assistant'>('list');
   const [inboxQuery, setInboxQuery] = useState('');
   const [inboxPermFilter, setInboxPermFilter] = useState<'all' | ChatPermission>('all');
   const [inboxChatId, setInboxChatId] = useState<string | null>(null);
@@ -758,7 +889,7 @@ export default function Q1App() {
   // Scroll assistant panel on new history
   useEffect(() => {
     assistantEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [agentHistory.length]);
+  }, [agentHistory.length, mobileTodayPane]);
 
   // Inbox filtered chats (hides archived unless opt-in toggled, and hides promotional spam unless searched)
   const archivedChatsCount = useMemo(
@@ -807,7 +938,7 @@ export default function Q1App() {
     requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
     });
-  }, [activeTab, selectedChat?.id, selectedChat?.messages.length]);
+  }, [activeTab, mobileTodayPane, selectedChat?.id, selectedChat?.messages.length]);
 
   useEffect(() => {
     if (activeTab !== 'inbox') return;
@@ -816,7 +947,7 @@ export default function Q1App() {
     requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
     });
-  }, [activeTab, selectedInboxChat?.id, selectedInboxChat?.messages.length]);
+  }, [activeTab, mobileInboxPane, selectedInboxChat?.id, selectedInboxChat?.messages.length]);
 
   // Work groupings
   const workGroups = useMemo(() => {
@@ -961,6 +1092,7 @@ export default function Q1App() {
       const prompt = rawPrompt.trim();
       if (!prompt || assistantBusy) return;
       setActiveTab('today');
+      setMobileTodayPane('assistant');
       setAssistantBusy(true);
       try {
         const res = await fetch('/api/agent', {
@@ -1012,19 +1144,26 @@ export default function Q1App() {
       }
     },
     onVoiceCommand: (text) => {
+      setActiveTab('today');
+      setMobileTodayPane('assistant');
       setAssistantInput(text);
       void runQuickAskQone(text);
     },
     onSharedText: (shared) => {
       const prompt = `I shared this from another app — summarize it or tell me what action I should take:\n\n${shared}`;
+      setActiveTab('today');
+      setMobileTodayPane('assistant');
       setAssistantInput(prompt);
       void runQuickAskQone(prompt);
     },
     onShortcutAction: (action) => {
       if (action === 'briefing') {
+        setActiveTab('today');
+        setMobileTodayPane('assistant');
         void runQuickAskQone('Give me my morning briefing right now');
       } else if (action === 'ask') {
         setActiveTab('today');
+        setMobileTodayPane('assistant');
       }
     },
   });
@@ -1401,7 +1540,7 @@ export default function Q1App() {
 
   if (loading && !workspace) {
     return (
-      <div className="h-screen w-screen bg-white flex items-center justify-center">
+      <div className="h-[100dvh] w-full max-w-[100vw] bg-white flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm text-[#6B7280]">
           <Loader2 className="w-4 h-4 animate-spin text-[#111827]" />
           <span>Loading Qone…</span>
@@ -1411,7 +1550,7 @@ export default function Q1App() {
   }
 
   return (
-    <div className="h-[100dvh] w-screen bg-white text-[#111827] flex overflow-hidden">
+    <div className="h-[100dvh] w-full max-w-[100vw] bg-white text-[#111827] flex overflow-hidden">
       {/* PRIMARY LEFT VERTICAL ICON RAIL (68px desktop, replaced by MobileBottomNav on phones) */}
       <aside className="hidden md:flex w-[68px] shrink-0 bg-white border-r border-[#E5E7EB] flex-col items-center justify-between py-3.5 select-none z-20">
         {/* Top Brand + Workspace Tabs */}
@@ -1546,28 +1685,28 @@ export default function Q1App() {
       </aside>
 
       {/* MAIN CONTENT SHELL */}
-      <main className="flex-1 min-w-0 h-full flex flex-col bg-white overflow-hidden relative">
+      <main className="flex-1 min-w-0 w-full h-full flex flex-col bg-white overflow-hidden relative">
         {/* Preview banner when not linked */}
         {!bridge.waLoggedIn && previewWorkspace && activeTab !== 'settings' && (
-          <div className="h-9 px-4 bg-[#F8F9FA] border-b border-[#E5E7EB] flex items-center justify-between text-xs shrink-0">
-            <div className="flex items-center gap-2 text-[#6B7280]">
-              <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span>Preview mode — WhatsApp is not linked yet.</span>
+          <div className="min-h-[36px] px-3 sm:px-4 py-1.5 bg-[#F8F9FA] border-b border-[#E5E7EB] flex items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-2 text-[#6B7280] min-w-0">
+              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+              <span className="truncate">Preview mode — WhatsApp is not linked yet.</span>
             </div>
             <button
               type="button"
               onClick={() => setPreviewWorkspace(false)}
-              className="text-[#111827] font-medium hover:underline cursor-pointer"
+              className="text-[#111827] font-medium hover:underline cursor-pointer shrink-0 whitespace-nowrap"
             >
-              Link WhatsApp â†’
+              Link WhatsApp →
             </button>
           </div>
         )}
 
         {/* PRE-LINK ONBOARDING GATE */}
         {showOnboardingGate ? (
-          <div className="flex-1 flex flex-col items-center justify-center bg-[#FAFAFB] px-6 py-10 overflow-y-auto">
-            <div className="w-full max-w-[420px] bg-white border border-[#E5E7EB] rounded-2xl p-8 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex-1 flex flex-col items-center justify-center bg-[#FAFAFB] px-4 sm:px-6 py-6 sm:py-10 overflow-y-auto">
+            <div className="w-full max-w-[420px] bg-white border border-[#E5E7EB] rounded-2xl p-5 sm:p-8 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
               <div className="flex items-center justify-between mb-6">
                 <QuantumClawMark size={38} />
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-[#F4F4F6] text-[#6B7280]">
@@ -1724,386 +1863,497 @@ export default function Q1App() {
           </div>
         ) : null}
 
-        {/* TAB 1: TODAY (3-PANE MASTER-DETAIL-ASSISTANT) */}
+        {/* TAB 1: TODAY (SINGLE-PANE MOBILE NAVIGATION + 3-PANE DESKTOP MASTER-DETAIL-ASSISTANT) */}
         {!showOnboardingGate && activeTab === 'today' && (
-          <div className="flex-1 flex min-h-0 overflow-hidden">
-            {/* LEFT PANE (~330px): PERISCLAW-STYLE MATTERS FEED */}
-            <section className="w-[330px] shrink-0 border-r border-[#E5E7EB] bg-white flex flex-col min-h-0">
-              <div className="px-4 pt-4 pb-3 border-b border-[#E5E7EB] space-y-3">
-                <div className="flex items-center justify-between">
-                  <h1 className="text-[18px] font-semibold text-[#111827] tracking-[-0.02em]">
-                    Today
-                  </h1>
-                  <button
-                    type="button"
-                    disabled={extractingMatters}
-                    onClick={handleExtractMatters}
-                    title="Refresh AI-extracted matters from your WhatsApp chats"
-                    className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Sparkles className={`w-3 h-3 ${extractingMatters ? 'animate-spin' : ''}`} />
-                    {extractingMatters ? 'Scanning…' : 'Refresh'}
-                  </button>
-                </div>
-
-                {/* Search matters or chats */}
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={todaySearch}
-                    onChange={(e) => setTodaySearch(e.target.value)}
-                    placeholder="Search matters or chats"
-                    className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#F4F4F6] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#111827]"
-                  />
-                </div>
-
-                {/* Filter Pills: All | Needs you N | Waiting | Later | Done */}
-                {(() => {
-                  const allMatters = workspace?.matters ?? [];
-                  const needsYouMattersCount = allMatters.filter(
-                    (m) => !m.done && m.bucket === 'needs_you'
-                  ).length;
-                  return (
-                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                      {(
-                        [
-                          { id: 'all', label: 'All' },
-                          {
-                            id: 'needs_you',
-                            label:
-                              needsYouMattersCount > 0
-                                ? `Needs you ${needsYouMattersCount}`
-                                : 'Needs you',
-                          },
-                          { id: 'waiting', label: 'Waiting' },
-                          { id: 'later', label: 'Later' },
-                          { id: 'done', label: 'Done' },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setTodayFilter(tab.id)}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                            todayFilter === tab.id
-                              ? 'bg-[#111827] text-white'
-                              : 'bg-[#F4F4F6] text-[#4B5563] hover:text-[#111827]'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
-                  );
-                })()}
+          <div
+            className={`flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden ${
+              !androidBridge.isAndroidApp ? 'pb-14 md:pb-0' : ''
+            }`}
+          >
+            {/* Mobile Top Segmented Switcher + Dedicated Voice Mic */}
+            <div className="lg:hidden shrink-0 bg-white border-b border-[#E5E7EB] px-3 py-2 flex items-center gap-2">
+              <div className="flex-1 min-w-0 grid grid-cols-3 bg-[#F3F4F6] p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setMobileTodayPane('feed')}
+                  className={`h-8 px-2 rounded-lg text-xs transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    mobileTodayPane === 'feed'
+                      ? 'bg-white text-[#111827] font-semibold shadow-xs'
+                      : 'text-[#6B7280] font-medium hover:text-[#111827]'
+                  }`}
+                >
+                  <span className="truncate">Matters</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTodayPane('chat')}
+                  className={`h-8 px-2 rounded-lg text-xs transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    mobileTodayPane === 'chat'
+                      ? 'bg-white text-[#111827] font-semibold shadow-xs'
+                      : 'text-[#6B7280] font-medium hover:text-[#111827]'
+                  }`}
+                >
+                  <span className="truncate">Chat</span>
+                  {selectedChat && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTodayPane('assistant')}
+                  className={`h-8 px-2 rounded-lg text-xs transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    mobileTodayPane === 'assistant'
+                      ? 'bg-white text-[#111827] font-semibold shadow-xs'
+                      : 'text-[#6B7280] font-medium hover:text-[#111827]'
+                  }`}
+                >
+                  <span className="truncate">Qone AI</span>
+                  {pendingApprovals.length > 0 && (
+                    <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#111827] text-emerald-400 text-[10px] font-bold inline-flex items-center justify-center shrink-0">
+                      {pendingApprovals.length > 9 ? '9+' : pendingApprovals.length}
+                    </span>
+                  )}
+                </button>
               </div>
+              <button
+                type="button"
+                onClick={() => androidBridge.triggerVoiceInput()}
+                aria-label="Voice command for Qone AI"
+                title="Speak to Qone AI"
+                className="h-9 w-9 rounded-xl bg-emerald-500 text-[#111827] hover:bg-emerald-400 active:scale-95 transition-all flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+            </div>
 
-              {/* Pinned Self-Chat + AI-Extracted Matters */}
-              <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6]">
-                {/* Pinned Qone Self-Chat */}
-                {(() => {
-                  const selfChat = chats.find((c) => c.name.toLowerCase().includes('(you)'));
-                  if (!selfChat) return null;
-                  const isSelected = selectedChat?.id === selfChat.id;
-                  return (
-                    <div
-                      onClick={() => setSelectedChatId(selfChat.id)}
-                      className={`px-4 py-3 cursor-pointer transition-colors flex items-start gap-3 ${
-                        isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#FAFAFB]'
-                      }`}
+            {/* 3-Pane Container */}
+            <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+              {/* LEFT PANE (w-full on mobile, 330px on lg+): MATTERS FEED */}
+              <section
+                className={`${
+                  mobileTodayPane === 'feed' ? 'flex' : 'hidden'
+                } lg:flex w-full lg:w-[330px] shrink-0 lg:border-r border-[#E5E7EB] bg-white flex-col min-h-0 min-w-0`}
+              >
+                <div className="px-4 pt-3.5 pb-3 border-b border-[#E5E7EB] space-y-2.5 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <h1 className="text-[18px] font-semibold text-[#111827] tracking-[-0.02em]">
+                      Today
+                    </h1>
+                    <button
+                      type="button"
+                      disabled={extractingMatters}
+                      onClick={handleExtractMatters}
+                      title="Refresh AI-extracted matters from your WhatsApp chats"
+                      className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
-                      <QuantumClawMark size={38} />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[13px] font-semibold text-[#111827] truncate flex items-center gap-1.5">
-                            Qone
-                            <span className="text-[10px] text-[#9CA3AF]">📌</span>
-                          </span>
-                          <span className="text-[11px] text-[#9CA3AF] shrink-0">
-                            {formatShortTime(selfChat.lastTimestamp)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#6B7280] line-clamp-2 mt-0.5">
-                          {selfChat.lastMessage || 'Your private WhatsApp executive assistant'}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })()}
+                      <Sparkles className={`w-3 h-3 ${extractingMatters ? 'animate-spin' : ''}`} />
+                      {extractingMatters ? 'Scanning…' : 'Refresh'}
+                    </button>
+                  </div>
 
-                {/* AI Matters List */}
-                {(() => {
-                  const q = todaySearch.trim().toLowerCase();
-                  const allMatters = workspace?.matters ?? [];
-                  const visibleMatters = allMatters.filter((m) => {
-                    if (todayFilter === 'done') {
-                      if (!m.done) return false;
-                    } else {
-                      if (m.done) return false;
-                      if (todayFilter !== 'all' && m.bucket !== todayFilter) return false;
-                    }
-                    if (!q) return true;
-                    return (
-                      m.title.toLowerCase().includes(q) ||
-                      m.summary.toLowerCase().includes(q) ||
-                      m.chatName.toLowerCase().includes(q)
-                    );
-                  });
+                  {/* Search matters or chats */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={todaySearch}
+                      onChange={(e) => setTodaySearch(e.target.value)}
+                      placeholder="Search matters or chats"
+                      className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#F4F4F6] text-sm sm:text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#111827]"
+                    />
+                  </div>
 
-                  if (allMatters.length === 0) {
+                  {/* Filter Pills: All | Needs you N | Waiting | Later | Done */}
+                  {(() => {
+                    const allMatters = workspace?.matters ?? [];
+                    const needsYouMattersCount = allMatters.filter(
+                      (m) => !m.done && m.bucket === 'needs_you'
+                    ).length;
                     return (
-                      <div className="px-5 py-10 text-center">
-                        <Sparkles className="w-6 h-6 text-[#9CA3AF] mx-auto mb-2" />
-                        <p className="text-xs font-medium text-[#111827]">No matters scanned yet</p>
-                        <p className="text-[11px] text-[#6B7280] mt-1">
-                          Click Refresh to let Qone scan your WhatsApp chats and extract only what needs you.
-                        </p>
-                        <button
-                          type="button"
-                          disabled={extractingMatters}
-                          onClick={handleExtractMatters}
-                          className="mt-3 h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Sparkles className="w-3 h-3" />
-                          Scan Matters Now
-                        </button>
+                      <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            {
+                              id: 'needs_you',
+                              label:
+                                needsYouMattersCount > 0
+                                  ? `Needs you ${needsYouMattersCount}`
+                                  : 'Needs you',
+                            },
+                            { id: 'waiting', label: 'Waiting' },
+                            { id: 'later', label: 'Later' },
+                            { id: 'done', label: 'Done' },
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setTodayFilter(tab.id)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                              todayFilter === tab.id
+                                ? 'bg-[#111827] text-white'
+                                : 'bg-[#F4F4F6] text-[#4B5563] hover:text-[#111827]'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
                       </div>
                     );
-                  }
+                  })()}
+                </div>
 
-                  if (visibleMatters.length === 0) {
-                    return (
-                      <div className="px-5 py-10 text-center text-xs text-[#9CA3AF]">
-                        All clear in this view.
-                      </div>
-                    );
-                  }
+                {/* Pinned Self-Chat + AI-Extracted Matters */}
+                <div className="flex-1 overflow-y-auto divide-y divide-[#F3F4F6] min-w-0">
+                  {/* Mobile 1-line Approval Banner */}
+                  {pendingApprovals.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileTodayPane('assistant')}
+                      className="lg:hidden w-full px-4 py-2.5 bg-[#111827] text-white flex items-center justify-between gap-2 text-xs font-medium hover:bg-[#1F2937] transition-colors cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-2 min-w-0 truncate">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        <span className="truncate">
+                          {pendingApprovals.length}{' '}
+                          {pendingApprovals.length === 1 ? 'draft' : 'drafts'} awaiting approval
+                        </span>
+                      </span>
+                      <span className="text-emerald-400 font-semibold shrink-0 whitespace-nowrap">
+                        → Review
+                      </span>
+                    </button>
+                  )}
 
-                  return visibleMatters.map((matter) => {
-                    const linkedChat = chats.find((c) => c.id === matter.chatId);
-                    const isSelected = selectedChat?.id === matter.chatId;
-                    const avatarChat: ClawChat = linkedChat || {
-                      id: matter.chatId,
-                      name: matter.chatName,
-                      phone: '',
-                      isGroup: false,
-                      permission: 'read_write',
-                      triage: matter.bucket,
-                      lastMessage: matter.summary,
-                      lastDirection: 'inbound',
-                      lastTimestamp: matter.updatedAt,
-                      avatarUrl: matter.avatarUrl,
-                      messages: [],
-                    };
+                  {/* Pinned Qone Self-Chat */}
+                  {(() => {
+                    const selfChat = chats.find((c) => c.name.toLowerCase().includes('(you)'));
+                    if (!selfChat) return null;
+                    const isSelected = selectedChat?.id === selfChat.id;
                     return (
                       <div
-                        key={matter.id}
-                        onClick={() => setSelectedChatId(matter.chatId)}
-                        className={`group px-4 py-3 cursor-pointer transition-colors flex items-start gap-3 ${
+                        onClick={() => {
+                          setSelectedChatId(selfChat.id);
+                          setMobileTodayPane('chat');
+                        }}
+                        className={`px-4 py-3 cursor-pointer transition-colors flex items-start gap-3 ${
                           isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#FAFAFB]'
                         }`}
                       >
-                        {renderChatAvatar(avatarChat, 'w-10 h-10 mt-0.5')}
+                        <QuantumClawMark size={38} />
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="text-[13px] font-semibold text-[#111827] truncate">
-                              {matter.title}
-                            </p>
-                            <div className="flex items-center gap-1.5 shrink-0 pt-1">
-                              <button
-                                type="button"
-                                title={matter.done ? 'Reopen' : 'Mark done'}
-                                onClick={(e) => handleToggleMatterDone(matter.id, !matter.done, e)}
-                                className="hidden group-hover:flex p-1 rounded-md bg-white border border-[#E5E7EB] text-[#111827] hover:bg-[#111827] hover:text-white cursor-pointer"
-                              >
-                                <Check className="w-3 h-3" />
-                              </button>
-                              {!matter.done && (
-                                <span
-                                  className={`w-2 h-2 rounded-full group-hover:hidden ${
-                                    matter.bucket === 'needs_you'
-                                      ? 'bg-[#C2410C]'
-                                      : matter.bucket === 'waiting'
-                                        ? 'bg-amber-500'
-                                        : 'bg-[#9CA3AF]'
-                                  }`}
-                                />
-                              )}
-                            </div>
-                          </div>
-                          <p className="text-xs text-[#6B7280] truncate mt-0.5">{matter.summary}</p>
-                          <div className="flex items-center justify-between gap-2 mt-1.5">
-                            <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#F3F4F6] text-[#4B5563] truncate max-w-[155px]">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0" />
-                              <span className="truncate">{matter.chatName}</span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-semibold text-[#111827] truncate flex items-center gap-1.5">
+                              Qone
+                              <span className="text-[10px] text-[#9CA3AF]">📌</span>
                             </span>
-                            <span className="text-[10px] shrink-0 flex items-center gap-1">
-                              {matter.dueLabel && (
-                                <span className="font-medium text-amber-700">
-                                  {matter.dueLabel} ·
-                                </span>
-                              )}
-                              <span className="text-[#9CA3AF]">
-                                {formatShortTime(matter.updatedAt)}
-                              </span>
+                            <span className="text-[11px] text-[#9CA3AF] shrink-0">
+                              {formatShortTime(selfChat.lastTimestamp)}
                             </span>
                           </div>
+                          <p className="text-xs text-[#6B7280] line-clamp-2 mt-0.5">
+                            {selfChat.lastMessage || 'Your private WhatsApp executive assistant'}
+                          </p>
                         </div>
                       </div>
                     );
-                  });
-                })()}
-              </div>
-            </section>
+                  })()}
 
-            {/* MIDDLE PANE (flex-1): MESSAGE THREAD + COMPOSER */}
-            <section className="flex-1 min-w-0 bg-white flex flex-col min-h-0">
-              {selectedChat ? (
-                <>
-                  {/* Thread Header */}
-                  <div className="h-14 px-5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {renderChatAvatar(selectedChat, 'w-8 h-8')}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h2 className="text-sm font-semibold text-[#111827] truncate">
-                            {selectedChat.name}
-                          </h2>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#F4F4F6] text-[#6B7280]">
-                            {permissionLabel(selectedChat.permission)}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[#6B7280] truncate">
-                          {selectedChat.isGroup
-                            ? selectedChat.participants?.length
-                              ? selectedChat.participants.slice(0, 6).join(', ')
-                              : 'WhatsApp Group'
-                            : selectedChat.phone
-                              ? `+${selectedChat.phone}`
-                              : 'WhatsApp Chat'}
-                        </p>
-                      </div>
-                    </div>
+                  {/* AI Matters List */}
+                  {(() => {
+                    const q = todaySearch.trim().toLowerCase();
+                    const allMatters = workspace?.matters ?? [];
+                    const visibleMatters = allMatters.filter((m) => {
+                      if (todayFilter === 'done') {
+                        if (!m.done) return false;
+                      } else {
+                        if (m.done) return false;
+                        if (todayFilter !== 'all' && m.bucket !== todayFilter) return false;
+                      }
+                      if (!q) return true;
+                      return (
+                        m.title.toLowerCase().includes(q) ||
+                        m.summary.toLowerCase().includes(q) ||
+                        m.chatName.toLowerCase().includes(q)
+                      );
+                    });
 
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={selectedChat.triage}
-                        onChange={(e) =>
-                          mutateWorkspace(
-                            {
-                              action: 'set_chat_triage',
-                              chatId: selectedChat.id,
-                              triage: e.target.value as TriageBucket,
-                            },
-                            (prev) => ({
-                              ...prev,
-                              chats: prev.chats.map((c) =>
-                                c.id === selectedChat.id
-                                  ? { ...c, triage: e.target.value as TriageBucket }
-                                  : c
-                              ),
-                            })
-                          )
-                        }
-                        className="h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827] focus:outline-none"
-                      >
-                        <option value="needs_you">Needs you</option>
-                        <option value="waiting">Waiting</option>
-                        <option value="later">Later</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => handleMarkDone(selectedChat)}
-                        className="h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        {selectedChat.taskDone ? 'Reopen' : 'Done'}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={bridgeBusy}
-                        onClick={() =>
-                          callBridge('sync-chat', {
-                            id: selectedChat.id,
-                            name: selectedChat.name,
-                            phone: selectedChat.phone,
-                            isGroup: selectedChat.isGroup,
-                          })
-                        }
-                        title="Sync complete message history for this chat"
-                        className="h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#6B7280] hover:text-[#111827] flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${bridgeBusy ? 'animate-spin' : ''}`} />
-                        <span>Sync full history</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Messages */}
-                  <div
-                    ref={todayThreadRef}
-                    className="flex-1 overflow-y-auto px-6 py-5 space-y-3 bg-[#FAFAFB]"
-                  >
-                    {selectedChat.messages.length === 0 ? (
-                      <div className="h-full flex items-center justify-center text-xs text-[#9CA3AF]">
-                        No message history loaded for this conversation.
-                      </div>
-                    ) : (
-                      selectedChat.messages.map((m) => {
-                        const outbound = m.direction === 'outbound';
-                        return (
-                          <div
-                            key={m.id}
-                            className={`flex items-end gap-2 ${outbound ? 'justify-end' : 'justify-start'}`}
+                    if (allMatters.length === 0) {
+                      return (
+                        <div className="px-5 py-10 text-center">
+                          <Sparkles className="w-6 h-6 text-[#9CA3AF] mx-auto mb-2" />
+                          <p className="text-xs font-medium text-[#111827]">No matters scanned yet</p>
+                          <p className="text-[11px] text-[#6B7280] mt-1">
+                            Click Refresh to let Qone scan your WhatsApp chats and extract only what needs you.
+                          </p>
+                          <button
+                            type="button"
+                            disabled={extractingMatters}
+                            onClick={handleExtractMatters}
+                            className="mt-3 h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] inline-flex items-center gap-1.5 cursor-pointer"
                           >
-                            {!outbound && (selectedChat.isGroup || m.senderName) && (
-                              m.senderAvatarUrl ? (
-                                <img
-                                  src={m.senderAvatarUrl}
-                                  alt={m.senderName || 'Sender'}
-                                  referrerPolicy="no-referrer"
-                                  className="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E5E7EB] mb-0.5"
-                                />
-                              ) : (
-                                <div className="w-7 h-7 rounded-full bg-[#E5E7EB] text-[#374151] text-[10px] font-semibold flex items-center justify-center shrink-0 mb-0.5">
-                                  {getInitials(m.senderName || selectedChat.name)}
-                                </div>
-                              )
-                            )}
-                            <div
-                              className={`max-w-[72%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
-                                outbound
-                                  ? 'bg-[#111827] text-white rounded-br-sm'
-                                  : 'bg-white border border-[#E5E7EB] text-[#111827] rounded-bl-sm'
-                              }`}
-                            >
-                              {m.isVoiceNote && (
-                                <div
-                                  className={`flex items-center gap-1 text-[10px] mb-1 ${
-                                    outbound ? 'text-emerald-300' : 'text-[#6B7280]'
-                                  }`}
+                            <Sparkles className="w-3 h-3" />
+                            Scan Matters Now
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    if (visibleMatters.length === 0) {
+                      return (
+                        <div className="px-5 py-10 text-center text-xs text-[#9CA3AF]">
+                          All clear in this view.
+                        </div>
+                      );
+                    }
+
+                    return visibleMatters.map((matter) => {
+                      const linkedChat = chats.find((c) => c.id === matter.chatId);
+                      const isSelected = selectedChat?.id === matter.chatId;
+                      const avatarChat: ClawChat = linkedChat || {
+                        id: matter.chatId,
+                        name: matter.chatName,
+                        phone: '',
+                        isGroup: false,
+                        permission: 'read_write',
+                        triage: matter.bucket,
+                        lastMessage: matter.summary,
+                        lastDirection: 'inbound',
+                        lastTimestamp: matter.updatedAt,
+                        avatarUrl: matter.avatarUrl,
+                        messages: [],
+                      };
+                      return (
+                        <div
+                          key={matter.id}
+                          onClick={() => {
+                            setSelectedChatId(matter.chatId);
+                            setMobileTodayPane('chat');
+                          }}
+                          className={`group px-4 py-3 cursor-pointer transition-colors flex items-start gap-3 ${
+                            isSelected ? 'bg-[#F4F4F6]' : 'hover:bg-[#FAFAFB]'
+                          }`}
+                        >
+                          {renderChatAvatar(avatarChat, 'w-10 h-10 mt-0.5')}
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-[13px] font-semibold text-[#111827] truncate">
+                                {matter.title}
+                              </p>
+                              <div className="flex items-center gap-1.5 shrink-0 pt-1">
+                                <button
+                                  type="button"
+                                  title={matter.done ? 'Reopen' : 'Mark done'}
+                                  onClick={(e) => handleToggleMatterDone(matter.id, !matter.done, e)}
+                                  className="hidden group-hover:flex p-1 rounded-md bg-white border border-[#E5E7EB] text-[#111827] hover:bg-[#111827] hover:text-white cursor-pointer"
                                 >
-                                  <Mic className="w-3 h-3" />
-                                  Voice note transcript
-                                </div>
-                              )}
-                              {!outbound && m.senderName && (
-                                <div className="flex items-center justify-between gap-3 mb-1">
-                                  <span className={`text-[11px] font-semibold truncate ${senderNameColor(m.senderName)}`}>
-                                    {m.senderName}
+                                  <Check className="w-3 h-3" />
+                                </button>
+                                {!matter.done && (
+                                  <span
+                                    className={`w-2 h-2 rounded-full group-hover:hidden ${
+                                      matter.bucket === 'needs_you'
+                                        ? 'bg-[#C2410C]'
+                                        : matter.bucket === 'waiting'
+                                          ? 'bg-amber-500'
+                                          : 'bg-[#9CA3AF]'
+                                    }`}
+                                  />
+                                )}
+                              </div>
+                            </div>
+                            <p className="text-xs text-[#6B7280] truncate mt-0.5">{matter.summary}</p>
+                            <div className="flex items-center justify-between gap-2 mt-1.5">
+                              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[#F3F4F6] text-[#4B5563] truncate max-w-[155px]">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0" />
+                                <span className="truncate">{matter.chatName}</span>
+                              </span>
+                              <span className="text-[10px] shrink-0 flex items-center gap-1">
+                                {matter.dueLabel && (
+                                  <span className="font-medium text-amber-700">
+                                    {matter.dueLabel} ·
                                   </span>
-                                  {m.senderPhone && (
-                                    <span className="text-[10px] text-[#9CA3AF] shrink-0">
-                                      +{m.senderPhone}
-                                    </span>
-                                  )}
-                                </div>
+                                )}
+                                <span className="text-[#9CA3AF]">
+                                  {formatShortTime(matter.updatedAt)}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              </section>
+
+              {/* MIDDLE PANE (flex-1): MESSAGE THREAD + COMPOSER */}
+              <section
+                className={`${
+                  mobileTodayPane === 'chat' ? 'flex' : 'hidden'
+                } lg:flex flex-1 w-full min-w-0 bg-white flex-col min-h-0`}
+              >
+                {selectedChat ? (
+                  <>
+                    {/* Thread Header */}
+                    <div className="px-3 sm:px-5 py-2.5 min-h-[56px] border-b border-[#E5E7EB] flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => setMobileTodayPane('feed')}
+                          aria-label="Back to Matters"
+                          className="lg:hidden h-8 w-8 rounded-lg border border-[#E5E7EB] bg-white text-[#111827] hover:bg-[#F8F9FA] flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
+                        {renderChatAvatar(selectedChat, 'w-8 h-8')}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h2 className="text-sm font-semibold text-[#111827] truncate">
+                              {selectedChat.name}
+                            </h2>
+                            <span className="hidden sm:inline-flex shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-[#F4F4F6] text-[#6B7280]">
+                              {permissionLabel(selectedChat.permission)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#6B7280] truncate">
+                            {selectedChat.isGroup
+                              ? selectedChat.participants?.length
+                                ? selectedChat.participants.slice(0, 6).join(', ')
+                                : 'WhatsApp Group'
+                              : selectedChat.phone
+                                ? `+${selectedChat.phone}`
+                                : 'WhatsApp Chat'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                        <select
+                          value={selectedChat.triage}
+                          onChange={(e) =>
+                            mutateWorkspace(
+                              {
+                                action: 'set_chat_triage',
+                                chatId: selectedChat.id,
+                                triage: e.target.value as TriageBucket,
+                              },
+                              (prev) => ({
+                                ...prev,
+                                chats: prev.chats.map((c) =>
+                                  c.id === selectedChat.id
+                                    ? { ...c, triage: e.target.value as TriageBucket }
+                                    : c
+                                ),
+                              })
+                            )
+                          }
+                          className="hidden sm:block h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827] focus:outline-none"
+                        >
+                          <option value="needs_you">Needs you</option>
+                          <option value="waiting">Waiting</option>
+                          <option value="later">Later</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => handleMarkDone(selectedChat)}
+                          title={selectedChat.taskDone ? 'Reopen' : 'Mark done'}
+                          aria-label={selectedChat.taskDone ? 'Reopen' : 'Mark done'}
+                          className="h-8 px-2 sm:px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">
+                            {selectedChat.taskDone ? 'Reopen' : 'Done'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={bridgeBusy}
+                          onClick={() =>
+                            callBridge('sync-chat', {
+                              id: selectedChat.id,
+                              name: selectedChat.name,
+                              phone: selectedChat.phone,
+                              isGroup: selectedChat.isGroup,
+                            })
+                          }
+                          title="Sync complete message history for this chat"
+                          aria-label="Sync full history"
+                          className="h-8 px-2 sm:px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#6B7280] hover:text-[#111827] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${bridgeBusy ? 'animate-spin' : ''}`} />
+                          <span className="hidden sm:inline">Sync full history</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Messages */}
+                    <div
+                      ref={todayThreadRef}
+                      className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 space-y-3 bg-[#FAFAFB] min-w-0"
+                    >
+                      {selectedChat.messages.length === 0 ? (
+                        <div className="h-full flex items-center justify-center text-xs text-[#9CA3AF]">
+                          No message history loaded for this conversation.
+                        </div>
+                      ) : (
+                        selectedChat.messages.map((m) => {
+                          const outbound = m.direction === 'outbound';
+                          return (
+                            <div
+                              key={m.id}
+                              className={`flex items-end gap-2 ${outbound ? 'justify-end' : 'justify-start'}`}
+                            >
+                              {!outbound && (selectedChat.isGroup || m.senderName) && (
+                                m.senderAvatarUrl ? (
+                                  <img
+                                    src={m.senderAvatarUrl}
+                                    alt={m.senderName || 'Sender'}
+                                    referrerPolicy="no-referrer"
+                                    className="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E5E7EB] mb-0.5"
+                                  />
+                                ) : (
+                                  <div className="w-7 h-7 rounded-full bg-[#E5E7EB] text-[#374151] text-[10px] font-semibold flex items-center justify-center shrink-0 mb-0.5">
+                                    {getInitials(m.senderName || selectedChat.name)}
+                                  </div>
+                                )
                               )}
-                              {renderMessageMedia(m, outbound)}
-                              <p className="whitespace-pre-wrap">{m.body}</p>
+                              <div
+                                className={`max-w-[85%] sm:max-w-[72%] min-w-0 rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed break-words ${
+                                  outbound
+                                    ? 'bg-[#111827] text-white rounded-br-sm'
+                                    : 'bg-white border border-[#E5E7EB] text-[#111827] rounded-bl-sm'
+                                }`}
+                              >
+                                {m.isVoiceNote && (
+                                  <div
+                                    className={`flex items-center gap-1 text-[10px] mb-1 ${
+                                      outbound ? 'text-emerald-300' : 'text-[#6B7280]'
+                                    }`}
+                                  >
+                                    <Mic className="w-3 h-3" />
+                                    Voice note transcript
+                                  </div>
+                                )}
+                                {!outbound && m.senderName && (
+                                  <div className="flex items-center justify-between gap-3 mb-1">
+                                    <span className={`text-[11px] font-semibold truncate ${senderNameColor(m.senderName)}`}>
+                                      {m.senderName}
+                                    </span>
+                                    {m.senderPhone && (
+                                      <span className="text-[10px] text-[#9CA3AF] shrink-0">
+                                        +{m.senderPhone}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {renderMessageMedia(m, outbound)}
+                                <p className="whitespace-pre-wrap break-words">
+                                  {renderWhatsAppFormattedText(m.body, outbound)}
+                                </p>
                                 <div
                                   className={`text-[10px] mt-1 text-right ${
                                     outbound ? 'text-white/60' : 'text-[#9CA3AF]'
@@ -2111,643 +2361,746 @@ export default function Q1App() {
                                 >
                                   {formatMessageDateTime(m.timestamp)}
                                 </div>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
+                          );
+                        })
+                      )}
+                    </div>
 
-                  {/* Composer */}
-                  <div className="p-4 border-t border-[#E5E7EB] bg-white shrink-0">
-                    {matchingDraftForSelected && (
-                      <div className="mb-2 flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#F4F4F6] text-[11px] text-[#111827]">
-                        <span className="flex items-center gap-1.5">
-                          <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
-                          Pre-filled from pending approval draft
-                        </span>
+                    {/* Composer */}
+                    <div className="p-2.5 sm:p-4 border-t border-[#E5E7EB] bg-white shrink-0">
+                      {matchingDraftForSelected && (
+                        <div className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#F4F4F6] text-[11px] text-[#111827]">
+                          <span className="flex items-center gap-1.5 min-w-0 truncate">
+                            <Sparkles className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                            <span className="truncate">Pre-filled from pending approval draft</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleResolveApproval(matchingDraftForSelected, 'reject')}
+                            className="text-[#6B7280] hover:text-[#111827] cursor-pointer shrink-0"
+                          >
+                            Discard
+                          </button>
+                        </div>
+                      )}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSendReply(selectedChat, replyText, () => setReplyText(''));
+                        }}
+                        className="flex items-end gap-1.5 sm:gap-2 min-w-0"
+                      >
+                        <textarea
+                          rows={1}
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault();
+                              handleSendReply(selectedChat, replyText, () => setReplyText(''));
+                            }
+                          }}
+                          placeholder={`Reply to ${selectedChat.name}…`}
+                          className="flex-1 min-w-0 min-h-[40px] max-h-28 resize-none rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] px-3 py-2 text-base sm:text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
+                        />
                         <button
                           type="button"
-                          onClick={() => handleResolveApproval(matchingDraftForSelected, 'reject')}
-                          className="text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                          disabled={polishingDraft || !replyText.trim()}
+                          onClick={() => handlePolishDraft(replyText, selectedChat, setReplyText)}
+                          title="Polish draft with AI"
+                          aria-label="Polish draft with AI"
+                          className="h-10 px-2.5 sm:px-3 rounded-xl border border-[#E5E7EB] bg-white text-[#111827] text-xs font-medium hover:bg-[#F8F9FA] disabled:opacity-40 flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                         >
-                          Discard
+                          <Sparkles className={`w-3.5 h-3.5 ${polishingDraft ? 'animate-pulse' : ''}`} />
+                          <span className="hidden sm:inline">Polish</span>
                         </button>
-                      </div>
-                    )}
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleSendReply(selectedChat, replyText, () => setReplyText(''));
-                      }}
-                      className="flex items-end gap-2"
-                    >
-                      <textarea
-                        rows={2}
-                        value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            handleSendReply(selectedChat, replyText, () => setReplyText(''));
-                          }
-                        }}
-                        placeholder={`Reply to ${selectedChat.name} on WhatsApp…`}
-                        className="flex-1 resize-none rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] px-3.5 py-2.5 text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
-                      />
-                      <button
-                        type="button"
-                        disabled={polishingDraft || !replyText.trim()}
-                        onClick={() => handlePolishDraft(replyText, selectedChat, setReplyText)}
-                        title="Polish draft with AI"
-                        className="h-10 px-3 rounded-xl border border-[#E5E7EB] bg-white text-[#111827] text-xs font-medium hover:bg-[#F8F9FA] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Sparkles className={`w-3.5 h-3.5 ${polishingDraft ? 'animate-pulse' : ''}`} />
-                        Polish
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={sendingReply || !replyText.trim()}
-                        className="h-10 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        {sendingReply ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3.5 h-3.5" />
-                        )}
-                        {matchingDraftForSelected ? 'Approve & Send' : 'Send'}
-                      </button>
-                    </form>
-                  </div>
-                </>
-              ) : (
-                <div className="flex-1 flex flex-col items-center justify-center text-center px-8">
-                  <div className="w-11 h-11 rounded-2xl bg-[#F4F4F6] flex items-center justify-center mb-3">
-                    <Sun className="w-5 h-5 text-[#6B7280]" />
-                  </div>
-                  <h2 className="text-sm font-semibold text-[#111827]">Your inbox is clear</h2>
-                  <p className="text-xs text-[#6B7280] mt-1 max-w-xs">
-                    Select a conversation on the left or ask Qone Assistant on the right to draft messages, check commitments, or start a mission.
-                  </p>
-                </div>
-              )}
-            </section>
-
-            {/* RIGHT PANE (~320px): Qone ASSISTANT */}
-            <aside className="w-[320px] shrink-0 border-l border-[#E5E7EB] bg-[#F8F9FA] flex flex-col min-h-0">
-              <div className="h-14 px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-                  <span className="text-[13px] font-semibold text-[#111827]">
-                    Qone Assistant
-                  </span>
-                </div>
-                <span className="text-[11px] text-[#6B7280]">
-                  {workspace?.settings?.aiProvider?.toUpperCase() || 'AUTO'}
-                </span>
-              </div>
-
-              {/* Collapsible "What needs you" Approval Card */}
-              <div className="border-b border-[#E5E7EB] bg-white">
-                <button
-                  type="button"
-                  onClick={() => setApprovalsExpanded((v) => !v)}
-                  className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] cursor-pointer"
-                >
-                  <span className="flex items-center gap-1.5">
-                    {approvalsExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-[#6B7280]" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-[#6B7280]" />
-                    )}
-                    What needs you
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                      pendingApprovals.length > 0
-                        ? 'bg-[#111827] text-white'
-                        : 'bg-[#F4F4F6] text-[#6B7280]'
-                    }`}
-                  >
-                    {pendingApprovals.length}
-                  </span>
-                </button>
-
-                {approvalsExpanded && (
-                  <div className="px-3 pb-3 space-y-2 max-h-60 overflow-y-auto">
-                    {pendingApprovals.length === 0 ? (
-                      <p className="text-[11px] text-[#6B7280] px-1 py-1">
-                        No pending approvals. Outbound drafts will appear here before sending.
-                      </p>
-                    ) : (
-                      pendingApprovals.map((draft) => (
-                        <div
-                          key={draft.id}
-                          className="rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] p-3 space-y-2"
+                        <button
+                          type="submit"
+                          disabled={sendingReply || !replyText.trim()}
+                          className="h-10 px-3 sm:px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[#111827] truncate">
-                              {draft.targetName}
-                            </span>
-                            <span className="text-[10px] text-[#6B7280] uppercase">
-                              {draft.source.replace('_', ' ')}
-                            </span>
-                          </div>
-                          {draft.reason && (
-                            <p className="text-[11px] text-[#6B7280]">{draft.reason}</p>
+                          {sendingReply ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
                           )}
-                          <p className="text-xs text-[#111827] bg-white border border-[#E5E7EB] rounded-lg p-2 whitespace-pre-wrap">
-                            {draft.message}
-                          </p>
-                          <div className="flex items-center gap-1.5 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => handleResolveApproval(draft, 'approve')}
-                              className="flex-1 h-7 rounded-lg bg-[#111827] text-white text-[11px] font-medium hover:bg-[#1F2937] cursor-pointer"
-                            >
-                              Approve & Send
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleResolveApproval(draft, 'reject')}
-                              className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#6B7280] hover:text-[#111827] cursor-pointer"
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Assistant Thread */}
-              <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
-                {agentHistory.length === 0 ? (
-                  <div className="py-6 text-center px-3">
-                    <p className="text-xs font-medium text-[#111827]">Ask Qone</p>
-                    <p className="text-[11px] text-[#6B7280] mt-1 leading-relaxed">
-                      Draft a reply for this chat, summarize commitments, or spin up a follow-up mission.
-                    </p>
-                  </div>
-                ) : (
-                  agentHistory.map((item, idx) => (
-                    <div
-                      key={`${item.time}-${idx}`}
-                      className={`flex ${item.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[88%] rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
-                          item.role === 'user'
-                            ? 'bg-[#111827] text-white'
-                            : 'bg-white border border-[#E5E7EB] text-[#111827]'
-                        }`}
-                      >
-                        {item.text}
-                      </div>
+                          <span className="sm:hidden">
+                            {matchingDraftForSelected ? 'Approve' : 'Send'}
+                          </span>
+                          <span className="hidden sm:inline">
+                            {matchingDraftForSelected ? 'Approve & Send' : 'Send'}
+                          </span>
+                        </button>
+                      </form>
                     </div>
-                  ))
+                  </>
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center px-6 sm:px-8">
+                    <div className="w-11 h-11 rounded-2xl bg-[#F4F4F6] flex items-center justify-center mb-3">
+                      <Sun className="w-5 h-5 text-[#6B7280]" />
+                    </div>
+                    <h2 className="text-sm font-semibold text-[#111827]">Your inbox is clear</h2>
+                    <p className="text-xs text-[#6B7280] mt-1 max-w-xs">
+                      Select a conversation in Matters or ask Qone Assistant to draft messages, check commitments, or start a mission.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setMobileTodayPane('feed')}
+                      className="lg:hidden mt-4 h-9 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back to Matters
+                    </button>
+                  </div>
                 )}
-                <div ref={assistantEndRef} />
-              </div>
+              </section>
 
-              {/* Assistant Input */}
-              <form
-                onSubmit={handleAssistantSend}
-                className="p-3 border-t border-[#E5E7EB] bg-white shrink-0"
+              {/* RIGHT PANE (w-full on mobile, 340px on lg+): Qone ASSISTANT */}
+              <aside
+                className={`${
+                  mobileTodayPane === 'assistant' ? 'flex' : 'hidden'
+                } lg:flex w-full lg:w-[340px] shrink-0 lg:border-l border-[#E5E7EB] bg-[#F8F9FA] flex-col min-h-0 min-w-0`}
               >
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={assistantInput}
-                    onChange={(e) => setAssistantInput(e.target.value)}
-                    placeholder={
-                      selectedChat
-                        ? `Ask about ${selectedChat.name}…`
-                        : 'Ask Qone anything…'
-                    }
-                    className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={assistantBusy || !assistantInput.trim()}
-                    className="h-9 w-9 rounded-lg bg-[#111827] text-white flex items-center justify-center hover:bg-[#1F2937] disabled:opacity-40 cursor-pointer shrink-0"
-                  >
-                    {assistantBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    )}
-                  </button>
+                <div className="h-14 px-4 border-b border-[#E5E7EB] bg-white flex items-center justify-between shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
+                    <span className="text-[13px] font-semibold text-[#111827] truncate">
+                      Qone Assistant
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[#6B7280] shrink-0">
+                    {workspace?.settings?.aiProvider?.toUpperCase() || 'AUTO'}
+                  </span>
                 </div>
-              </form>
-            </aside>
-          </div>
-        )}
 
-        {/* TAB 2: INBOX */}
-        {!showOnboardingGate && activeTab === 'inbox' && (
-          <div className="flex-1 flex flex-col min-h-0 overflow-hidden pb-16 md:pb-0">
-            <InboxPowerBar
-              showArchived={showArchivedInbox}
-              onToggleArchived={() => setShowArchivedInbox((v) => !v)}
-              archivedCount={archivedChatsCount}
-              filteredPromosCount={filteredPromosCount}
-              selectedChat={selectedInboxChat}
-              sendAsAssistant={sendAsAssistant}
-              onToggleSendAsAssistant={() => setSendAsAssistant((v) => !v)}
-              onIgnoreSelectedChat={handleIgnoreSelectedChat}
-              onQuickActionPrompt={(p) => void runQuickAskQone(p)}
-            />
-            <div className="flex-1 flex min-h-0 overflow-hidden">
-            {/* Chat List */}
-            <section className="w-full md:w-[340px] shrink-0 border-r border-[#E5E7EB] bg-white flex flex-col min-h-0">
-              <div className="p-4 border-b border-[#E5E7EB] space-y-3">
-                <div className="flex items-center justify-between">
-                  <h1 className="text-[15px] font-semibold text-[#111827]">Inbox</h1>
+                {/* Collapsible "What needs you" Approval Card — strictly contained above chat thread */}
+                <div className="shrink-0 border-b border-[#E5E7EB] bg-white overflow-hidden">
                   <button
                     type="button"
-                    disabled={bridgeBusy}
-                    onClick={() => callBridge('sync-chats')}
-                    className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1 cursor-pointer"
+                    onClick={() => setApprovalsExpanded((v) => !v)}
+                    className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] cursor-pointer"
                   >
-                    <RefreshCw className={`w-3 h-3 ${bridgeBusy ? 'animate-spin' : ''}`} />
-                    Sync
-                  </button>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={inboxQuery}
-                    onChange={(e) => setInboxQuery(e.target.value)}
-                    placeholder="Search chats…"
-                    className="w-full h-9 pl-8 pr-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
-                  />
-                </div>
-
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'all', label: 'All' },
-                      { id: 'read_write', label: 'Read & write' },
-                      { id: 'read_only', label: 'Read only' },
-                      { id: 'blocked', label: 'Blocked' },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setInboxPermFilter(f.id)}
-                      className={`px-2 py-1 rounded-md text-[11px] transition-colors cursor-pointer ${
-                        inboxPermFilter === f.id
-                          ? 'bg-[#111827] text-white font-medium'
-                          : 'bg-[#F4F4F6] text-[#6B7280] hover:text-[#111827]'
+                    <span className="flex items-center gap-1.5">
+                      {approvalsExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-[#6B7280]" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-[#6B7280]" />
+                      )}
+                      What needs you
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                        pendingApprovals.length > 0
+                          ? 'bg-[#111827] text-white'
+                          : 'bg-[#F4F4F6] text-[#6B7280]'
                       }`}
                     >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      {pendingApprovals.length}
+                    </span>
+                  </button>
 
-              <div className="flex-1 overflow-y-auto divide-y divide-[#F4F4F6]">
-                {filteredInboxChats.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-[#6B7280]">
-                    No WhatsApp chats match your filter.
-                  </div>
-                ) : (
-                  [...filteredInboxChats]
-                    .sort((a, b) => {
-                      const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
-                      const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;
-                      return bSelf - aSelf;
-                    })
-                    .map((chat) => {
-                      const active = selectedInboxChat?.id === chat.id;
-                      const isSelf = chat.name.toLowerCase().includes('(you)');
-                      return (
-                        <button
-                          key={chat.id}
-                          type="button"
-                          onClick={() => setInboxChatId(chat.id)}
-                          className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
-                            active ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
-                          }`}
-                        >
-                        <div className="flex items-start gap-2.5">
-                          {renderChatAvatar(chat, 'w-9 h-9 mt-0.5')}
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[13px] font-medium text-[#111827] truncate flex items-center gap-1.5">
-                                {isSelf && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111827] text-white font-medium">
-                                    Pinned
-                                  </span>
-                                )}
-                                {chat.name}
-                              </span>
-                              <span className="text-[11px] text-[#9CA3AF] shrink-0">
-                                {formatShortTime(chat.lastTimestamp)}
-                              </span>
-                            </div>
-                            <p className="text-xs text-[#6B7280] truncate mt-0.5">
-                              {chat.lastMessage || 'No messages'}
-                            </p>
-                          </div>
-                        </div>
-                          <div className="flex items-center gap-1.5 mt-2">
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#111827] font-medium">
-                              {triageLabel(chat.triage)}
-                            </span>
-                            <span
-                              className={`text-[10px] px-2 py-0.5 rounded-full ${
-                                chat.permission === 'blocked'
-                                  ? 'bg-red-50 text-[#DC2626]'
-                                  : 'bg-[#F4F4F6] text-[#6B7280]'
-                              }`}
-                            >
-                              {permissionLabel(chat.permission)}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })
-                )}
-              </div>
-            </section>
-
-            {/* Thread View */}
-            <section className="flex-1 min-w-0 bg-white flex flex-col min-h-0">
-              {selectedInboxChat ? (
-                <>
-                  <div className="h-14 px-6 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {renderChatAvatar(selectedInboxChat, 'w-8 h-8')}
-                      <div className="min-w-0">
-                        <h2 className="text-sm font-semibold text-[#111827] truncate">
-                          {selectedInboxChat.name}
-                        </h2>
-                        <p className="text-[11px] text-[#6B7280] truncate max-w-[380px]">
-                          {selectedInboxChat.isGroup
-                            ? selectedInboxChat.participants?.length
-                              ? selectedInboxChat.participants.slice(0, 6).join(', ')
-                              : 'WhatsApp Group'
-                            : selectedInboxChat.phone
-                              ? `+${selectedInboxChat.phone}`
-                              : 'WhatsApp chat'}
+                  {approvalsExpanded && (
+                    <div className="px-3 pb-3 space-y-2.5 max-h-[38vh] overflow-y-auto">
+                      {pendingApprovals.length === 0 ? (
+                        <p className="text-[11px] text-[#6B7280] px-1 py-1">
+                          No pending approvals. Outbound drafts will appear here before sending.
                         </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={selectedInboxChat.permission}
-                        onChange={(e) =>
-                          mutateWorkspace(
-                            {
-                              action: 'set_chat_permission',
-                              chatId: selectedInboxChat.id,
-                              permission: e.target.value as ChatPermission,
-                            },
-                            (prev) => ({
-                              ...prev,
-                              chats: prev.chats.map((c) =>
-                                c.id === selectedInboxChat.id
-                                  ? { ...c, permission: e.target.value as ChatPermission }
-                                  : c
-                              ),
-                            }),
-                            'Chat permission updated'
-                          )
-                        }
-                        className="h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
-                      >
-                        <option value="read_write">Read & write</option>
-                        <option value="read_only">Read only</option>
-                        <option value="blocked">Blocked</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div
-                    ref={inboxThreadRef}
-                    className="flex-1 overflow-y-auto px-6 py-5 space-y-3 bg-[#FAFAFB]"
-                  >
-                    {selectedInboxChat.messages.map((m) => (
-                      <div
-                        key={m.id}
-                        className={`flex items-end gap-2 ${m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}
-                      >
-                        {m.direction !== 'outbound' && (selectedInboxChat.isGroup || m.senderName) && (
-                          m.senderAvatarUrl ? (
-                            <img
-                              src={m.senderAvatarUrl}
-                              alt={m.senderName || 'Sender'}
-                              referrerPolicy="no-referrer"
-                              className="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E5E7EB] mb-0.5"
-                            />
-                          ) : (
-                            <div className="w-7 h-7 rounded-full bg-[#E5E7EB] text-[#374151] text-[10px] font-semibold flex items-center justify-center shrink-0 mb-0.5">
-                              {getInitials(m.senderName || selectedInboxChat.name)}
+                      ) : (
+                        pendingApprovals.map((draft) => (
+                          <div
+                            key={draft.id}
+                            className="rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] p-3 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-[#111827] truncate">
+                                {draft.targetName}
+                              </span>
+                              <span className="text-[10px] text-[#6B7280] uppercase shrink-0">
+                                {draft.source.replace('_', ' ')}
+                              </span>
                             </div>
-                          )
-                        )}
+                            {draft.reason && (
+                              <p className="text-[11px] text-[#6B7280] break-words">
+                                {draft.reason}
+                              </p>
+                            )}
+                            <p className="text-xs text-[#111827] bg-white border border-[#E5E7EB] rounded-lg p-2 whitespace-pre-wrap break-words">
+                              {renderWhatsAppFormattedText(draft.message, false)}
+                            </p>
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleResolveApproval(draft, 'approve')}
+                                className="flex-1 h-7 rounded-lg bg-[#111827] text-white text-[11px] font-medium hover:bg-[#1F2937] cursor-pointer"
+                              >
+                                Approve & Send
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleResolveApproval(draft, 'reject')}
+                                className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Assistant Thread */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5">
+                  {agentHistory.length === 0 ? (
+                    <div className="py-6 text-center px-3">
+                      <p className="text-xs font-medium text-[#111827]">Ask Qone</p>
+                      <p className="text-[11px] text-[#6B7280] mt-1 leading-relaxed">
+                        Draft a reply for this chat, summarize commitments, or spin up a follow-up mission.
+                      </p>
+                    </div>
+                  ) : (
+                    agentHistory.map((item, idx) => (
+                      <div
+                        key={`${item.time}-${idx}`}
+                        className={`flex ${item.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      >
                         <div
-                          className={`max-w-[70%] rounded-2xl px-3.5 py-2.5 text-[13px] ${
-                            m.direction === 'outbound'
+                          className={`max-w-[90%] min-w-0 rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                            item.role === 'user'
                               ? 'bg-[#111827] text-white'
                               : 'bg-white border border-[#E5E7EB] text-[#111827]'
                           }`}
                         >
-                          {m.direction !== 'outbound' && m.senderName && (
-                            <div className="flex items-center justify-between gap-3 mb-1">
-                              <span className={`text-[11px] font-semibold truncate ${senderNameColor(m.senderName)}`}>
-                                {m.senderName}
-                              </span>
-                              {m.senderPhone && (
-                                <span className="text-[10px] text-[#9CA3AF] shrink-0">
-                                  +{m.senderPhone}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          {renderMessageMedia(m, m.direction === 'outbound')}
-                          <p className="whitespace-pre-wrap">{m.body}</p>
-                          <div
-                            className={`text-[10px] mt-1 text-right ${
-                              m.direction === 'outbound' ? 'text-white/60' : 'text-[#9CA3AF]'
-                            }`}
-                          >
-                            {formatMessageDateTime(m.timestamp)}
-                          </div>
+                          {renderWhatsAppFormattedText(item.text, item.role === 'user')}
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    ))
+                  )}
+                  <div ref={assistantEndRef} />
+                </div>
 
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSendReply(selectedInboxChat, inboxReply, () => setInboxReply(''));
-                    }}
-                    className="p-4 border-t border-[#E5E7EB] bg-white flex items-center gap-2"
-                  >
-                    <input
-                      type="text"
-                      value={inboxReply}
-                      onChange={(e) => setInboxReply(e.target.value)}
-                      placeholder={`Message ${selectedInboxChat.name}…`}
-                      className="flex-1 h-10 px-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-sm focus:bg-white focus:outline-none focus:border-[#111827]"
-                    />
+                {/* Assistant Input */}
+                <form
+                  onSubmit={handleAssistantSend}
+                  className="p-2.5 sm:p-3 border-t border-[#E5E7EB] bg-white shrink-0"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
-                      disabled={polishingDraft || !inboxReply.trim()}
-                      onClick={() => handlePolishDraft(inboxReply, selectedInboxChat, setInboxReply)}
-                      title="Polish draft with AI"
-                      className="h-10 px-3 rounded-xl border border-[#E5E7EB] bg-white text-[#111827] text-xs font-medium hover:bg-[#F8F9FA] disabled:opacity-40 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      onClick={() => androidBridge.triggerVoiceInput()}
+                      aria-label="Voice input for Qone Assistant"
+                      title="Speak to Qone"
+                      className="h-10 w-10 rounded-xl border border-[#E5E7EB] bg-white text-emerald-600 hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center shrink-0 cursor-pointer"
                     >
-                      <Sparkles className={`w-3.5 h-3.5 ${polishingDraft ? 'animate-pulse' : ''}`} />
-                      Polish
+                      <Mic className="w-4 h-4" />
                     </button>
+                    <input
+                      type="text"
+                      value={assistantInput}
+                      onChange={(e) => setAssistantInput(e.target.value)}
+                      placeholder={
+                        selectedChat
+                          ? `Ask about ${selectedChat.name}…`
+                          : 'Ask Qone anything…'
+                      }
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-base sm:text-sm text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
+                    />
                     <button
                       type="submit"
-                      disabled={sendingReply || !inboxReply.trim()}
-                      className="h-10 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      disabled={assistantBusy || !assistantInput.trim()}
+                      aria-label="Send to Qone Assistant"
+                      className="h-10 w-10 rounded-xl bg-[#111827] text-white flex items-center justify-center hover:bg-[#1F2937] disabled:opacity-40 cursor-pointer shrink-0"
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      Send
+                      {assistantBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ArrowRight className="w-4 h-4" />
+                      )}
                     </button>
-                  </form>
-                </>
-              ) : (
-                <div className="flex-1 flex items-center justify-center text-xs text-[#6B7280]">
-                  Select a chat from the inbox to inspect its thread.
-                </div>
-              )}
-            </section>
-
-            {/* Right Pane in Inbox: OPEN MATTERS + Contextual Qone Assistant (Perisclaw 3-pane parity) */}
-            <aside className="w-[340px] shrink-0 border-l border-[#E5E7EB] bg-white hidden xl:flex flex-col min-h-0">
-              <div className="h-14 px-4 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-[#10B981]" />
-                  <span className="text-xs font-semibold text-[#111827]">Qone Assistant</span>
-                </div>
-                <span className="text-[10px] uppercase tracking-wider text-[#6B7280]">
-                  {selectedInboxChat ? 'Chat-scoped' : 'Ready'}
-                </span>
-              </div>
-
-              {/* OPEN MATTERS */}
-              <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#FAFAFB]">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] mb-2">
-                  Open Matters
-                </p>
-                {selectedInboxChat ? (
-                  <div className="p-2.5 rounded-xl bg-white border border-[#E5E7EB]">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          selectedInboxChat.triage === 'needs_you'
-                            ? 'bg-rose-500'
-                            : selectedInboxChat.triage === 'waiting'
-                              ? 'bg-amber-500'
-                              : 'bg-emerald-500'
-                        }`}
-                      />
-                      <span className="text-xs font-medium text-[#111827] truncate">
-                        {triageLabel(selectedInboxChat.triage)} · {selectedInboxChat.name}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-[#6B7280] mt-1 line-clamp-2">
-                      {selectedInboxChat.commitmentNote ||
-                        selectedInboxChat.lastMessage ||
-                        'No open commitments detected.'}
-                    </p>
                   </div>
-                ) : (
-                  <p className="text-[11px] text-[#9CA3AF]">Select a chat to view open matters.</p>
-                )}
-              </div>
+                </form>
+              </aside>
+            </div>
+          </div>
+        )}
 
-              {/* Assistant Thread */}
-              <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-                {agentHistory.length === 0 ? (
-                  <div className="py-10 text-center px-3">
-                    <p className="text-xs font-medium text-[#111827]">
-                      Tell Qone what to do about this chat, or ask anything.
-                    </p>
-                    <p className="text-[11px] text-[#6B7280] mt-1">
-                      Summarize history, draft a reply, check Gmail/Sheets, or search across all 342 chats.
-                    </p>
-                  </div>
-                ) : (
-                  agentHistory.slice(-14).map((item, idx) => (
-                    <div
-                      key={`${item.time}-${idx}`}
-                      className={`flex ${item.role === 'user' ? 'justify-end' : 'justify-start'}`}
+        {/* TAB 2: INBOX (SINGLE-PANE MOBILE MASTER-DETAIL + 3-PANE DESKTOP) */}
+        {!showOnboardingGate && activeTab === 'inbox' && (
+          <div
+            className={`flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden ${
+              !androidBridge.isAndroidApp ? 'pb-14 md:pb-0' : ''
+            }`}
+          >
+            <div
+              className={`${
+                mobileInboxPane === 'assistant' ? 'hidden lg:block' : 'block'
+              } shrink-0 min-w-0 overflow-x-auto`}
+            >
+              <InboxPowerBar
+                showArchived={showArchivedInbox}
+                onToggleArchived={() => setShowArchivedInbox((v) => !v)}
+                archivedCount={archivedChatsCount}
+                filteredPromosCount={filteredPromosCount}
+                selectedChat={selectedInboxChat}
+                sendAsAssistant={sendAsAssistant}
+                onToggleSendAsAssistant={() => setSendAsAssistant((v) => !v)}
+                onIgnoreSelectedChat={handleIgnoreSelectedChat}
+                onQuickActionPrompt={(p) => void runQuickAskQone(p)}
+              />
+            </div>
+            <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+              {/* Chat List */}
+              <section
+                className={`${
+                  mobileInboxPane === 'list' ? 'flex' : 'hidden'
+                } lg:flex w-full lg:w-[340px] shrink-0 lg:border-r border-[#E5E7EB] bg-white flex-col min-h-0 min-w-0`}
+              >
+                <div className="p-3.5 sm:p-4 border-b border-[#E5E7EB] space-y-2.5 sm:space-y-3 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <h1 className="text-[15px] font-semibold text-[#111827]">Inbox</h1>
+                    <button
+                      type="button"
+                      disabled={bridgeBusy}
+                      onClick={() => callBridge('sync-chats')}
+                      className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1 cursor-pointer shrink-0"
                     >
-                      <div
-                        className={`max-w-[88%] rounded-2xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
-                          item.role === 'user'
-                            ? 'bg-[#111827] text-white'
-                            : 'bg-[#F4F4F6] text-[#111827]'
+                      <RefreshCw className={`w-3 h-3 ${bridgeBusy ? 'animate-spin' : ''}`} />
+                      Sync
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={inboxQuery}
+                      onChange={(e) => setInboxQuery(e.target.value)}
+                      placeholder="Search chats…"
+                      className="w-full h-9 pl-8 pr-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FA] text-sm sm:text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:bg-white focus:outline-none focus:border-[#111827]"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'read_write', label: 'Read & write' },
+                        { id: 'read_only', label: 'Read only' },
+                        { id: 'blocked', label: 'Blocked' },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setInboxPermFilter(f.id)}
+                        className={`px-2 py-1 rounded-md text-[11px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          inboxPermFilter === f.id
+                            ? 'bg-[#111827] text-white font-medium'
+                            : 'bg-[#F4F4F6] text-[#6B7280] hover:text-[#111827]'
                         }`}
                       >
-                        {item.text}
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-[#F4F4F6] min-w-0">
+                  {filteredInboxChats.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-[#6B7280]">
+                      No WhatsApp chats match your filter.
+                    </div>
+                  ) : (
+                    [...filteredInboxChats]
+                      .sort((a, b) => {
+                        const aSelf = a.name.toLowerCase().includes('(you)') ? 1 : 0;
+                        const bSelf = b.name.toLowerCase().includes('(you)') ? 1 : 0;
+                        return bSelf - aSelf;
+                      })
+                      .map((chat) => {
+                        const active = selectedInboxChat?.id === chat.id;
+                        const isSelf = chat.name.toLowerCase().includes('(you)');
+                        return (
+                          <button
+                            key={chat.id}
+                            type="button"
+                            onClick={() => {
+                              setInboxChatId(chat.id);
+                              setMobileInboxPane('thread');
+                            }}
+                            className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
+                              active ? 'bg-[#F4F4F6]' : 'hover:bg-[#F8F9FA]'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              {renderChatAvatar(chat, 'w-9 h-9 mt-0.5')}
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[13px] font-medium text-[#111827] truncate flex items-center gap-1.5">
+                                    {isSelf && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111827] text-white font-medium shrink-0">
+                                        Pinned
+                                      </span>
+                                    )}
+                                    <span className="truncate">{chat.name}</span>
+                                  </span>
+                                  <span className="text-[11px] text-[#9CA3AF] shrink-0">
+                                    {formatShortTime(chat.lastTimestamp)}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-[#6B7280] truncate mt-0.5">
+                                  {chat.lastMessage || 'No messages'}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-2">
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#111827] font-medium">
+                                {triageLabel(chat.triage)}
+                              </span>
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full ${
+                                  chat.permission === 'blocked'
+                                    ? 'bg-red-50 text-[#DC2626]'
+                                    : 'bg-[#F4F4F6] text-[#6B7280]'
+                                }`}
+                              >
+                                {permissionLabel(chat.permission)}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                  )}
+                </div>
+              </section>
+
+              {/* Thread View */}
+              <section
+                className={`${
+                  mobileInboxPane === 'thread' ? 'flex' : 'hidden'
+                } lg:flex flex-1 w-full min-w-0 bg-white flex-col min-h-0`}
+              >
+                {selectedInboxChat ? (
+                  <>
+                    <div className="px-3 sm:px-6 py-2.5 min-h-[56px] border-b border-[#E5E7EB] flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => setMobileInboxPane('list')}
+                          aria-label="Back to Inbox"
+                          className="lg:hidden h-8 w-8 rounded-lg border border-[#E5E7EB] bg-white text-[#111827] hover:bg-[#F8F9FA] flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                        </button>
+                        {renderChatAvatar(selectedInboxChat, 'w-8 h-8')}
+                        <div className="min-w-0 flex-1">
+                          <h2 className="text-sm font-semibold text-[#111827] truncate">
+                            {selectedInboxChat.name}
+                          </h2>
+                          <p className="text-[11px] text-[#6B7280] truncate">
+                            {selectedInboxChat.isGroup
+                              ? selectedInboxChat.participants?.length
+                                ? selectedInboxChat.participants.slice(0, 6).join(', ')
+                                : 'WhatsApp Group'
+                              : selectedInboxChat.phone
+                                ? `+${selectedInboxChat.phone}`
+                                : 'WhatsApp chat'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                        <select
+                          value={selectedInboxChat.permission}
+                          onChange={(e) =>
+                            mutateWorkspace(
+                              {
+                                action: 'set_chat_permission',
+                                chatId: selectedInboxChat.id,
+                                permission: e.target.value as ChatPermission,
+                              },
+                              (prev) => ({
+                                ...prev,
+                                chats: prev.chats.map((c) =>
+                                  c.id === selectedInboxChat.id
+                                    ? { ...c, permission: e.target.value as ChatPermission }
+                                    : c
+                                ),
+                              }),
+                              'Chat permission updated'
+                            )
+                          }
+                          className="hidden sm:block h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
+                        >
+                          <option value="read_write">Read & write</option>
+                          <option value="read_only">Read only</option>
+                          <option value="blocked">Blocked</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setMobileInboxPane('assistant')}
+                          className="lg:hidden h-8 px-2.5 rounded-lg bg-[#111827] text-white text-xs font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Ask Qone</span>
+                        </button>
                       </div>
                     </div>
-                  ))
-                )}
-              </div>
 
-              <form
-                onSubmit={(e) => {
-                  if (selectedInboxChat) {
-                    setSelectedChatId(selectedInboxChat.id);
-                  }
-                  handleAssistantSend(e);
-                }}
-                className="p-3 border-t border-[#E5E7EB] flex items-center gap-2"
+                    <div
+                      ref={inboxThreadRef}
+                      className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 space-y-3 bg-[#FAFAFB] min-w-0"
+                    >
+                      {selectedInboxChat.messages.map((m) => (
+                        <div
+                          key={m.id}
+                          className={`flex items-end gap-2 ${m.direction === 'outbound' ? 'justify-end' : 'justify-start'}`}
+                        >
+                          {m.direction !== 'outbound' && (selectedInboxChat.isGroup || m.senderName) && (
+                            m.senderAvatarUrl ? (
+                              <img
+                                src={m.senderAvatarUrl}
+                                alt={m.senderName || 'Sender'}
+                                referrerPolicy="no-referrer"
+                                className="w-7 h-7 rounded-full object-cover shrink-0 border border-[#E5E7EB] mb-0.5"
+                              />
+                            ) : (
+                              <div className="w-7 h-7 rounded-full bg-[#E5E7EB] text-[#374151] text-[10px] font-semibold flex items-center justify-center shrink-0 mb-0.5">
+                                {getInitials(m.senderName || selectedInboxChat.name)}
+                              </div>
+                            )
+                          )}
+                          <div
+                            className={`max-w-[85%] sm:max-w-[70%] min-w-0 rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed break-words ${
+                              m.direction === 'outbound'
+                                ? 'bg-[#111827] text-white'
+                                : 'bg-white border border-[#E5E7EB] text-[#111827]'
+                            }`}
+                          >
+                            {m.direction !== 'outbound' && m.senderName && (
+                              <div className="flex items-center justify-between gap-3 mb-1">
+                                <span className={`text-[11px] font-semibold truncate ${senderNameColor(m.senderName)}`}>
+                                  {m.senderName}
+                                </span>
+                                {m.senderPhone && (
+                                  <span className="text-[10px] text-[#9CA3AF] shrink-0">
+                                    +{m.senderPhone}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {renderMessageMedia(m, m.direction === 'outbound')}
+                            <p className="whitespace-pre-wrap break-words">
+                              {renderWhatsAppFormattedText(m.body, m.direction === 'outbound')}
+                            </p>
+                            <div
+                              className={`text-[10px] mt-1 text-right ${
+                                m.direction === 'outbound' ? 'text-white/60' : 'text-[#9CA3AF]'
+                              }`}
+                            >
+                              {formatMessageDateTime(m.timestamp)}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSendReply(selectedInboxChat, inboxReply, () => setInboxReply(''));
+                      }}
+                      className="p-2.5 sm:p-4 border-t border-[#E5E7EB] bg-white flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0"
+                    >
+                      <input
+                        type="text"
+                        value={inboxReply}
+                        onChange={(e) => setInboxReply(e.target.value)}
+                        placeholder={`Message ${selectedInboxChat.name}…`}
+                        className="flex-1 min-w-0 h-10 px-3 sm:px-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-base sm:text-sm focus:bg-white focus:outline-none focus:border-[#111827]"
+                      />
+                      <button
+                        type="button"
+                        disabled={polishingDraft || !inboxReply.trim()}
+                        onClick={() => handlePolishDraft(inboxReply, selectedInboxChat, setInboxReply)}
+                        title="Polish draft with AI"
+                        aria-label="Polish draft with AI"
+                        className="h-10 px-2.5 sm:px-3 rounded-xl border border-[#E5E7EB] bg-white text-[#111827] text-xs font-medium hover:bg-[#F8F9FA] disabled:opacity-40 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${polishingDraft ? 'animate-pulse' : ''}`} />
+                        <span className="hidden sm:inline">Polish</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={sendingReply || !inboxReply.trim()}
+                        className="h-10 px-3 sm:px-4 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-40 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Send</span>
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-[#6B7280] px-6 text-center">
+                    <span>Select a chat from the inbox to inspect its thread.</span>
+                    <button
+                      type="button"
+                      onClick={() => setMobileInboxPane('list')}
+                      className="lg:hidden h-9 px-4 rounded-xl bg-[#111827] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back to Inbox
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {/* Right Pane in Inbox: OPEN MATTERS + Contextual Qone Assistant */}
+              <aside
+                className={`${
+                  mobileInboxPane === 'assistant' ? 'flex' : 'hidden'
+                } lg:flex w-full lg:w-[340px] shrink-0 lg:border-l border-[#E5E7EB] bg-white flex-col min-h-0 min-w-0`}
               >
-                <input
-                  type="text"
-                  value={assistantInput}
-                  onChange={(e) => setAssistantInput(e.target.value)}
-                  placeholder="Tell Qone what to do…"
-                  className="flex-1 h-9 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-xs focus:bg-white focus:outline-none focus:border-[#111827]"
-                />
-                <button
-                  type="submit"
-                  disabled={assistantBusy || !assistantInput.trim()}
-                  className="h-9 w-9 rounded-xl bg-[#111827] text-white flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0"
-                >
-                  {assistantBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <div className="h-14 px-3 sm:px-4 border-b border-[#E5E7EB] flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileInboxPane('thread')}
+                      className="lg:hidden h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Chat</span>
+                    </button>
+                    <span className="hidden lg:inline-block w-2 h-2 rounded-full bg-[#10B981] shrink-0" />
+                    <span className="text-xs font-semibold text-[#111827] truncate">
+                      Qone Assistant
+                    </span>
+                  </div>
+                  <span className="text-[10px] uppercase tracking-wider text-[#6B7280] shrink-0">
+                    {selectedInboxChat ? 'Chat-scoped' : 'Ready'}
+                  </span>
+                </div>
+
+                {/* OPEN MATTERS */}
+                <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#FAFAFB] shrink-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] mb-2">
+                    Open Matters
+                  </p>
+                  {selectedInboxChat ? (
+                    <div className="p-2.5 rounded-xl bg-white border border-[#E5E7EB]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            selectedInboxChat.triage === 'needs_you'
+                              ? 'bg-rose-500'
+                              : selectedInboxChat.triage === 'waiting'
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                        />
+                        <span className="text-xs font-medium text-[#111827] truncate">
+                          {triageLabel(selectedInboxChat.triage)} · {selectedInboxChat.name}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6B7280] mt-1 line-clamp-2 break-words">
+                        {selectedInboxChat.commitmentNote ||
+                          selectedInboxChat.lastMessage ||
+                          'No open commitments detected.'}
+                      </p>
+                    </div>
                   ) : (
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <p className="text-[11px] text-[#9CA3AF]">Select a chat to view open matters.</p>
                   )}
-                </button>
-              </form>
-            </aside>
+                </div>
+
+                {/* Assistant Thread */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3">
+                  {agentHistory.length === 0 ? (
+                    <div className="py-10 text-center px-3">
+                      <p className="text-xs font-medium text-[#111827]">
+                        Tell Qone what to do about this chat, or ask anything.
+                      </p>
+                      <p className="text-[11px] text-[#6B7280] mt-1">
+                        Summarize history, draft a reply, check Gmail/Sheets, or search across all 342 chats.
+                      </p>
+                    </div>
+                  ) : (
+                    agentHistory.slice(-14).map((item, idx) => (
+                      <div
+                        key={`${item.time}-${idx}`}
+                        className={`flex ${item.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div
+                          className={`max-w-[90%] min-w-0 rounded-2xl px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                            item.role === 'user'
+                              ? 'bg-[#111827] text-white'
+                              : 'bg-[#F4F4F6] text-[#111827]'
+                          }`}
+                        >
+                          {renderWhatsAppFormattedText(item.text, item.role === 'user')}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    if (selectedInboxChat) {
+                      setSelectedChatId(selectedInboxChat.id);
+                    }
+                    handleAssistantSend(e);
+                  }}
+                  className="p-2.5 sm:p-3 border-t border-[#E5E7EB] flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => androidBridge.triggerVoiceInput()}
+                    aria-label="Voice input for Qone Assistant"
+                    title="Speak to Qone"
+                    className="h-10 w-10 rounded-xl border border-[#E5E7EB] bg-white text-emerald-600 hover:bg-emerald-50 active:scale-95 transition-all flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Mic className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="text"
+                    value={assistantInput}
+                    onChange={(e) => setAssistantInput(e.target.value)}
+                    placeholder="Tell Qone what to do…"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FA] text-base sm:text-sm focus:bg-white focus:outline-none focus:border-[#111827]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={assistantBusy || !assistantInput.trim()}
+                    aria-label="Send to Qone Assistant"
+                    className="h-10 w-10 rounded-xl bg-[#111827] text-white flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    {assistantBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ArrowRight className="w-4 h-4" />
+                    )}
+                  </button>
+                </form>
+              </aside>
             </div>
           </div>
         )}
 
         {/* TAB 3: WORK (MISSIONS + AUTOMATIONS + BRIEFINGS) */}
         {!showOnboardingGate && activeTab === 'work' && (
-          <div className="flex-1 overflow-y-auto bg-white pb-20 md:pb-0">
-            <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-8">
+          <div className="flex-1 overflow-y-auto bg-white min-w-0">
+            <div className="max-w-4xl mx-auto px-4 sm:px-8 py-5 sm:py-8 pb-24 md:pb-8 space-y-8 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
+                <div className="min-w-0">
                   <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">Work</h1>
                   <p className="text-sm text-[#6B7280] mt-0.5">
                     Cross-day commitments, Watch-and-Act rules, Calendar slots, autonomous missions, and briefings.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setAutomationModalOpen(true)}
@@ -3003,7 +3356,7 @@ export default function Q1App() {
 
               {/* Group 5: Watch-and-Act Event Rules */}
               <section className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-2">
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
                       Watch-and-Act Rules
@@ -3043,7 +3396,7 @@ export default function Q1App() {
 
               {/* Group 6: Upcoming Reminders & Scheduled Messages */}
               <section className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-2">
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
                       Reminders &amp; Scheduled Sends
@@ -3100,7 +3453,7 @@ export default function Q1App() {
 
               {/* Group 7: Sales AI Stack — Meeting & Call Context Vault */}
               <section className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-2">
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
                       Meeting &amp; Call Context Vault
@@ -3154,10 +3507,10 @@ export default function Q1App() {
 
         {/* TAB 4: APPS */}
         {!showOnboardingGate && activeTab === 'apps' && (
-          <div className="flex-1 overflow-y-auto bg-white">
-            <div className="max-w-5xl mx-auto px-8 py-8 space-y-6">
-              <div className="flex items-center justify-between gap-4">
-                <div>
+          <div className="flex-1 overflow-y-auto bg-white min-w-0">
+            <div className="max-w-5xl mx-auto px-4 py-5 sm:px-8 sm:py-8 pb-20 md:pb-8 space-y-6 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
                   <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">Apps</h1>
                   <p className="text-sm text-[#6B7280] mt-0.5">
                     Connect Google Workspace, CRM tools, or custom MCP servers for your assistant.
@@ -3166,7 +3519,7 @@ export default function Q1App() {
                 <button
                   type="button"
                   onClick={() => setCustomAppOpen((v) => !v)}
-                  className="h-9 px-3.5 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="h-9 px-3.5 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add a custom app
@@ -3255,7 +3608,7 @@ export default function Q1App() {
                         {app.description}
                       </p>
                       {app.endpointUrl && (
-                        <p className="text-[11px] font-mono text-[#6B7280] mt-2 truncate">
+                        <p className="text-[11px] font-mono text-[#6B7280] mt-2 break-all">
                           {app.endpointUrl}
                         </p>
                       )}
@@ -3314,8 +3667,8 @@ export default function Q1App() {
 
         {/* TAB 5: MCP */}
         {!showOnboardingGate && activeTab === 'mcp' && (
-          <div className="flex-1 overflow-y-auto bg-white">
-            <div className="max-w-4xl mx-auto px-8 py-8 space-y-6">
+          <div className="flex-1 overflow-y-auto bg-white min-w-0">
+            <div className="max-w-4xl mx-auto px-4 py-5 sm:px-8 sm:py-8 pb-20 md:pb-8 space-y-6 min-w-0">
               <div>
                 <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">MCP</h1>
                 <p className="text-sm text-[#6B7280] mt-0.5">
@@ -3324,13 +3677,13 @@ export default function Q1App() {
               </div>
 
               {/* Endpoint Box */}
-              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8F9FA] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
+              <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8F9FA] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+                <div className="min-w-0">
                   <span className="text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
                     Qone MCP Endpoint
                   </span>
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-[#111827] text-white">
+                  <div className="mt-1 flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-[#111827] text-white shrink-0">
                       POST
                     </span>
                     <code className="text-xs font-mono text-[#111827] break-all">
@@ -3495,11 +3848,37 @@ export default function Q1App() {
           </div>
         )}
 
-        {/* TAB 6: SETTINGS (250px SERIF SECONDARY SIDEBAR + 5 SUBPAGES) */}
+        {/* TAB 6: SETTINGS (MOBILE HORIZONTAL PILL BAR + DESKTOP 250px SIDEBAR) */}
         {activeTab === 'settings' && (
-          <div className="flex-1 flex min-h-0 overflow-hidden">
-            {/* 250px Secondary Sidebar */}
-            <aside className="w-[250px] shrink-0 border-r border-[#E5E7EB] bg-white p-5 flex flex-col">
+          <div className="flex-1 flex flex-col lg:flex-row min-h-0 min-w-0 overflow-hidden">
+            {/* Mobile Horizontal Pill Bar */}
+            <div className="lg:hidden shrink-0 bg-white border-b border-[#E5E7EB] px-3 py-2.5 space-y-2">
+              <h1 className="font-serif-heading text-[20px] leading-tight font-normal text-[#111827] px-1">
+                Settings
+              </h1>
+              <nav className="overflow-x-auto flex items-center gap-1.5 pb-0.5">
+                {settingsNav.map((item) => {
+                  const active = settingsSubTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSettingsSubTab(item.id)}
+                      className={`px-3 py-1.5 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#111827] text-white font-medium'
+                          : 'bg-[#F4F4F6] text-[#4B5563] hover:text-[#111827]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            {/* Desktop 250px Secondary Sidebar */}
+            <aside className="hidden lg:flex w-[250px] shrink-0 border-r border-[#E5E7EB] bg-white p-5 flex-col">
               <h1 className="font-serif-heading text-[24px] font-normal text-[#111827] mb-5 px-2">
                 Settings
               </h1>
@@ -3525,8 +3904,8 @@ export default function Q1App() {
             </aside>
 
             {/* Settings Content */}
-            <div className="flex-1 overflow-y-auto bg-white px-10 py-8">
-              <div className="max-w-2xl space-y-8">
+            <div className="flex-1 overflow-y-auto bg-white px-4 py-5 sm:px-8 sm:py-8 lg:px-10 pb-20 md:pb-8 min-w-0">
+              <div className="max-w-2xl space-y-8 min-w-0">
                 {/* 1. PERSONALIZATION */}
                 {settingsSubTab === 'usage' && (
                   <div className="space-y-6">
@@ -3594,7 +3973,7 @@ export default function Q1App() {
                             {featureEntries.length === 0 ? (
                               <p className="text-xs text-[#6B7280]">No AI turns recorded yet today.</p>
                             ) : (
-                              <div className="grid grid-cols-2 gap-3">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 {featureEntries.map(([feat, count]) => (
                                   <div key={feat} className="rounded-lg bg-[#F8F9FA] px-3.5 py-2.5 flex items-center justify-between">
                                     <span className="text-xs font-medium text-[#374151] capitalize">
@@ -3956,11 +4335,11 @@ export default function Q1App() {
                       </p>
 
                       {chats.filter((c) => c.permission !== 'blocked').length > 0 && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                           <select
                             value={blockChatSelect}
                             onChange={(e) => setBlockChatSelect(e.target.value)}
-                            className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
+                            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#111827]"
                           >
                             <option value="">Select a chat to block…</option>
                             {chats
@@ -3992,7 +4371,7 @@ export default function Q1App() {
                               );
                               setBlockChatSelect('');
                             }}
-                            className="h-9 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium disabled:opacity-40 cursor-pointer"
+                            className="h-9 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium disabled:opacity-40 cursor-pointer shrink-0"
                           >
                             Block
                           </button>
@@ -4058,11 +4437,11 @@ export default function Q1App() {
                             key={`${rule}-${idx}`}
                             className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F8F9FA] border border-[#E5E7EB]"
                           >
-                            <span className="text-xs text-[#111827]">{rule}</span>
+                            <span className="text-xs text-[#111827] break-words min-w-0">{rule}</span>
                             <button
                               type="button"
                               onClick={() => handleRemoveHardRule(idx)}
-                              className="text-[#6B7280] hover:text-[#DC2626] p-0.5 cursor-pointer"
+                              className="text-[#6B7280] hover:text-[#DC2626] p-0.5 cursor-pointer shrink-0"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -4070,17 +4449,17 @@ export default function Q1App() {
                         ))}
                       </div>
 
-                      <form onSubmit={handleAddHardRule} className="flex items-center gap-2 pt-1">
+                      <form onSubmit={handleAddHardRule} className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
                         <input
                           type="text"
                           value={newHardRule}
                           onChange={(e) => setNewHardRule(e.target.value)}
                           placeholder="e.g. Never quote discounts above 10% without asking me"
-                          className="flex-1 h-9 px-3 rounded-lg border border-[#E5E7EB] text-xs focus:outline-none focus:border-[#111827]"
+                          className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-[#E5E7EB] text-xs focus:outline-none focus:border-[#111827]"
                         />
                         <button
                           type="submit"
-                          className="h-9 px-3.5 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] cursor-pointer"
+                          className="h-9 px-3.5 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] cursor-pointer shrink-0"
                         >
                           Add rule
                         </button>
@@ -4349,9 +4728,9 @@ export default function Q1App() {
                     </div>
 
                     {/* Qone Flow External Webhook (Wispr Flow / Otter / Fireflies / Tasker) */}
-                    <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
+                    <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 sm:p-5 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0">
                           <h3 className="text-sm font-semibold text-[#111827]">Qone Flow External Webhook (Wispr / Otter / Tasker)</h3>
                           <p className="text-xs text-[#6B7280]">
                             POST transcripts or call recordings from any external app straight into your Unified Context Vault.
@@ -4363,17 +4742,17 @@ export default function Q1App() {
                             await mutateWorkspace({ action: 'generate_flow_api_key' }, undefined, 'Generated new Qone Flow API Key');
                             await fetchWorkspace();
                           }}
-                          className="h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium cursor-pointer shrink-0"
+                          className="h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium cursor-pointer shrink-0 self-start sm:self-auto"
                         >
                           {workspace?.settings?.qoneFlowApiKey ? 'Regenerate Key' : 'Generate API Key'}
                         </button>
                       </div>
                       {workspace?.settings?.qoneFlowApiKey && (
-                        <div className="rounded-xl bg-[#F8F9FA] border border-[#E5E7EB] p-3 space-y-1.5">
+                        <div className="rounded-xl bg-[#F8F9FA] border border-[#E5E7EB] p-3 space-y-1.5 overflow-x-auto">
                           <div className="text-[11px] font-mono text-[#111827] break-all">
                             POST {typeof window !== 'undefined' ? window.location.origin : 'https://qone.agentarjun.tech'}/api/context/ingest?key={workspace.settings.qoneFlowApiKey}
                           </div>
-                          <div className="text-[11px] text-[#6B7280]">
+                          <div className="text-[11px] text-[#6B7280] break-all">
                             Body: <code className="font-mono">{`{"transcript": "...", "source": "gmeet", "clientName": "Acme"}`}</code>
                           </div>
                         </div>
@@ -4430,10 +4809,10 @@ export default function Q1App() {
                       })}
                     </div>
 
-                    <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 flex items-center justify-between gap-4">
-                      <div>
+                    <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
                         <div className="text-sm font-medium text-[#111827]">Referral Program — Give 1 Month, Get 1 Month</div>
-                        <div className="text-xs text-[#6B7280] mt-0.5">
+                        <div className="text-xs text-[#6B7280] mt-0.5 break-words">
                           Code: <code className="font-mono font-semibold text-[#111827]">{workspace?.billing?.referralCode || 'QONE-FOUNDER-2026'}</code> · {workspace?.billing?.referralsCount || 0} referrals · {workspace?.billing?.freeMonthsEarned || 0} free months earned
                         </div>
                       </div>
@@ -4446,7 +4825,7 @@ export default function Q1App() {
                             'Copied referral invite!'
                           )
                         }
-                        className="h-8 px-3 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        className="h-8 px-3 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
                       >
                         <Copy className="w-3.5 h-3.5" />
                         Copy Invite
@@ -4466,10 +4845,10 @@ export default function Q1App() {
                     </div>
 
                     <div className="rounded-2xl border border-[#E5E7EB] divide-y divide-[#E5E7EB]">
-                      <div className="p-4 flex items-center justify-between gap-4">
-                        <div>
+                      <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
                           <div className="text-xs text-[#6B7280]">Organization ID</div>
-                          <code className="text-xs font-mono text-[#111827] mt-0.5 block">
+                          <code className="text-xs font-mono text-[#111827] mt-0.5 block break-all">
                             {workspace?.settings?.orgId || 'org_Q1_default'}
                           </code>
                         </div>
@@ -4482,7 +4861,7 @@ export default function Q1App() {
                               'Copied Organization ID'
                             )
                           }
-                          className="h-8 px-3 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer"
+                          className="h-8 px-3 rounded-lg border border-[#E5E7EB] text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                         >
                           {copiedId === 'org-id' ? (
                             <Check className="w-3.5 h-3.5 text-[#10B981]" />
@@ -4493,7 +4872,7 @@ export default function Q1App() {
                         </button>
                       </div>
 
-                      <div className="p-4 flex items-center justify-between">
+                      <div className="p-4 flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <div className="text-xs text-[#6B7280]">Member since</div>
                           <div className="text-sm font-medium text-[#111827] mt-0.5">
@@ -4502,7 +4881,7 @@ export default function Q1App() {
                             )}
                           </div>
                         </div>
-                        <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-[#F4F4F6] text-[#111827]">
+                        <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-[#F4F4F6] text-[#111827] shrink-0">
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
                               bridge.waLoggedIn ? 'bg-[#10B981]' : 'bg-amber-400'
@@ -4512,8 +4891,8 @@ export default function Q1App() {
                         </span>
                       </div>
 
-                      <div className="p-4 flex items-center justify-between gap-3">
-                        <div>
+                      <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0">
                           <div className="text-sm font-medium text-[#111827]">
                             WhatsApp Connection
                           </div>
@@ -4521,7 +4900,7 @@ export default function Q1App() {
                             Reconnect your device or reset the local WhatsApp Web session.
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           <button
                             type="button"
                             onClick={() => {
@@ -4574,19 +4953,19 @@ export default function Q1App() {
                         <code className="font-mono font-semibold text-[#DC2626]">DELETE</code> below
                         to confirm.
                       </p>
-                      <div className="flex items-center gap-2 pt-1">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
                         <input
                           type="text"
                           value={deleteConfirm}
                           onChange={(e) => setDeleteConfirm(e.target.value)}
                           placeholder="Type DELETE"
-                          className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs font-mono text-[#111827] focus:outline-none focus:border-[#DC2626]"
+                          className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs font-mono text-[#111827] focus:outline-none focus:border-[#DC2626] w-full sm:w-auto"
                         />
                         <button
                           type="button"
                           disabled={deleteConfirm !== 'DELETE' || resettingWorkspace}
                           onClick={handleResetWorkspace}
-                          className="h-9 px-4 rounded-lg bg-[#DC2626] text-white text-xs font-medium hover:bg-red-700 disabled:opacity-40 cursor-pointer"
+                          className="h-9 px-4 rounded-lg bg-[#DC2626] text-white text-xs font-medium hover:bg-red-700 disabled:opacity-40 cursor-pointer shrink-0"
                         >
                           {resettingWorkspace ? 'Resetting…' : 'Reset workspace'}
                         </button>
@@ -4611,6 +4990,7 @@ export default function Q1App() {
             androidBridge.triggerVoiceInput();
           } else {
             setActiveTab('today');
+            setMobileTodayPane('assistant');
           }
         }}
       />
@@ -4828,7 +5208,9 @@ export default function Q1App() {
       {/* TOAST NOTIFICATION */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl border text-xs font-medium shadow-md flex items-center gap-2 ${
+          className={`fixed right-4 z-50 px-3.5 py-2 rounded-xl border text-xs font-medium shadow-md flex items-center gap-2 max-w-[calc(100vw-2rem)] ${
+            !androidBridge.isAndroidApp ? 'bottom-16 md:bottom-4' : 'bottom-4'
+          } ${
             toast.tone === 'error'
               ? 'bg-white border-red-200 text-[#DC2626]'
               : 'bg-[#111827] border-[#111827] text-white'

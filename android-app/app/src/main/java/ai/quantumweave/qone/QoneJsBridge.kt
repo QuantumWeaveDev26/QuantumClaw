@@ -8,6 +8,7 @@ class QoneJsBridge(
 
     interface HostCallbacks {
         fun onTriggerVoiceInput()
+        fun onSetVoiceFabVisible(visible: Boolean)
         fun onSetBiometricLock(enabled: Boolean): Boolean
         fun onIsBiometricLockEnabled(): Boolean
         fun onOpenExternalUrl(url: String)
@@ -32,6 +33,11 @@ class QoneJsBridge(
     @JavascriptInterface
     fun requestVoiceInput() {
         host.onTriggerVoiceInput()
+    }
+
+    @JavascriptInterface
+    fun setVoiceFabVisible(visible: Boolean) {
+        host.onSetVoiceFabVisible(visible)
     }
 
     @JavascriptInterface

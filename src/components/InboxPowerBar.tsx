@@ -84,13 +84,13 @@ export function InboxPowerBar({
     <div
       role="toolbar"
       aria-label="Inbox controls"
-      className="w-full min-w-0 bg-[#FAFAFA] border-b border-[#E5E7EB] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2"
+      className="w-full max-w-full min-w-0 shrink-0 bg-[#FAFAFA] border-b border-[#E5E7EB] px-3 sm:px-4 py-2 flex items-center md:justify-between gap-1.5 sm:gap-2 overflow-x-auto flex-nowrap md:flex-wrap"
     >
       {/* Left Cluster: Promo Shield + Opt-In Archived Toggle */}
-      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 shrink-0">
         <span
           title="Promotional & automated broadcast bots (e.g. JioMart, Bajaj, Star Health) are automatically filtered out of your active inbox."
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border whitespace-nowrap shrink-0 ${
             filteredPromosCount > 0
               ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
               : 'bg-white border-[#E5E7EB] text-[#6B7280]'
@@ -117,7 +117,7 @@ export function InboxPowerBar({
               ? 'Hide archived chats'
               : 'Archived chats stay hidden by default — click to view'
           }
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             showArchived
               ? 'bg-[#111827] border-[#111827] text-white'
               : 'bg-white border-[#E5E7EB] text-[#4B5563] hover:text-[#111827] hover:bg-[#F4F4F6]'
@@ -130,7 +130,7 @@ export function InboxPowerBar({
 
       {/* Right Cluster: Selected Thread Power Actions */}
       {selectedChat && (
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 shrink-0 border-l border-[#E5E7EB] pl-1.5 md:border-l-0 md:pl-0">
           <button
             type="button"
             aria-pressed={sendAsAssistant}
@@ -140,7 +140,7 @@ export function InboxPowerBar({
                 ? 'Active: outgoing AI drafts sign as "Qone, Naveen\'s assistant"'
                 : 'Off: outgoing AI drafts write in first-person voice'
             }
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               sendAsAssistant
                 ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                 : 'bg-white border-[#E5E7EB] text-[#4B5563] hover:text-[#111827] hover:bg-[#F4F4F6]'
@@ -163,7 +163,7 @@ export function InboxPowerBar({
             type="button"
             onClick={handleQuoteReply}
             title={`Draft a quote-reply to ${selectedChat.name}'s latest message`}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F4F4F6] whitespace-nowrap cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-medium text-[#111827] hover:bg-[#F4F4F6] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             <Reply className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
             <span>Quote-Reply</span>
@@ -178,7 +178,7 @@ export function InboxPowerBar({
                 ? 'Unsilence this thread so Qone monitors it again'
                 : 'Silence (/ignore) this thread to mute triage & proactive alerts'
             }
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors ${
               isSelectedIgnored
                 ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
                 : 'bg-white border-[#E5E7EB] text-[#4B5563] hover:text-red-700 hover:border-red-200 hover:bg-red-50/40'
