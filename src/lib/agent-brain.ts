@@ -6,7 +6,7 @@ import {
   WikiEntry,
 } from './types';
 import { isPromotionalChat } from './promo-filter';
-import { rankTopNeedsYou, validateAndSanitizeReply } from './wa-search';
+import { buildWhatsAppHistoryDigest, rankTopNeedsYou, validateAndSanitizeReply } from './wa-search';
 import { redactSecrets } from './secret-guard';
 import { browserCompleteHumanTakeover, getBrowserSessionStatus } from './cloud-browser';
 import {
@@ -32,7 +32,7 @@ import {
   normalizeWhatsAppPhone,
   type SendDispatchResult,
 } from './agent-tools';
-import { runAgenticLoop } from './agent-engine';
+import { getLastOpenAiFailureReason, runAgenticLoop } from './agent-engine';
 
 export { dispatchWhatsAppSend };
 export type { SendDispatchResult };
@@ -1542,14 +1542,77 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // Clean configuration prompt — NEVER dump raw WhatsApp chats!
+  // Deterministic Local Fallback for multi-month history / briefing / radar even when OpenAI credits are exhausted!
+  const openAiFail = getLastOpenAiFailureReason();
+  const isQuotaOut = Boolean(
+    openAiFail &&
+      (/credit_balance_exhausted|insufficient_quota|no\s+credits\s+remaining|billing/i.test(
+        `${openAiFail.code || ''} ${openAiFail.message || ''}`
+      ))
+  );
+
+  if (
+    /\b(past\s+\d+\s+(?:month|months|week|weeks|day|days)|last\s+\d+\s+(?:month|months|week|weeks|day|days)|history|october|november|december|conversations?\s+with|summarize\s+my\s+whatsapp)\b/i.test(
+      cleanPrompt
+    )
+  ) {
+    const daysMatch = cleanPrompt.match(/(\d+)\s*(month|months|week|weeks|day|days)/i);
+    let daysBack = 60;
+    if (daysMatch) {
+      const n = Number(daysMatch[1]) || 2;
+      const unit = daysMatch[2].toLowerCase();
+      daysBack = unit.startsWith('month') ? n * 31 : unit.startsWith('week') ? n * 7 : n;
+    }
+    const matchedChat = (state.chats || []).find(
+      (c) =>
+        !c.archived &&
+        c.name &&
+        c.name.length >= 3 &&
+        cleanPrompt.toLowerCase().includes(c.name.toLowerCase())
+    );
+    const digest = buildWhatsAppHistoryDigest(state, {
+      daysBack: Math.min(365, Math.max(7, daysBack)),
+      chatNameOrPhone: matchedChat?.name,
+      maxChats: matchedChat ? 1 : 8,
+    });
+    if (digest.chats.length > 0) {
+      const lines: string[] = [
+        `*WhatsApp History Digest* (${digest.dateRangeIst})`,
+        `Synced across *${digest.totalChatsInRange}* chat${digest.totalChatsInRange === 1 ? '' : 's'} (*${digest.totalMessagesInRange}* messages; oldest synced: ${digest.oldestSyncedOverallIst || 'N/A'}).`,
+        '',
+      ];
+      for (const ch of digest.chats.slice(0, matchedChat ? 1 : 5)) {
+        const monthlyStr = ch.monthlyCounts.map((mc) => `${mc.month}: ${mc.count}`).join(' · ');
+        lines.push(`*${ch.chatName}*${ch.isGroup ? ' [Group]' : ''} — ${ch.messagesInRange} msgs (${monthlyStr})`);
+        for (const ex of ch.keyExcerpts.slice(0, matchedChat ? 9 : 3)) {
+          const senderTag = ch.isGroup ? `${ex.senderName}: ` : ex.direction === 'outbound' ? 'You: ' : `${ch.chatName}: `;
+          lines.push(`• _${ex.timestampIst}_ — ${senderTag}${ex.body.slice(0, 140)}`);
+        }
+        lines.push('');
+      }
+      if (isQuotaOut) {
+        lines.push(
+          `_Note: OpenAI API credits are currently exhausted — top up at https://platform.openai.com/settings/organization/billing/ for full AI synthesis._`
+        );
+      }
+      return {
+        reply: validateAndSanitizeReply(lines.join('\n')),
+        provider: 'local',
+        mutated: false,
+      };
+    }
+  }
+
+  // Clean configuration / quota prompt — NEVER dump raw WhatsApp chats!
   return {
     reply: [
-      `*AI Engine Not Configured*`,
+      isQuotaOut ? `*OpenAI API Credits Exhausted*` : `*AI Engine Not Configured*`,
       '',
-      hasOpenAiKey
-        ? `I hit a temporary issue reaching OpenAI right now. Please try again in a moment.`
-        : `Please configure \`OPENAI_API_KEY\` (in Settings → Personalization or your server \`.env\`) to enable Qone's full WhatsApp, Gmail, Calendar, Drive, and Cloud Browser agent.`,
+      isQuotaOut
+        ? `Your OpenAI API key has \$0 credits remaining. Add credits at https://platform.openai.com/settings/organization/billing/ (or paste a fresh OpenAI / Gemini API key in Qone Settings → Personalization).`
+        : hasOpenAiKey
+          ? `I hit a temporary issue reaching OpenAI right now (${openAiFail?.code || openAiFail?.status || 'network'}). Please try again in a moment.`
+          : `Please configure \`OPENAI_API_KEY\` (in Settings → Personalization or your server \`.env\`) to enable Qone's full WhatsApp, Gmail, Calendar, Drive, and Cloud Browser agent.`,
       '',
       `Offline commands that still work right now: *morning briefing*, *radar*, *approve*, *reject*, *help*.`,
     ].join('\n'),

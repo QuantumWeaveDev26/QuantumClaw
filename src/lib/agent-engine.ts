@@ -16,6 +16,17 @@ const MAX_HISTORY_TURNS = 14;
 const MAX_TOOL_OUTPUT_CHARS = 20000;
 const OPENAI_TIMEOUT_MS = 55000;
 
+let lastOpenAiFailure: { code?: string; message?: string; status?: number; at: number } | null = null;
+
+export function getLastOpenAiFailureReason(): { code?: string; message?: string; status?: number } | null {
+  if (!lastOpenAiFailure || Date.now() - lastOpenAiFailure.at > 30_000) return null;
+  return {
+    code: lastOpenAiFailure.code,
+    message: lastOpenAiFailure.message,
+    status: lastOpenAiFailure.status,
+  };
+}
+
 export interface AgenticLoopResult {
   text: string;
   mutated: boolean;
@@ -346,6 +357,7 @@ async function callOpenAiChat(params: {
     if (!res.ok) {
       const code = String(data.error?.code || '').toLowerCase();
       const msg = String(data.error?.message || `OpenAI HTTP ${res.status}`);
+      lastOpenAiFailure = { code, message: msg, status: res.status, at: Date.now() };
       const shouldFallbackToMini =
         params.model !== 'gpt-4o-mini' &&
         (res.status === 404 ||
