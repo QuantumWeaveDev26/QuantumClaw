@@ -188,6 +188,12 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                 maybeShowAutopilotOnboardingSnackbar()
             }, 1400L)
         }
+
+        if (AutopilotBridgeImpl.isAutopilotFlavor()) {
+            binding.root.postDelayed({
+                AutopilotBridgeImpl.checkForAppUpdate(this, binding.rootContainer)
+            }, 3500L)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

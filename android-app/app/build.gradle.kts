@@ -61,8 +61,8 @@ android {
         create("autopilot") {
             dimension = "distribution"
             applicationId = "ai.quantumweave.qone.autopilot"
-            versionCode = 4
-            versionName = "1.3.0-autopilot"
+            versionCode = 5
+            versionName = "1.3.1-autopilot"
             buildConfigField("Boolean", "AUTOPILOT_ENABLED", "true")
             resValue("string", "app_name", "Qone Autopilot")
         }

@@ -23,9 +23,11 @@ function isInternalLoopbackRequest(req: NextRequest): boolean {
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Always allow public health, PWA manifest, Digital Asset Links, Service Worker, and legal pages
+  // Always allow public health, mobile version check, APK download, PWA manifest, Digital Asset Links, Service Worker, and legal pages
   if (
     pathname === '/api/health' ||
+    pathname === '/api/mobile/version' ||
+    pathname === '/qone-autopilot.apk' ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/sw.js' ||
     pathname.startsWith('/.well-known/') ||

@@ -2,10 +2,11 @@ package ai.quantumweave.qone
 
 import android.app.Activity
 import android.content.Context
+import android.view.View
 
 /**
  * Play Store flavor stub — 100% Google Play Policy compliant.
- * Contains ZERO AccessibilityService references or permissions.
+ * Contains ZERO AccessibilityService or self-update references or permissions.
  */
 object AutopilotBridgeImpl : AutopilotBridge {
 
@@ -19,5 +20,9 @@ object AutopilotBridgeImpl : AutopilotBridge {
 
     override fun triggerPollNow(context: Context) {
         // Intentional no-op on Google Play Store build
+    }
+
+    override fun checkForAppUpdate(activity: Activity, anchorView: View) {
+        // Intentional no-op on Google Play Store build (Google Play handles updates)
     }
 }
