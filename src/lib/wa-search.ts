@@ -2300,12 +2300,23 @@ export function validateAndSanitizeReply(reply: string, now?: Date): string {
   return cleanedLines
     .join('\n')
     .replace(/\*\*([^*\n]+?)\*\*/g, '*$1*')
+    // Strip broken custom-scheme markdown links like [Open RedBus](redbus://...) that fail in WhatsApp
+    .replace(
+      /\[([^\]\n]+)\]\(((?!https?:\/\/)[a-z][a-z0-9+.-]*:\/\/[^\s)]+)\)/gi,
+      ''
+    )
+    // Strip stray bare custom mobile deep-link schemes from WhatsApp text (not clickable in WhatsApp)
+    .replace(
+      /\b(?:redbus|abhibus|swiggy|zomato|grofers|blinkit|zepto|uber|olacabs|rapido|makemytrip|intent):\/\/[^\s)]+/gi,
+      ''
+    )
     // Convert markdown links [Label](https://...) into WhatsApp-clickable bare URLs
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => {
       const cleanLabel = String(label || '').trim();
       if (!cleanLabel || cleanLabel === url || /^https?:\/\//i.test(cleanLabel)) return url;
       return `${cleanLabel}: ${url}`;
     })
+    .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

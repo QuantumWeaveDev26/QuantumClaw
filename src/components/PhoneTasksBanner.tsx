@@ -35,12 +35,17 @@ const APP_META: Record<
   { label: string; Icon: React.ComponentType<{ className?: string }> }
 > = {
   redbus: { label: 'RedBus', Icon: Bus },
+  abhibus: { label: 'AbhiBus', Icon: Bus },
   swiggy: { label: 'Swiggy', Icon: Utensils },
   zomato: { label: 'Zomato', Icon: Utensils },
   blinkit: { label: 'Blinkit', Icon: ShoppingBag },
+  zepto: { label: 'Zepto', Icon: ShoppingBag },
   uber: { label: 'Uber', Icon: Car },
+  ola: { label: 'Ola', Icon: Car },
+  rapido: { label: 'Rapido', Icon: Car },
   amazon: { label: 'Amazon', Icon: Package },
   irctc: { label: 'IRCTC', Icon: TrainFront },
+  makemytrip: { label: 'MakeMyTrip', Icon: Bus },
   maps: { label: 'Maps', Icon: MapPin },
   upi: { label: 'UPI', Icon: IndianRupee },
   dialer: { label: 'Dialer', Icon: Phone },

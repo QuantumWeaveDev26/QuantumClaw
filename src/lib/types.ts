@@ -371,13 +371,71 @@ export interface LedgerEntry {
 
 export interface PhoneActionTask {
   id: string;
-  app: 'redbus' | 'swiggy' | 'zomato' | 'blinkit' | 'uber' | 'amazon' | 'irctc' | 'maps' | 'upi' | 'dialer' | 'web';
+  app:
+    | 'abhibus'
+    | 'redbus'
+    | 'swiggy'
+    | 'zomato'
+    | 'blinkit'
+    | 'zepto'
+    | 'uber'
+    | 'ola'
+    | 'rapido'
+    | 'amazon'
+    | 'irctc'
+    | 'makemytrip'
+    | 'maps'
+    | 'upi'
+    | 'dialer'
+    | 'web';
   title: string;
   description: string;
   deepLinkUrl: string;
   fallbackWebUrl: string;
   status: 'pending' | 'opened' | 'completed' | 'dismissed';
   createdAt: string;
+}
+
+export interface UserLocationSnapshot {
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+  area?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  address?: string;
+  source: 'android_gps' | 'web_gps' | 'manual';
+  updatedAt: string;
+}
+
+export interface PhoneUiNode {
+  index: number;
+  className?: string;
+  text?: string;
+  contentDesc?: string;
+  viewId?: string;
+  clickable?: boolean;
+  editable?: boolean;
+  scrollable?: boolean;
+  bounds?: { left: number; top: number; right: number; bottom: number };
+}
+
+export interface PhoneAutomationJob {
+  id: string;
+  app: string;
+  targetPackage: string;
+  goal: string;
+  status: 'queued' | 'running' | 'awaiting_payment' | 'completed' | 'failed' | 'cancelled';
+  stepCount: number;
+  maxSteps: number;
+  lastScreenSummary?: string;
+  lastActionNote?: string;
+  resultSummary?: string;
+  error?: string;
+  history: Array<{ step: number; action: string; detail: string; at: string }>;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CommuteBriefingRecord {
@@ -405,9 +463,11 @@ export interface ClawWorkspace {
   billing?: BillingProfile;
   mobileDevices?: MobileDeviceRecord[];
   mobilePrefs?: MobileAppPrefs;
+  lastKnownLocation?: UserLocationSnapshot;
   focusShield?: FocusShieldState;
   ledgerEntries?: LedgerEntry[];
   phoneTasks?: PhoneActionTask[];
+  phoneAutomationJobs?: PhoneAutomationJob[];
   latestCommuteBriefing?: CommuteBriefingRecord;
   preCallDossierSentEventIds?: string[];
   syncedMeetDriveFileIds?: string[];

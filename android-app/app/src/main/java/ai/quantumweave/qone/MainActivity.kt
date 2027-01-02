@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     private var pageLoadReady: Boolean = false
     private var isVoiceFabRequestedByWeb: Boolean = false
     private var isKeyboardCurrentlyVisible: Boolean = false
+    private var hasShownAutopilotSnackbarThisSession: Boolean = false
 
     @Volatile
     private var hasRegisteredDeviceThisLaunch: Boolean = false
@@ -93,6 +94,16 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     ) { granted ->
         if (granted) {
             QoneNotificationWorker.triggerImmediateSync(this)
+        }
+    }
+
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            syncLocationAndNotifyWeb(force = true)
         }
     }
 
@@ -168,6 +179,15 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         handleNotificationDeepLinkIntent(intent)
 
         requestNotificationPermissionIfNeeded()
+
+        if (AutopilotBridgeImpl.isAutopilotFlavor() &&
+            !AutopilotBridgeImpl.isAccessibilityEnabled(this) &&
+            !prefs.hasDismissedAutopilotPrompt
+        ) {
+            binding.root.postDelayed({
+                maybeShowAutopilotOnboardingSnackbar()
+            }, 1400L)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -323,6 +343,8 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                     updateChromeForUrl(url)
                     if (isTodayWorkspaceUrl(url)) {
                         maybeRegisterAndroidDevice()
+                        maybeSyncLocationOnTodayLoad()
+                        maybeNudgeAutopilotPoll()
                     }
                 }
 
@@ -343,6 +365,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                     updateChromeForUrl(url)
                     if (isTodayWorkspaceUrl(url)) {
                         maybeRegisterAndroidDevice()
+                        maybeSyncLocationOnTodayLoad()
                     }
                 }
             }
@@ -1325,6 +1348,134 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
 
     override fun onGetPendingSharedFileInfo(): String {
         return pendingSharedFileJson
+    }
+
+    override fun onRefreshLocation() {
+        runOnUiThread {
+            if (LocationSyncHelper.hasLocationPermission(this)) {
+                syncLocationAndNotifyWeb(force = true)
+            } else {
+                prefs.hasRequestedLocationPermission = true
+                suppressNextResumeLock = true
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+        }
+    }
+
+    override fun onIsAutopilotFlavor(): Boolean {
+        return AutopilotBridgeImpl.isAutopilotFlavor()
+    }
+
+    override fun onIsAutopilotEnabled(): Boolean {
+        return AutopilotBridgeImpl.isAccessibilityEnabled(this)
+    }
+
+    override fun onOpenAccessibilitySettings() {
+        runOnUiThread {
+            suppressNextResumeLock = true
+            AutopilotBridgeImpl.openAccessibilitySettings(this)
+        }
+    }
+
+    override fun onTriggerAutopilotPollNow() {
+        AutopilotBridgeImpl.triggerPollNow(this)
+    }
+
+    private fun hasValidQoneSessionCookie(): Boolean {
+        val cookieHeader = runCatching {
+            val cm = CookieManager.getInstance()
+            cm.getCookie(QoneConfig.BASE_URL) ?: cm.getCookie(QoneConfig.TODAY_URL)
+        }.getOrNull().orEmpty()
+
+        return cookieHeader.split(";")
+            .map { it.trim() }
+            .any { pair ->
+                pair.startsWith("${QoneConfig.SESSION_COOKIE_NAME}=") &&
+                    pair.substringAfter("=").isNotBlank()
+            }
+    }
+
+    private fun maybeSyncLocationOnTodayLoad() {
+        if (!hasValidQoneSessionCookie()) return
+
+        if (LocationSyncHelper.hasLocationPermission(this)) {
+            syncLocationAndNotifyWeb(force = false)
+        } else if (!prefs.hasRequestedLocationPermission) {
+            prefs.hasRequestedLocationPermission = true
+            suppressNextResumeLock = true
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    private fun syncLocationAndNotifyWeb(force: Boolean) {
+        LocationSyncHelper.syncLocation(this, force = force) { uploaded, payload ->
+            if (uploaded && payload != null) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        val js = """
+                            (function() {
+                              try {
+                                window.dispatchEvent(new CustomEvent('qone:location-updated', {
+                                  detail: $payload
+                                }));
+                              } catch (e) {}
+                            })();
+                        """.trimIndent()
+                        binding.qoneWebView.evaluateJavascript(js, null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun maybeNudgeAutopilotPoll() {
+        if (AutopilotBridgeImpl.isAutopilotFlavor() &&
+            AutopilotBridgeImpl.isAccessibilityEnabled(this) &&
+            hasValidQoneSessionCookie()
+        ) {
+            AutopilotBridgeImpl.triggerPollNow(this)
+        }
+    }
+
+    private fun maybeShowAutopilotOnboardingSnackbar() {
+        if (isFinishing || isDestroyed || isAppLocked) return
+        if (hasShownAutopilotSnackbarThisSession) return
+        if (!AutopilotBridgeImpl.isAutopilotFlavor()) return
+        if (AutopilotBridgeImpl.isAccessibilityEnabled(this)) return
+        if (prefs.hasDismissedAutopilotPrompt) return
+
+        hasShownAutopilotSnackbarThisSession = true
+
+        val snackbar = Snackbar.make(
+            binding.rootContainer,
+            "Enable Qone Phone Autopilot in Accessibility to control AbhiBus, Zomato & Swiggy hands-free",
+            Snackbar.LENGTH_INDEFINITE
+        ).setAction("Enable") {
+            prefs.hasDismissedAutopilotPrompt = true
+            suppressNextResumeLock = true
+            AutopilotBridgeImpl.openAccessibilitySettings(this)
+        }.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                if (event == DISMISS_EVENT_SWIPE || event == DISMISS_EVENT_ACTION) {
+                    prefs.hasDismissedAutopilotPrompt = true
+                }
+            }
+        })
+
+        if (binding.bottomNav.isVisible) {
+            snackbar.setAnchorView(binding.bottomNav)
+        }
+        snackbar.show()
     }
 
     private data class SharedFileInfo(

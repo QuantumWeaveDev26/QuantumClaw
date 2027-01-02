@@ -64,6 +64,11 @@ const VIEWPORT_H = 800;
 
 const EVERYDAY_APPS_PORTALS = [
   {
+    name: 'AbhiBus',
+    url: 'https://www.abhibus.com',
+    subtitle: 'Bus tickets & live tracking',
+  },
+  {
     name: 'RedBus',
     url: 'https://www.redbus.in',
     subtitle: 'Bus tickets & RedCare',

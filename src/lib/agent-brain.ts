@@ -37,7 +37,7 @@ import {
 import { buildRelationshipRadar } from './relationship-radar';
 import { buildPersonDossier } from './person-dossier';
 import { generateCommuteAudioBriefing } from './commute-briefing';
-import { getLastOpenAiFailureReason, runAgenticLoop } from './agent-engine';
+import { getLastOpenAiFailureReason, runAgenticLoop, sanitizeAgentReply } from './agent-engine';
 
 export { dispatchWhatsAppSend };
 export type { SendDispatchResult };
@@ -314,11 +314,11 @@ async function callFallbackLlm(
   for (const provider of order) {
     if (provider === 'gemini' && geminiKey) {
       const text = await callGemini(geminiKey, systemPrompt, redactSecrets(userPrompt));
-      if (text) return { text: validateAndSanitizeReply(text), provider: 'gemini' };
+      if (text) return { text: sanitizeAgentReply(text), provider: 'gemini' };
     }
     if (provider === 'sarvam' && sarvamKey) {
       const text = await callSarvam(sarvamKey, systemPrompt, redactSecrets(userPrompt));
-      if (text) return { text: validateAndSanitizeReply(text), provider: 'sarvam' };
+      if (text) return { text: sanitizeAgentReply(text), provider: 'sarvam' };
     }
   }
   return null;
@@ -344,7 +344,7 @@ async function callOptionalN8nRouter(
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as { ok?: boolean; reply?: string } | null;
     if (!data || data.ok === false || !data.reply?.trim()) return null;
-    return validateAndSanitizeReply(data.reply.trim());
+    return sanitizeAgentReply(data.reply.trim());
   } catch {
     return null;
   } finally {
@@ -617,13 +617,50 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
-  // 3a. Instant `/stop` & `/ignore` slash commands
+  // 3a. Instant `/stop phone`, `/stop` & `/ignore` slash commands
+  if (/^\/stop\s+(?:phone|autopilot)$/i.test(cleanPrompt)) {
+    let cancelledPhoneJobs = 0;
+    for (const job of state.phoneAutomationJobs || []) {
+      if (
+        job.status === 'queued' ||
+        job.status === 'running' ||
+        job.status === 'awaiting_payment'
+      ) {
+        job.status = 'cancelled';
+        job.lastActionNote = 'Cancelled via /stop phone';
+        job.updatedAt = now;
+        cancelledPhoneJobs++;
+      }
+    }
+    return {
+      reply:
+        cancelledPhoneJobs > 0
+          ? `*Stopped Phone Autopilot.* Cancelled ${cancelledPhoneJobs} active phone automation job${cancelledPhoneJobs === 1 ? '' : 's'} immediately.`
+          : '*Stopped Phone Autopilot.* No active phone automation jobs were queued or running.',
+      provider: 'local',
+      mutated: cancelledPhoneJobs > 0,
+    };
+  }
+
   if (/^\/stop$/i.test(cleanPrompt)) {
     const bStatus = getBrowserSessionStatus(userId);
     let stoppedTakeover = false;
     if (bStatus.awaitingHumanTakeover) {
       await browserCompleteHumanTakeover(userId).catch(() => {});
       stoppedTakeover = true;
+    }
+    let cancelledPhoneJobs = 0;
+    for (const job of state.phoneAutomationJobs || []) {
+      if (
+        job.status === 'queued' ||
+        job.status === 'running' ||
+        job.status === 'awaiting_payment'
+      ) {
+        job.status = 'cancelled';
+        job.lastActionNote = 'Cancelled via /stop';
+        job.updatedAt = now;
+        cancelledPhoneJobs++;
+      }
     }
     let clearedPending = 0;
     for (const a of state.approvals || []) {
@@ -633,17 +670,24 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         clearedPending++;
       }
     }
+    const nothingQueued = !stoppedTakeover && cancelledPhoneJobs === 0 && clearedPending === 0;
     return {
       reply: [
         '*Stopped.*',
         stoppedTakeover ? 'Cleared pending cloud browser takeover.' : '',
-        clearedPending > 0 ? `Discarded ${clearedPending} pending draft${clearedPending === 1 ? '' : 's'}.` : 'No pending drafts or active handovers were queued.',
+        cancelledPhoneJobs > 0
+          ? `Cancelled ${cancelledPhoneJobs} active phone automation job${cancelledPhoneJobs === 1 ? '' : 's'}.`
+          : '',
+        clearedPending > 0
+          ? `Discarded ${clearedPending} pending draft${clearedPending === 1 ? '' : 's'}.`
+          : '',
+        nothingQueued ? 'No pending drafts, active handovers, or phone automations were queued.' : '',
         'Ready whenever you need me.',
       ]
         .filter(Boolean)
         .join(' '),
       provider: 'local',
-      mutated: clearedPending > 0,
+      mutated: clearedPending > 0 || cancelledPhoneJobs > 0,
     };
   }
 
@@ -855,7 +899,7 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         '• *morning briefing* / *radar* — Top 5 priority replies, calendar & commitments',
         '• *approve* / *👍* or *reject* / *👎* — Send or discard the latest draft',
         '• *pause everything* / *resume sending* — Outbound send kill switch',
-        '• */stop* — Cancel current pending drafts / browser takeover instantly',
+        '• */stop* / */stop phone* — Cancel pending drafts, browser takeover & phone autopilot instantly',
         '• */ignore [Name]* — Silence a chat from Needs You & future nudges',
         '• */focus 1h Deep Work* / */focus off* — Focus Shield autopilot & catch-up digest',
         '• */brief audio* — 60-second spoken commute briefing',

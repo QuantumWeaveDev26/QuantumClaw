@@ -42,6 +42,8 @@ import { buildPersonDossier } from '../src/lib/person-dossier';
 import { generateNegotiationOptions } from '../src/lib/negotiation-copilot';
 import { generateCommuteAudioBriefing } from '../src/lib/commute-briefing';
 import { checkBookingOrOrderMultiSource } from '../src/lib/super-app-runner';
+import { isPaymentOrOtpScreen, resolveAndroidApp } from '../src/lib/phone-autopilot';
+import { isStrictlyReadOnlyQuestion, sanitizeAgentReply } from '../src/lib/agent-engine';
 import type { ClawWorkspace } from '../src/lib/types';
 
 // 1. Secret Redaction
@@ -1413,10 +1415,300 @@ async function verifyNewPerisclawTools() {
     assert(allToolNames.has(requiredNewTool), `Missing required new tool: ${requiredNewTool}`);
   }
 
+  // 26. GPS Location (get_user_current_location) + Phone Autopilot (AbhiBus/Zomato, status/cancel, /stop, payment safety stop)
+  assert(
+    isStrictlyReadOnlyQuestion('Present location') === true &&
+      isStrictlyReadOnlyQuestion('near me') === true &&
+      isStrictlyReadOnlyQuestion('Give me recommendations') === true &&
+      OUTBOUND_GUARDED_TOOLS.has('send_whatsapp_location'),
+    'Suite #26: "Present location" / "near me" / "Give me recommendations" must stay read-only and block send_whatsapp_location'
+  );
+  assert(
+    isStrictlyReadOnlyQuestion('Open AbhiBus on my phone') === false &&
+      isStrictlyReadOnlyQuestion('book it') === false &&
+      isStrictlyReadOnlyQuestion('order food on zomato') === false &&
+      isStrictlyReadOnlyQuestion('use phone autopilot') === false,
+    'Suite #26: Explicit Phone Autopilot / Super-App commands must be allowed'
+  );
+
+  // 26a. Fallback before GPS sync
+  mockWs.lastKnownLocation = undefined;
+  const locFallbackRes = await executeAgentTool(ctx, 'get_user_current_location', {});
+  const locFallbackData = JSON.parse(locFallbackRes.output);
+  assert(
+    locFallbackData.ok === true &&
+      locFallbackData.hasLiveGps === false &&
+      String(locFallbackData.hint || '').includes('Open Qone Android app'),
+    'Suite #26: get_user_current_location without live GPS must return helpful fallback & hint: ' +
+      locFallbackRes.output
+  );
+
+  // 26b. Synced OnePlus live GPS location
+  mockWs.lastKnownLocation = {
+    lat: 12.9716,
+    lng: 77.5946,
+    accuracyMeters: 12,
+    area: 'Indiranagar',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    postalCode: '560038',
+    address: '100 Feet Road, Indiranagar, Bengaluru 560038',
+    source: 'android_gps',
+    updatedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+  };
+  mockWs.mobileDevices = [
+    {
+      id: 'dev-oneplus-le2101',
+      platform: 'android',
+      deviceName: 'OnePlus LE2101',
+      appVersion: '1.2.0-autopilot',
+      registeredAt: nowIso,
+      lastSeenAt: nowIso,
+    },
+  ];
+  const locSyncedRes = await executeAgentTool(ctx, 'get_user_current_location', {});
+  const locSyncedData = JSON.parse(locSyncedRes.output);
+  assert(
+    locSyncedData.ok === true &&
+      locSyncedData.hasLiveGps === true &&
+      locSyncedData.location?.area === 'Indiranagar' &&
+      locSyncedData.location?.city === 'Bengaluru' &&
+      typeof locSyncedData.ageMinutes === 'number' &&
+      locSyncedData.ageMinutes >= 3 &&
+      locSyncedData.ageMinutes <= 6,
+    'Suite #26: get_user_current_location must return synced OnePlus GPS area/city/ageMinutes: ' +
+      locSyncedRes.output
+  );
+
+  // 26c. Queue AbhiBus & Zomato Phone Autopilot jobs
+  const abhiJobRes = await executeAgentTool(ctx, 'run_phone_app_automation', {
+    app: 'AbhiBus',
+    goal: 'Search non-AC buses from Bengaluru Majestic to Puttur tonight and report fares',
+    maxSteps: 12,
+  });
+  const abhiJobData = JSON.parse(abhiJobRes.output);
+  assert(
+    abhiJobRes.mutated === true &&
+      abhiJobData.ok === true &&
+      abhiJobData.job?.app === 'abhibus' &&
+      abhiJobData.job?.targetPackage === 'com.app.abhibus' &&
+      abhiJobData.job?.status === 'queued' &&
+      abhiJobData.hasAutopilotDevice === true &&
+      abhiJobData.registeredAndroidDevices?.[0]?.deviceName === 'OnePlus LE2101',
+    'Suite #26: run_phone_app_automation(AbhiBus) must queue com.app.abhibus & detect OnePlus autopilot device: ' +
+      abhiJobRes.output
+  );
+
+  const zomatoJobRes = await executeAgentTool(ctx, 'run_phone_app_automation', {
+    app: 'Zomato',
+    goal: 'Find top-rated Donne Biryani near Indiranagar Bengaluru and list options',
+  });
+  const zomatoJobData = JSON.parse(zomatoJobRes.output);
+  assert(
+    zomatoJobRes.mutated === true &&
+      zomatoJobData.ok === true &&
+      zomatoJobData.job?.app === 'zomato' &&
+      zomatoJobData.job?.targetPackage === 'com.application.zomato' &&
+      zomatoJobData.job?.status === 'queued',
+    'Suite #26: run_phone_app_automation(Zomato) must queue com.application.zomato: ' +
+      zomatoJobRes.output
+  );
+
+  // 26d. Inspect status & cancel via get_phone_automation_status
+  const statusRes = await executeAgentTool(ctx, 'get_phone_automation_status', {
+    action: 'status',
+  });
+  const statusData = JSON.parse(statusRes.output);
+  assert(
+    statusData.ok === true &&
+      statusData.found === true &&
+      statusData.job?.targetPackage === 'com.application.zomato' &&
+      statusData.activeCount === 1,
+    'Suite #26: get_phone_automation_status(status) must return latest active Zomato job: ' +
+      statusRes.output
+  );
+
+  const cancelToolRes = await executeAgentTool(ctx, 'get_phone_automation_status', {
+    action: 'cancel',
+    jobId: zomatoJobData.job.id,
+  });
+  assert(
+    cancelToolRes.mutated === true && JSON.parse(cancelToolRes.output).cancelledCount === 1,
+    'Suite #26: get_phone_automation_status(cancel) must cancel active phone job'
+  );
+
+  // 26e. Instant /stop phone & /stop cancelling active phone automation jobs
+  const abhiJob2Res = await executeAgentTool(ctx, 'run_phone_app_automation', {
+    app: 'abhibus',
+    goal: 'Check Bengaluru to Puttur non-AC boarding Majestic',
+  });
+  const abhiJob2Id = JSON.parse(abhiJob2Res.output).job.id;
+  const abhiJob2Ref = mockWs.phoneAutomationJobs!.find((j) => j.id === abhiJob2Id)!;
+  abhiJob2Ref.status = 'running';
+
+  const stopPhoneSlash = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: '/stop phone',
+    userId: 'owner',
+    source: 'self_chat',
+  });
+  assert(
+    stopPhoneSlash.mutated === true &&
+      abhiJob2Ref.status === 'cancelled' &&
+      stopPhoneSlash.reply.includes('Stopped Phone Autopilot'),
+    'Suite #26: /stop phone must immediately cancel running phone automation job: ' +
+      stopPhoneSlash.reply
+  );
+
+  const zomatoJob2Res = await executeAgentTool(ctx, 'run_phone_app_automation', {
+    app: 'zomato',
+    goal: 'Search dosa near Indiranagar',
+  });
+  const zomatoJob2Id = JSON.parse(zomatoJob2Res.output).job.id;
+  const stopAllSlash = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: '/stop',
+    userId: 'owner',
+    source: 'self_chat',
+  });
+  const zomatoJob2Ref = mockWs.phoneAutomationJobs!.find((j) => j.id === zomatoJob2Id)!;
+  assert(
+    stopAllSlash.mutated === true &&
+      zomatoJob2Ref.status === 'cancelled' &&
+      stopAllSlash.reply.includes('*Stopped.*'),
+    'Suite #26: /stop must halt active phone automation jobs too: ' + stopAllSlash.reply
+  );
+
+  // 26f. isPaymentOrOtpScreen hard safety stop
+  assert(
+    isPaymentOrOtpScreen('com.phonepe.app', []).blocked === true &&
+      isPaymentOrOtpScreen('com.google.android.apps.nbu.paisa.user', []).blocked === true &&
+      isPaymentOrOtpScreen('com.app.abhibus', [
+        { index: 0, text: 'Proceed to Pay ₹750 via Razorpay' },
+      ]).blocked === true &&
+      isPaymentOrOtpScreen('com.application.zomato', [
+        { index: 0, text: 'Enter UPI PIN to Confirm and Pay' },
+      ]).blocked === true &&
+      isPaymentOrOtpScreen('com.app.abhibus', [
+        { index: 0, text: 'Enter OTP sent to your mobile' },
+      ]).blocked === true &&
+      isPaymentOrOtpScreen('com.app.abhibus', [
+        { index: 0, text: 'Bengaluru Majestic to Puttur Non-AC Sleeper Buses' },
+      ]).blocked === false,
+    'Suite #26: isPaymentOrOtpScreen must hard-stop UPI/Razorpay/Pay/OTP screens and allow normal search screens'
+  );
+
+  // 27. AbhiBus Booking Extraction Regression (Seat Number: 12A, abhibus != redbus, zero custom-scheme markdown links, 88+ tools)
+  mockWs.chats.push({
+    id: 'abhibus-wa-1',
+    name: 'AbhiBus',
+    phone: '918040112233',
+    isGroup: false,
+    permission: 'read_write',
+    archived: false,
+    isPromotional: true,
+    triage: 'later',
+    lastDirection: 'inbound',
+    lastMessage:
+      'AbhiBus Ticket Confirmed! Ticket Number: AB77665544 | Operator: Sugama Tourist | Seat Number: 12A | Departure Time: 10:15 PM | Boarding Point: Majestic Anand Rao Circle, Bengaluru | Driver Phone: +919845099887 | Fare: ₹750',
+    lastTimestamp: nowIso,
+    messages: [
+      {
+        id: 'ab-1',
+        direction: 'inbound',
+        body: 'AbhiBus Ticket Confirmed! Ticket Number: AB77665544 | Operator: Sugama Tourist | Seat Number: 12A | Departure Time: 10:15 PM | Boarding Point: Majestic Anand Rao Circle, Bengaluru | Driver Phone: +919845099887 | Fare: ₹750',
+        timestamp: nowIso,
+      },
+    ],
+  });
+
+  const abhibusCheck = await checkBookingOrOrderMultiSource(mockWs, {
+    app: 'abhibus',
+    query: 'Check abhi bus Bengaluru to Puttur boarding Majestic',
+  });
+  assert(
+    abhibusCheck.ok === true &&
+      abhibusCheck.app === 'abhibus' &&
+      abhibusCheck.foundInMessages === true &&
+      abhibusCheck.extractedDetails['Seat No'] === '12A' &&
+      abhibusCheck.extractedDetails['Seat No'] !== 'Number' &&
+      abhibusCheck.extractedDetails['PNR / Ticket ID'] === 'AB77665544' &&
+      abhibusCheck.extractedDetails['Boarding Point']?.includes('Majestic') &&
+      !abhibusCheck.portalUrl.toLowerCase().includes('redbus') &&
+      abhibusCheck.phoneTaskSuggestion.app === 'abhibus',
+    'Suite #27: AbhiBus extractor must resolve to abhibus (NOT redbus) & extract Seat No "12A" (NOT "Number"): ' +
+      JSON.stringify({
+        app: abhibusCheck.app,
+        portalUrl: abhibusCheck.portalUrl,
+        details: abhibusCheck.extractedDetails,
+        phoneTaskApp: abhibusCheck.phoneTaskSuggestion.app,
+      })
+  );
+
+  // Also verify AbhiBus resolves via resolveAndroidApp, prepare_super_app_order, and dispatch_phone_app_action without substituting RedBus
+  assert(
+    resolveAndroidApp('Check abhi bus Bengaluru to Puttur')?.key === 'abhibus',
+    'Suite #27: resolveAndroidApp must map "abhi bus" -> abhibus'
+  );
+  const abhiPrepRes = await executeAgentTool(ctx, 'prepare_super_app_order', {
+    app: 'abhibus',
+    query: 'Bengaluru Majestic to Puttur non AC',
+    openInCloudBrowser: false,
+    alsoQueuePhoneApp: true,
+  });
+  const abhiPrepData = JSON.parse(abhiPrepRes.output);
+  assert(
+    abhiPrepData.ok === true &&
+      abhiPrepData.app === 'abhibus' &&
+      !String(abhiPrepData.searchWebUrl || '').includes('redbus') &&
+      abhiPrepData.phoneTask?.app === 'abhibus',
+    'Suite #27: prepare_super_app_order(abhibus) must stay abhibus and never fall back to redbus: ' +
+      abhiPrepRes.output
+  );
+
+  // Verify zero broken custom-scheme markdown links like [Open RedBus](redbus://...) in both super-app summaries & agent replies
+  assert(
+    !abhibusCheck.summaryText.includes('](redbus://') &&
+      !abhibusCheck.summaryText.includes('](abhibus://') &&
+      !abhibusCheck.summaryText.includes('redbus://') &&
+      !abhibusCheck.summaryText.includes('abhibus://'),
+    'Suite #27: checkBookingOrOrderMultiSource summaryText must never contain custom-scheme markdown links: ' +
+      abhibusCheck.summaryText
+  );
+  const brokenSchemeReply = sanitizeAgentReply(
+    'Open [Open RedBus](redbus://search?q=puttur) or [Open AbhiBus](abhibus://search) or [AbhiBus](https://www.abhibus.com)',
+    monday
+  );
+  assert(
+    !brokenSchemeReply.includes('](redbus://') &&
+      !brokenSchemeReply.includes('](abhibus://') &&
+      !brokenSchemeReply.includes('redbus://') &&
+      !brokenSchemeReply.includes('abhibus://') &&
+      !brokenSchemeReply.includes('[Open RedBus]') &&
+      !brokenSchemeReply.includes('[Open AbhiBus]') &&
+      brokenSchemeReply.includes('https://www.abhibus.com'),
+    'Suite #27: Custom-scheme markdown links like [Open RedBus](redbus://...) must be stripped/sanitized: ' +
+      brokenSchemeReply
+  );
+
+  // Verify 88+ Tools Registered!
+  assert(
+    AGENT_TOOLS.length >= 88,
+    `Expected >= 88 agent tools registered, got ${AGENT_TOOLS.length}`
+  );
+  const allToolNames88 = new Set(AGENT_TOOLS.map((t) => t.function.name));
+  for (const requiredPhoneGpsTool of [
+    'get_user_current_location',
+    'run_phone_app_automation',
+    'get_phone_automation_status',
+  ]) {
+    assert(allToolNames88.has(requiredPhoneGpsTool), `Missing required tool: ${requiredPhoneGpsTool}`);
+  }
+
   mockWs.settings.googleOAuth = savedGoogleOAuth;
   if (savedKey) process.env.OPENAI_API_KEY = savedKey;
 
-  console.log(`ALL 25 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+  console.log(`ALL 27 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
 }
 
 verifyNewPerisclawTools().catch((err) => {

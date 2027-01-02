@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Qone</string>
+    <!-- app_name is supplied per productFlavor via resValue in app/build.gradle.kts -->
 
     <!-- Bottom Navigation -->
     <string name="nav_today">Today</string>

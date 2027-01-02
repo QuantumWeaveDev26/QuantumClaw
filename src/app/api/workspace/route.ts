@@ -14,6 +14,7 @@ import { buildPersonDossier } from '@/lib/person-dossier';
 import { generateNegotiationOptions } from '@/lib/negotiation-copilot';
 import { generateCommuteAudioBriefing } from '@/lib/commute-briefing';
 import { createPhoneActionTask } from '@/lib/super-app-runner';
+import { createPhoneAutomationJob } from '@/lib/phone-autopilot';
 import { disconnectGoogleAccount, findCalendarFreeSlots, sendGmailMessage } from '@/lib/google-workspace';
 import { getActiveExposedSecretWarnings, syncCrossDayCommitments } from '@/lib/commitment-tracker';
 import { isBusinessLeadAlertChat, isPromotionalChat } from '@/lib/promo-filter';
@@ -36,6 +37,7 @@ import {
   PhoneActionTask,
   TeamMemberRole,
   TriageBucket,
+  UserLocationSnapshot,
   VaultLogin,
   WatchRule,
   WikiEntry,
@@ -1577,6 +1579,160 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           task,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'create_phone_automation_job': {
+        const raw = (
+          body.job && typeof body.job === 'object' ? body.job : body
+        ) as {
+          app?: string;
+          goal?: string;
+          targetPackage?: string;
+          maxSteps?: number;
+        };
+        const goal = String(raw.goal || '').trim();
+        if (!goal) {
+          return NextResponse.json(
+            { ok: false, error: 'goal is required to create a phone automation job.' },
+            { status: 400 }
+          );
+        }
+        const app = String(raw.app || '').trim() || 'app';
+        const targetPackage =
+          typeof raw.targetPackage === 'string' && raw.targetPackage.trim()
+            ? raw.targetPackage.trim()
+            : undefined;
+        const maxSteps =
+          raw.maxSteps !== undefined && Number.isFinite(Number(raw.maxSteps))
+            ? Number(raw.maxSteps)
+            : undefined;
+
+        const job = createPhoneAutomationJob(state, {
+          app,
+          goal,
+          targetPackage,
+          maxSteps,
+        });
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          job,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'cancel_phone_automation_job': {
+        const jobId = String(body.jobId || body.id || '').trim();
+        const jobs = Array.isArray(state.phoneAutomationJobs) ? state.phoneAutomationJobs : [];
+        let cancelledCount = 0;
+
+        if (jobId) {
+          const target = jobs.find((j) => j.id === jobId);
+          if (!target) {
+            return NextResponse.json(
+              { ok: false, error: 'Phone automation job not found.' },
+              { status: 404 }
+            );
+          }
+          if (
+            target.status === 'queued' ||
+            target.status === 'running' ||
+            target.status === 'awaiting_payment'
+          ) {
+            target.status = 'cancelled';
+            target.lastActionNote = 'Cancelled from workspace';
+            target.updatedAt = now;
+            cancelledCount++;
+          }
+        } else {
+          for (const j of jobs) {
+            if (j && (j.status === 'queued' || j.status === 'running')) {
+              j.status = 'cancelled';
+              j.lastActionNote = 'Cancelled from workspace';
+              j.updatedAt = now;
+              cancelledCount++;
+            }
+          }
+        }
+
+        if (cancelledCount > 0) {
+          saveWorkspace(state, userId);
+        }
+        return NextResponse.json({
+          ok: true,
+          cancelledCount,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'update_location': {
+        const raw = (
+          body.location && typeof body.location === 'object' ? body.location : body
+        ) as Record<string, unknown>;
+        const rawLat = raw.lat;
+        const rawLng = raw.lng;
+        const lat =
+          rawLat !== undefined && rawLat !== null && rawLat !== '' ? Number(rawLat) : Number.NaN;
+        const lng =
+          rawLng !== undefined && rawLng !== null && rawLng !== '' ? Number(rawLng) : Number.NaN;
+
+        if (
+          !Number.isFinite(lat) ||
+          !Number.isFinite(lng) ||
+          lat < -90 ||
+          lat > 90 ||
+          lng < -180 ||
+          lng > 180
+        ) {
+          return NextResponse.json(
+            { ok: false, error: 'Valid numeric lat (-90..90) and lng (-180..180) are required.' },
+            { status: 400 }
+          );
+        }
+
+        const rawAcc = raw.accuracyMeters;
+        const accNum =
+          rawAcc !== undefined && rawAcc !== null && rawAcc !== '' ? Number(rawAcc) : Number.NaN;
+        const accuracyMeters = Number.isFinite(accNum) && accNum >= 0 ? accNum : undefined;
+
+        const rawSource = typeof raw.source === 'string' ? raw.source.trim() : '';
+        const source: UserLocationSnapshot['source'] =
+          rawSource === 'android_gps' || rawSource === 'web_gps' || rawSource === 'manual'
+            ? rawSource
+            : 'web_gps';
+
+        const cleanStr = (v: unknown, max: number) =>
+          typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+
+        const area = cleanStr(raw.area, 120);
+        const city = cleanStr(raw.city, 120);
+        const regionState = cleanStr(raw.state, 120);
+        const postalCode = cleanStr(raw.postalCode, 32);
+        const address = cleanStr(raw.address, 300);
+
+        const location: UserLocationSnapshot = {
+          lat,
+          lng,
+          ...(accuracyMeters !== undefined ? { accuracyMeters } : {}),
+          ...(area ? { area } : {}),
+          ...(city ? { city } : {}),
+          ...(regionState ? { state: regionState } : {}),
+          ...(postalCode ? { postalCode } : {}),
+          ...(address ? { address } : {}),
+          source,
+          updatedAt: now,
+        };
+
+        state.lastKnownLocation = location;
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          location,
           workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });

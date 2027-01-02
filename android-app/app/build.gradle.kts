@@ -39,11 +39,33 @@ android {
         applicationId = "ai.quantumweave.qone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         buildConfigField("String", "BASE_URL", "\"https://qone.agentarjun.tech\"")
+        buildConfigField("Boolean", "AUTOPILOT_ENABLED", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "distribution"
+
+    productFlavors {
+        create("playStore") {
+            dimension = "distribution"
+            applicationId = "ai.quantumweave.qone"
+            versionCode = 4
+            versionName = "1.3.0"
+            buildConfigField("Boolean", "AUTOPILOT_ENABLED", "false")
+            resValue("string", "app_name", "Qone")
+        }
+        create("autopilot") {
+            dimension = "distribution"
+            applicationId = "ai.quantumweave.qone.autopilot"
+            versionCode = 4
+            versionName = "1.3.0-autopilot"
+            buildConfigField("Boolean", "AUTOPILOT_ENABLED", "true")
+            resValue("string", "app_name", "Qone Autopilot")
+        }
     }
 
     signingConfigs {
@@ -87,6 +109,7 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+        resValues = true
     }
 
     packaging {

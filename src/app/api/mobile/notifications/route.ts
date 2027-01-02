@@ -4,6 +4,7 @@ import { getRequestUserId } from '@/lib/tenants';
 import { getActiveExposedSecretWarnings } from '@/lib/commitment-tracker';
 import { rankTopNeedsYou } from '@/lib/wa-search';
 import { redactSecrets } from '@/lib/secret-guard';
+import { resolveAndroidApp } from '@/lib/phone-autopilot';
 import { ApprovalDraft, MobileAppPrefs } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -81,6 +82,58 @@ export async function GET(req: NextRequest) {
     const notifyUrgentChats = prefs.notifyUrgentChats !== false;
 
     const notifications: MobileNotificationCard[] = [];
+
+    // 0. High-priority Phone Autopilot jobs (awaiting payment/OTP confirmation or newly queued)
+    const tenMinMs = 10 * 60 * 1000;
+    const sixtyMinMs = 60 * 60 * 1000;
+    const activePhoneJobs = (state.phoneAutomationJobs || [])
+      .filter((job) => {
+        if (!job) return false;
+        if (job.status === 'awaiting_payment') {
+          const ts = Date.parse(job.updatedAt || job.createdAt || '');
+          return Number.isNaN(ts) || nowMs - ts <= sixtyMinMs;
+        }
+        if (job.status === 'queued') {
+          const ts = Date.parse(job.createdAt || '');
+          return !Number.isNaN(ts) && nowMs - ts <= tenMinMs;
+        }
+        return false;
+      })
+      .slice(0, 3);
+
+    for (const job of activePhoneJobs) {
+      const resolved = resolveAndroidApp(job.app || job.targetPackage);
+      const appName = resolved?.name || job.app.toUpperCase();
+      if (job.status === 'awaiting_payment') {
+        notifications.push({
+          id: `pjob-${job.id}-pay`,
+          channel: 'phone_action',
+          title: `Tap Pay to Confirm — ${appName}`,
+          body: redactSecrets(job.resultSummary || job.goal || 'Paused before payment/OTP on your phone.')
+            .replace(/\s+/g, ' ')
+            .slice(0, 160),
+          ...(resolved?.webUrl ? { fallbackWebUrl: resolved.webUrl } : {}),
+          actionLabel: 'Review & Pay',
+          targetUrl: '/today?tab=work',
+          priority: 'high',
+          createdAt: job.updatedAt || job.createdAt || nowIso,
+        });
+      } else {
+        notifications.push({
+          id: `pjob-${job.id}-queued`,
+          channel: 'phone_action',
+          title: `Phone Autopilot Queued — ${appName}`,
+          body: redactSecrets(job.goal || `Running task on ${appName}`)
+            .replace(/\s+/g, ' ')
+            .slice(0, 160),
+          ...(resolved?.webUrl ? { fallbackWebUrl: resolved.webUrl } : {}),
+          actionLabel: `Open ${appName}`,
+          targetUrl: '/today?tab=work',
+          priority: 'high',
+          createdAt: job.createdAt || nowIso,
+        });
+      }
+    }
 
     // 0a. High-priority queued Phone App deep-link action cards (up to 3 pending)
     const pendingPhoneTasks = (state.phoneTasks || [])

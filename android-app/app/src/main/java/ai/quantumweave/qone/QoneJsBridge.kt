@@ -18,6 +18,11 @@ class QoneJsBridge(
         fun onSyncNotificationsNow()
         fun onWebTabChanged(tab: String)
         fun onGetPendingSharedFileInfo(): String
+        fun onRefreshLocation()
+        fun onIsAutopilotFlavor(): Boolean
+        fun onIsAutopilotEnabled(): Boolean
+        fun onOpenAccessibilitySettings()
+        fun onTriggerAutopilotPollNow()
     }
 
     @JavascriptInterface
@@ -109,5 +114,30 @@ class QoneJsBridge(
     @JavascriptInterface
     fun getPendingSharedFileInfo(): String {
         return host.onGetPendingSharedFileInfo()
+    }
+
+    @JavascriptInterface
+    fun refreshLocation() {
+        host.onRefreshLocation()
+    }
+
+    @JavascriptInterface
+    fun isAutopilotFlavor(): Boolean {
+        return host.onIsAutopilotFlavor()
+    }
+
+    @JavascriptInterface
+    fun isAutopilotEnabled(): Boolean {
+        return host.onIsAutopilotEnabled()
+    }
+
+    @JavascriptInterface
+    fun openAccessibilitySettings() {
+        host.onOpenAccessibilitySettings()
+    }
+
+    @JavascriptInterface
+    fun triggerAutopilotPollNow() {
+        host.onTriggerAutopilotPollNow()
     }
 }

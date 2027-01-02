@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autopilot_service_label">Qone Autopilot</string>
+    <string name="autopilot_service_description">Allows Qone Phone Autopilot to inspect on-screen UI elements and perform taps, typing, and scrolling in supported apps like AbhiBus, RedBus, Zomato, Swiggy, Blinkit, Uber, Rapido, and Amazon on your behalf. Never reads password fields and always stops before payment or OTP confirmation.</string>
+</resources>

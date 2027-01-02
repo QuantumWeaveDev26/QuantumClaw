@@ -8,6 +8,7 @@ object QoneConfig {
     const val TODAY_URL = "$BASE_URL/today"
     const val BROWSER_URL = "$BASE_URL/browser"
     const val NOTIFICATIONS_API_URL = "$BASE_URL/api/mobile/notifications"
+    const val LOCATION_API_URL = "$BASE_URL/api/mobile/location"
     const val USER_AGENT_TAG = "QoneAndroid/1.0"
     const val SESSION_COOKIE_NAME = "qclaw_session"
     const val CUSTOM_SCHEME = "qone"

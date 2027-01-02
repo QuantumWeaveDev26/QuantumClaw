@@ -109,7 +109,7 @@ interface NormalizedDossier {
 interface SuperAppOption {
   id: Extract<
     PhoneActionTask['app'],
-    'redbus' | 'swiggy' | 'zomato' | 'blinkit' | 'amazon' | 'irctc' | 'uber'
+    'abhibus' | 'redbus' | 'swiggy' | 'zomato' | 'blinkit' | 'amazon' | 'irctc' | 'uber'
   >;
   name: string;
   subtitle: string;
@@ -149,6 +149,15 @@ const LEDGER_CATEGORY_LABELS: Record<LedgerEntry['category'], string> = {
 };
 
 const SUPER_APPS: SuperAppOption[] = [
+  {
+    id: 'abhibus',
+    name: 'AbhiBus',
+    subtitle: 'Check / Book Bus',
+    placeholder: 'e.g. Bengaluru Majestic to Puttur non-AC sleeper on AbhiBus',
+    defaultQuery: 'Check my latest AbhiBus ticket & boarding point',
+    mode: 'booking_check',
+    Icon: Bus,
+  },
   {
     id: 'redbus',
     name: 'RedBus',
@@ -710,9 +719,10 @@ export function ExecutiveIntelligenceHub({
   const [dossierResult, setDossierResult] = useState<NormalizedDossier | null>(null);
 
   // Tab 6: Indian Super-Apps & Phone Actions state
-  const [selectedSuperAppId, setSelectedSuperAppId] = useState<SuperAppOption['id']>('redbus');
+  const [selectedSuperAppId, setSelectedSuperAppId] = useState<SuperAppOption['id']>('abhibus');
   const [superAppQuery, setSuperAppQuery] = useState<string>('');
   const [dispatchingPhoneTask, setDispatchingPhoneTask] = useState<boolean>(false);
+  const [runningAutopilotJob, setRunningAutopilotJob] = useState<boolean>(false);
   const [superAppNotice, setSuperAppNotice] = useState<{
     text: string;
     tone: 'success' | 'error';
@@ -1295,6 +1305,47 @@ export function ExecutiveIntelligenceHub({
       });
     } finally {
       setDispatchingPhoneTask(false);
+    }
+  };
+
+  const handleRunDirectPhoneAutopilot = async () => {
+    const goalText = superAppQuery.trim() || selectedSuperApp.defaultQuery;
+    setRunningAutopilotJob(true);
+    setSuperAppNotice(null);
+    try {
+      const res = await fetch('/api/workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create_phone_automation_job',
+          app: selectedSuperApp.id,
+          goal: goalText,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        workspace?: ClawWorkspace;
+        error?: string;
+      };
+      if (!res.ok || data.ok === false) {
+        setSuperAppNotice({
+          text: data.error || `Could not queue Phone Autopilot for ${selectedSuperApp.name}.`,
+          tone: 'error',
+        });
+        return;
+      }
+      setSuperAppNotice({
+        text: `Phone Autopilot queued for ${selectedSuperApp.name}! Your Android Autopilot app will launch it, execute the goal, and hard-stop before any UPI/OTP/payment screen.`,
+        tone: 'success',
+      });
+      onWorkspaceRefresh(data.workspace);
+    } catch {
+      setSuperAppNotice({
+        text: 'Network error starting Phone Autopilot.',
+        tone: 'error',
+      });
+    } finally {
+      setRunningAutopilotJob(false);
     }
   };
 
@@ -2865,9 +2916,25 @@ export function ExecutiveIntelligenceHub({
 
                 <button
                   type="button"
+                  disabled={runningAutopilotJob}
+                  onClick={() => void handleRunDirectPhoneAutopilot()}
+                  className="flex-1 h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {runningAutopilotJob ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-white shrink-0" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5 text-white shrink-0" />
+                  )}
+                  <span>
+                    {runningAutopilotJob ? 'Starting…' : 'Run Directly on Phone'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   disabled={dispatchingPhoneTask}
                   onClick={() => void handleLaunchOnPhone()}
-                  className="flex-1 h-9 px-3.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100/70 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                  className="h-9 px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100/70 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                 >
                   {dispatchingPhoneTask ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
@@ -2875,7 +2942,7 @@ export function ExecutiveIntelligenceHub({
                     <Smartphone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   )}
                   <span>
-                    {dispatchingPhoneTask ? 'Queueing…' : 'Launch on My Phone'}
+                    {dispatchingPhoneTask ? 'Queueing…' : 'Deep-Link'}
                   </span>
                 </button>
               </div>

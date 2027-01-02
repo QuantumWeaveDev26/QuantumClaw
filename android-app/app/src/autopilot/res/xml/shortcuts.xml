@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <shortcut
+        android:shortcutId="shortcut_briefing"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_briefing"
+        android:shortcutShortLabel="@string/shortcut_briefing_short"
+        android:shortcutLongLabel="@string/shortcut_briefing_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ai.quantumweave.qone.autopilot"
+            android:targetClass="ai.quantumweave.qone.MainActivity"
+            android:data="https://qone.agentarjun.tech/today?action=briefing" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_approvals"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_approvals"
+        android:shortcutShortLabel="@string/shortcut_approvals_short"
+        android:shortcutLongLabel="@string/shortcut_approvals_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ai.quantumweave.qone.autopilot"
+            android:targetClass="ai.quantumweave.qone.MainActivity"
+            android:data="https://qone.agentarjun.tech/today?tab=today&amp;section=approvals" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_browser"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_browser"
+        android:shortcutShortLabel="@string/shortcut_browser_short"
+        android:shortcutLongLabel="@string/shortcut_browser_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ai.quantumweave.qone.autopilot"
+            android:targetClass="ai.quantumweave.qone.MainActivity"
+            android:data="https://qone.agentarjun.tech/browser" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_ask"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ask"
+        android:shortcutShortLabel="@string/shortcut_ask_short"
+        android:shortcutLongLabel="@string/shortcut_ask_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ai.quantumweave.qone.autopilot"
+            android:targetClass="ai.quantumweave.qone.MainActivity"
+            android:data="https://qone.agentarjun.tech/today?action=ask" />
+    </shortcut>
+
+</shortcuts>

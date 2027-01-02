@@ -103,7 +103,30 @@ function formatIstShort(iso?: string): string {
   });
 }
 
-function isStrictlyReadOnlyQuestion(prompt: string): boolean {
+export function sanitizeAgentReply(raw: string, now?: Date): string {
+  let out = validateAndSanitizeReply(raw, now);
+  // Strip any custom-scheme markdown links like [Open RedBus](redbus://...) or [Open AbhiBus](abhibus://...)
+  // (WhatsApp breaks custom-scheme markdown links; preserve only clean bare https:// URLs)
+  out = out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
+    const cleanLabel = String(label || '').trim();
+    const cleanUrl = String(url || '').trim();
+    if (/^https?:\/\//i.test(cleanUrl)) {
+      if (!cleanLabel || cleanLabel === cleanUrl || /^https?:\/\//i.test(cleanLabel)) {
+        return cleanUrl;
+      }
+      return `${cleanLabel}: ${cleanUrl}`;
+    }
+    return cleanLabel;
+  });
+  // Strip bare custom-scheme URLs (redbus://, abhibus://, swiggy://, zomato://, intent://, etc.) while keeping http(s)://
+  out = out.replace(/\b(?!https?:\/\/)[a-z][a-z0-9+.-]{1,20}:\/\/[^\s<>()]+/gi, '');
+  return out
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function isStrictlyReadOnlyQuestion(prompt: string): boolean {
   const p = String(prompt || '').trim();
   // Meta-pings / short assistant test replies ("Reply with just: OK", "say ok") must NEVER unlock outbound tools!
   if (
@@ -113,13 +136,23 @@ function isStrictlyReadOnlyQuestion(prompt: string): boolean {
   ) {
     return true;
   }
-  // Explicit non-outbound executive/productivity commands (Super-Apps, Focus Shield, Commute Audio) should never be gated as plain read-only text questions
+  // Explicit non-outbound executive/productivity & Phone Autopilot commands (Super-Apps, Phone Autopilot, Focus Shield, Commute Audio)
   if (
-    /\b(order\s+.+\s+on\s+(?:swiggy|zomato|blinkit|amazon)|open\s+(?:redbus|swiggy|zomato|blinkit|amazon|irctc|makemytrip|uber|maps|upi)\b|(?:enable|turn\s+on|start|disable|turn\s+off|end)\s+focus\s+shield|generate\s+(?:my\s+)?commute\s+audio)\b/i.test(
+    /\b(order\s+.+\s+on\s+(?:swiggy|zomato|blinkit|zepto|amazon)|open\s+(?:abhibus|abhi\s+bus|redbus|swiggy|zomato|blinkit|zepto|amazon|irctc|makemytrip|uber|rapido|ola|maps|upi)\b|book\s+(?:it|this|that|a\s+(?:bus|ticket|cab|ride|flight|train))|use\s+phone\s+autopilot|run\s+phone\s+autopilot|phone\s+autopilot|(?:enable|turn\s+on|start|disable|turn\s+off|end)\s+focus\s+shield|generate\s+(?:my\s+)?commute\s+audio)\b/i.test(
       p
     )
   ) {
     return false;
+  }
+  // Location lookups & nearby recommendation prompts MUST remain read-only (blocking send_whatsapp_location!)
+  // unless the user explicitly asks to send/share a location pin TO another person/contact.
+  if (
+    !/\b(?:send|share)\s+(?:my\s+)?(?:current\s+|present\s+)?location(?:\s+pin)?\s+(?:to|with)\b/i.test(p) &&
+    /\b(present\s+location|current\s+location|my\s+location|where\s+am\s+i|near\s+me|nearby|give\s+me\s+recommendations?|recommendations?\s+near|suggest\s+(?:good\s+|best\s+)?(?:food|restaurants?|places?|buses?))\b/i.test(
+      p
+    )
+  ) {
+    return true;
   }
   const hasOutboundVerb =
     /\b(send|text|whatsapp|message\s+(?:to\s+)?[a-z0-9+]|draft|reply|forward|post\s+(?:a\s+)?(?:whatsapp\s+)?status|create\s+(?:a\s+)?(?:whatsapp\s+)?group|add\s+.+\s+to\s+group|remove\s+.+\s+from\s+group|email\s+[a-z0-9]|mail\s+[a-z0-9]|ask\s+(?:him|her|them)|tell\s+(?:him|her|them)|ping\s+[a-z]|poll|location\s+pin|event\s+card|rsvp|schedule\s+(?:a\s+)?(?:message|whatsapp)|batch\s+send|mass\s+send|change\s+(?:it|the\s+draft)|edit\s+(?:it|the\s+draft)|revise|rewrite|rephrase|instead|make\s+it)\b/i.test(
@@ -200,10 +233,25 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     .filter((w) => w.active)
     .map((w) => `${w.name} (${w.description})`);
 
+  const androidDevices = (state.mobileDevices || []).filter((d) => d.platform === 'android');
+  const locSnap = state.lastKnownLocation;
+  const locLabel = locSnap
+    ? [locSnap.area, locSnap.city, locSnap.postalCode].filter(Boolean).join(', ') ||
+      `${locSnap.lat.toFixed(4)}, ${locSnap.lng.toFixed(4)}`
+    : '';
+
   const connectedAppsBlock = [
     `- Google Workspace (Gmail, Calendar, Drive, Sheets, Contacts): ${
       googleConnected ? `CONNECTED (${googleEmail || 'linked account'})` : 'NOT CONNECTED (use get_google_connect_link if needed)'
     }`,
+    androidDevices.length > 0
+      ? `- Registered Android Phone(s): ${androidDevices
+          .map((d) => `${d.deviceName || 'Android'} (v${d.appVersion || '?'})`)
+          .join(', ')}`
+      : '- Registered Android Phone(s): none synced yet',
+    locSnap
+      ? `- Synced Phone GPS: ${locLabel} (updated ${formatIstShort(locSnap.updatedAt)} IST — still call get_user_current_location for exact details)`
+      : '- Synced Phone GPS: not synced yet (call get_user_current_location to check/infer)',
     otherConnectedApps.length > 0 ? `- Other Connected Apps: ${otherConnectedApps.join(', ')}` : '',
     registeredWorkflows.length > 0 ? `- Registered n8n Workflows: ${registeredWorkflows.join('; ')}` : '',
     `- Synced WhatsApp Chats: ${(state.chats || []).filter((c) => c.permission !== 'blocked' && !c.archived).length} | Saved Contacts: ${(state.contacts || []).length} | Active Missions: ${(state.missions || []).filter((m) => m.status === 'active' || m.status === 'waiting_reply').length}`,
@@ -261,6 +309,12 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `10. STRICT PROMO EXCLUSION & OPT-IN ARCHIVED CHATS: NEVER mention or include promotional/automated marketing chats (JioMart, Bajaj Finance, Star Health, bank/insurance/e-commerce/template blasts) in briefings, today summaries, or inbox updates. Keep \`includePromotional: false\` for general conversation searches (only set \`includePromotional: true\` when the user explicitly asks about a recharge, bill, bank transaction, or order). STRICTLY keep \`includeArchived: false\` on ALL WhatsApp tools UNLESS the user EXPLICITLY says "archived" or "archive" in their message — when they explicitly ask to check archived chats, immediately pass \`includeArchived: true\` (or \`filter: "archived"\`) and crawl them thoroughly!`,
     `11. WHATSAPP GROUPS — ALWAYS NAME EXACT SENDERS & TAG THEM NATIVELY: Whenever summarizing, listing, or answering about a WhatsApp **Group**, ALWAYS state the EXACT person (\`senderName\` + phone if available) who sent the message (e.g. "*Quantum Office Number* in *Tech team - Interns_Quantum weave [Group]*") — NEVER just say "the group sent it"! If \`list_recent_whatsapp_chats\` doesn't show the sender, call \`read_whatsapp_thread\` on that group to inspect \`messages\` (\`senderName\`, \`senderPhone\`, \`id\`) and \`participants\`. When drafting a message to a WhatsApp **Group**, pass the exact group name in \`targetNameOrPhone\` (groups are 100% supported — NEVER ask for a phone number for a group!), AND pass the person's phone or name in \`mentionPhones\` (plus \`quotedMessageId\` + \`quotedText\` when replying to their specific message) so WhatsApp natively @tags and quotes them in the group!`,
     `12. MULTI-WEEK & MULTI-MONTH CONVERSATION HISTORY (NEVER STOP AT THE LAST 2–3 DAYS!): Whenever the user asks about conversations from the past weeks or months (e.g. "past 2 months", "last 60 days", "what did we discuss in November", "full history with X"), NEVER rely on a 30-message recent slice! ALWAYS call \`get_whatsapp_history_digest\` (e.g. \`daysBack: 60\` or explicit \`dateFromIso\`/\`dateToIso\`, plus \`chatNameOrPhone\` when focused on one person/group) OR pass \`dateFromIso\` + \`limit: 200\` + \`fetchOlderHistory: true\` to \`read_whatsapp_thread\`, and clearly present findings chronologically across ALL months in the range!`,
+    `13. REAL LOCATION, REAL BUS/FOOD RESEARCH & PHONE AUTOPILOT (ZERO LAZY LINKS!):`,
+    `   - When user says *"present location"* / *"near me"*: ALWAYS call \`get_user_current_location\` FIRST, then call \`web_search\` (for top-rated Zomato/Swiggy restaurants or dishes near that exact neighborhood/city!) AND/OR \`run_phone_app_automation\` on \`zomato\`/\`swiggy\` — **NEVER call \`send_whatsapp_location\`!** (\`send_whatsapp_location\` is ONLY when the user explicitly says "send location pin to <contact>".)`,
+    `   - When user asks to **book a bus / check AbhiBus / RedBus / order food on Zomato/Swiggy**:`,
+    `     1. Match the EXACT app named (\`AbhiBus\` -> \`abhibus\`, NEVER substitute \`RedBus\`!).`,
+    `     2. NEVER print markdown links like \`[Open RedBus](redbus://...)\` or \`[Open AbhiBus](abhibus://...)\` (WhatsApp breaks custom-scheme markdown!).`,
+    `     3. Actually DO THE WORK: call \`run_phone_app_automation\` (to operate the real app directly on their phone — it ALWAYS hard-stops before any UPI/payment/OTP screen!) AND/OR \`web_search\` / \`browser_open_url\` to list REAL bus operators, departure times, & approximate fares (e.g. KSRTC, Sugama, Durgamba, VRL from Majestic to Puttur) OR real top-rated nearby restaurants — NEVER just dump a generic homepage link!`,
     '',
     `TOOL SELECTION QUICK GUIDE:`,
     `- "Who needs my reply?" / "morning brief" / "today's brief" / "radar" -> call \`get_ranked_needs_you\` (limit 5) + \`list_calendar_events\` (if Google connected) + \`search_workspace_knowledge\` (for reminders/missions). NEVER dump 200+ raw chats.`,
@@ -285,9 +339,11 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `- "How much did I spend this month?" / "Scan my UPI & WhatsApp receipts" / "Log expenses to Google Sheet" / "Add ₹500 expense" / "Upcoming Jio/subscription renewals?" -> call \`scan_expense_ledger\`, \`log_expense_to_sheet\`, \`add_manual_ledger_entry\`, or \`check_upcoming_renewals\`.`,
     `- "Generate my 60-second commute audio briefing" / "Send morning voice briefing" -> call \`generate_commute_audio_briefing\`.`,
     `- "Enable Focus Shield for 2 hours" / "Turn off Focus Shield and show catch-up" / "Focus Shield status" -> call \`manage_focus_shield\`.`,
-    `- "Check my RedBus bus ticket / IRCTC PNR / Amazon delivery / Swiggy order" -> call \`check_booking_or_order\` FIRST (scans transactional WhatsApp + Gmail in parallel for PNR, boarding point, seat, driver phone, ETA).`,
-    `- "Order biryani on Swiggy / Zomato / Blinkit / RedBus / Amazon / IRCTC / MakeMyTrip / Uber" -> call \`prepare_super_app_order\` (ALWAYS stops strictly before payment — never pays autonomously! Always hands over to ${liveBrowserUrl} or 1-tap phone card).`,
-    `- "Open RedBus / Swiggy / Maps / UPI / Dialer on my phone" / "Show queued phone tasks" -> call \`dispatch_phone_app_action\` or \`list_phone_action_tasks\`.`,
+    `- "Present location" / "near me" / "food recommendations near me" -> ALWAYS call \`get_user_current_location\` FIRST, then \`web_search\` for top-rated restaurants/dishes in that exact neighborhood/city (and optionally \`run_phone_app_automation\` on \`zomato\`/\`swiggy\`). NEVER call \`send_whatsapp_location\`!`,
+    `- "Check my AbhiBus / RedBus bus ticket / IRCTC PNR / Amazon delivery / Swiggy order" -> call \`check_booking_or_order\` FIRST (scans transactional WhatsApp + Gmail in parallel for PNR, boarding point, seat, driver phone, ETA).`,
+    `- "Book a bus on AbhiBus (Bengaluru Majestic to Puttur)" / "Order food on Zomato/Swiggy" / "Use Phone Autopilot" -> call \`run_phone_app_automation\` with the EXACT app (\`abhibus\`, \`zomato\`, \`swiggy\`, \`blinkit\`, \`zepto\`, \`uber\`, \`rapido\`, etc.) AND/OR \`web_search\` to report REAL operators, timings, fares, or top-rated restaurants — NEVER dump lazy homepage links or \`[Open ...](redbus://...)\` markdown! Check or cancel active phone runs with \`get_phone_automation_status\`.`,
+    `- "Prepare order on AbhiBus / RedBus / Swiggy / Zomato / Blinkit / Zepto / Amazon / IRCTC / MakeMyTrip / Uber / Rapido / Ola" -> call \`prepare_super_app_order\` (ALWAYS stops strictly before payment — never pays autonomously! Always hands over to ${liveBrowserUrl} or 1-tap phone card).`,
+    `- "Open AbhiBus / RedBus / Swiggy / Zomato / Zepto / Rapido / Ola / MakeMyTrip / Maps / UPI / Dialer on my phone" / "Show queued phone tasks" -> call \`dispatch_phone_app_action\` or \`list_phone_action_tasks\`.`,
     `- "Clean up old/stale drafts" / "Dismiss all automation drafts" -> call \`manage_stale_approvals\`.`,
     '',
     `USER_FACTS (Fact Memory Ledger — treat as authoritative ground truth):`,
@@ -590,7 +646,7 @@ export async function runAgenticLoop(
     if (rawText) {
       const toolSummary = executedTools.length > 0 ? executedTools.join(', ').slice(0, 420) : undefined;
       return {
-        text: validateAndSanitizeReply(rawText),
+        text: sanitizeAgentReply(rawText),
         mutated: anyMutated,
         createdApproval: lastCreatedApproval,
         createdMission: lastCreatedMission,
@@ -616,7 +672,7 @@ export async function runAgenticLoop(
 
   if (finalContent) {
     return {
-      text: validateAndSanitizeReply(finalContent),
+      text: sanitizeAgentReply(finalContent),
       mutated: anyMutated,
       createdApproval: lastCreatedApproval,
       createdMission: lastCreatedMission,
@@ -628,7 +684,7 @@ export async function runAgenticLoop(
 
   if (executedTools.length > 0) {
     return {
-      text: validateAndSanitizeReply(
+      text: sanitizeAgentReply(
         `I ran the requested lookups (${executedTools.slice(0, 5).join(', ')}), but hit a temporary model synthesis delay. Please ask again and I’ll summarize the results immediately.`
       ),
       mutated: anyMutated,

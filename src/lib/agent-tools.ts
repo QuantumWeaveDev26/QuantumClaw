@@ -36,8 +36,13 @@ import {
   SUPER_APP_CATALOG,
   checkBookingOrOrderMultiSource,
   createPhoneActionTask,
-  type SuperAppKey,
+  type SuperAppCatalogEntry,
 } from './super-app-runner';
+import {
+  ANDROID_APP_DIRECTORY,
+  createPhoneAutomationJob,
+  resolveAndroidApp,
+} from './phone-autopilot';
 import {
   appendGoogleSheetRow,
   buildGoogleConnectUrl,
@@ -2070,7 +2075,8 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'send_whatsapp_location',
-      description: 'Send a clickable WhatsApp map location pin to a contact or group.',
+      description:
+        'ONLY use this to SEND a map pin TO another contact/group when the user explicitly says "send location pin to X". NEVER call this when the user says "present location" or asks for food/restaurants near them — use get_user_current_location instead!',
       parameters: {
         type: 'object',
         properties: {
@@ -2582,8 +2588,8 @@ export const AGENT_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Search query (e.g. "RedBus ticket to Hyderabad", "Amazon delivery", "IRCTC PNR").' },
-          app: { type: 'string', description: 'Optional app name hint (redbus, swiggy, zomato, blinkit, amazon, irctc, makemytrip, uber, bookmyshow, jio, airtel).' },
+          query: { type: 'string', description: 'Search query (e.g. "AbhiBus ticket to Puttur", "RedBus ticket to Hyderabad", "Amazon delivery", "IRCTC PNR").' },
+          app: { type: 'string', description: 'Optional app name hint (abhibus, redbus, swiggy, zomato, blinkit, zepto, amazon, irctc, makemytrip, uber, rapido, ola, bookmyshow, jio, airtel).' },
         },
         required: ['query'],
       },
@@ -2594,14 +2600,14 @@ export const AGENT_TOOLS = [
     function: {
       name: 'prepare_super_app_order',
       description:
-        'Prepare a RedBus, Swiggy, Zomato, Blinkit, Amazon, IRCTC, MakeMyTrip, or Uber search/cart via Cloud Browser and/or queue a 1-tap native Android Phone App deep-link card. STRICT SAFETY RULE: NEVER completes payment or checkout automatically — always hands over to the user.',
+        'Prepare an AbhiBus, RedBus, Swiggy, Zomato, Blinkit, Zepto, Amazon, IRCTC, MakeMyTrip, Uber, Rapido, or Ola search/cart via Cloud Browser and/or queue a 1-tap native Android Phone App deep-link card. Match the EXACT app named (NEVER substitute RedBus for AbhiBus!). STRICT SAFETY RULE: NEVER completes payment or checkout automatically — always hands over to the user.',
       parameters: {
         type: 'object',
         properties: {
           app: {
             type: 'string',
-            enum: ['redbus', 'swiggy', 'zomato', 'blinkit', 'amazon', 'irctc', 'makemytrip', 'uber'],
-            description: 'Target Indian Super-App.',
+            enum: ['abhibus', 'redbus', 'swiggy', 'zomato', 'blinkit', 'zepto', 'amazon', 'irctc', 'makemytrip', 'uber', 'rapido', 'ola'],
+            description: 'Target Indian Super-App (exact match — e.g. use "abhibus" for AbhiBus, never "redbus").',
           },
           query: { type: 'string', description: 'Item, route, destination, or order query.' },
           openInCloudBrowser: { type: 'boolean', description: 'Open the super-app search URL in Qone Live Cloud Browser (default false).' },
@@ -2616,13 +2622,13 @@ export const AGENT_TOOLS = [
     function: {
       name: 'dispatch_phone_app_action',
       description:
-        'Push a 1-tap native Android deep-link action card (redbus://, swiggy://, zomato://, blinkit://, uber://, upi://, geo:, tel:, amazon, irctc, web) to the user’s Qone Android app and Dashboard.',
+        'Push a 1-tap native Android deep-link action card (abhibus, redbus, swiggy, zomato, blinkit, zepto, uber, ola, rapido, amazon, irctc, makemytrip, maps, upi, dialer, web) to the user’s Qone Android app and Dashboard.',
       parameters: {
         type: 'object',
         properties: {
           app: {
             type: 'string',
-            enum: ['redbus', 'swiggy', 'zomato', 'blinkit', 'uber', 'amazon', 'irctc', 'maps', 'upi', 'dialer', 'web'],
+            enum: ['abhibus', 'redbus', 'swiggy', 'zomato', 'blinkit', 'zepto', 'uber', 'ola', 'rapido', 'amazon', 'irctc', 'makemytrip', 'maps', 'upi', 'dialer', 'web'],
             description: 'Target app or native phone protocol.',
           },
           title: { type: 'string', description: 'Short card title shown on the phone notification.' },
@@ -2703,6 +2709,70 @@ export const AGENT_TOOLS = [
           daysAhead: { type: 'number', description: 'Lookahead window in days (default 10, max 90).' },
         },
         required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_user_current_location',
+      description:
+        'Get the user\'s real current GPS location synced from their Qone Android phone (exact neighborhood/area, city, postal code, latitude, longitude, and timestamp). ALWAYS call this whenever the user says "present location", "my location", "near me", or asks for nearby food/Zomato/Swiggy/Uber/buses — NEVER call send_whatsapp_location to look up the user\'s own location!',
+      parameters: {
+        type: 'object',
+        properties: {},
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_phone_app_automation',
+      description:
+        'Launch and actively control a REAL installed Android app directly on the user\'s phone via Qone Phone Autopilot (e.g. AbhiBus, RedBus, Zomato, Swiggy, Blinkit, Zepto, Uber, Rapido, Amazon, IRCTC, MyJio). Opens the app, reads screens, searches buses/food/orders, fills details, reports results back on WhatsApp, and ALWAYS hard-stops before any UPI/payment/OTP screen.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app: {
+            type: 'string',
+            description:
+              'Target Android app name, alias, or package name (e.g. "abhibus", "redbus", "zomato", "swiggy", "blinkit", "zepto", "uber", "rapido", "ola", "amazon", "flipkart", "irctc", "makemytrip", "bookmyshow", "myjio", "airtel", "maps").',
+          },
+          goal: {
+            type: 'string',
+            description:
+              'Clear goal to execute inside the app (e.g. "Search non-AC buses from Bengaluru Majestic to Puttur tonight and report available buses, timings, and fares; stop before payment").',
+          },
+          maxSteps: {
+            type: 'number',
+            description: 'Optional maximum UI steps to execute (4-25, default 14).',
+          },
+        },
+        required: ['app', 'goal'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_phone_automation_status',
+      description:
+        'Inspect the latest or matching Qone Phone Autopilot job status/progress/results on the user\'s Android phone, or cancel active phone automation jobs immediately.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['status', 'cancel'],
+            description: '"status" to inspect latest or specific job, or "cancel" to halt active phone automation jobs.',
+          },
+          jobId: {
+            type: 'string',
+            description: 'Optional Phone Autopilot jobId to inspect or cancel.',
+          },
+        },
+        required: ['action'],
       },
     },
   },
@@ -5544,18 +5614,24 @@ export async function executeAgentTool(
     }
 
     case 'prepare_super_app_order': {
-      const appKeyRaw = String(args.app || '').trim().toLowerCase() as SuperAppKey;
-      const allowedApps: SuperAppKey[] = [
+      const rawInput = String(args.app || '').trim().toLowerCase();
+      const resolvedDir = resolveAndroidApp(rawInput);
+      const appKeyRaw = resolvedDir?.key || rawInput;
+      const allowedApps = [
+        'abhibus',
         'redbus',
         'swiggy',
         'zomato',
         'blinkit',
+        'zepto',
         'amazon',
         'irctc',
         'makemytrip',
         'uber',
-      ];
-      if (!allowedApps.includes(appKeyRaw)) {
+        'rapido',
+        'ola',
+      ] as const;
+      if (!(allowedApps as readonly string[]).includes(appKeyRaw)) {
         return {
           output: JSON.stringify({
             ok: false,
@@ -5571,8 +5647,14 @@ export async function executeAgentTool(
           mutated: false,
         };
       }
-      const entry = SUPER_APP_CATALOG[appKeyRaw];
-      const searchWebUrl = entry.buildSearchWebUrl(query);
+      const catalogMap = SUPER_APP_CATALOG as Record<string, SuperAppCatalogEntry | undefined>;
+      const entry = catalogMap[appKeyRaw];
+      const fallbackDir = resolvedDir || resolveAndroidApp(appKeyRaw);
+      const appName = entry?.name || fallbackDir?.name || appKeyRaw;
+      const searchWebUrl = entry
+        ? entry.buildSearchWebUrl(query)
+        : fallbackDir?.webUrl || `https://www.google.com/search?q=${encodeURIComponent(`${appName} ${query}`)}`;
+      const deepLinkUrl = entry ? entry.buildDeepLink(query) : `${appKeyRaw}://`;
       const liveBrowserUrl = `${baseUrl}/browser`;
 
       let browserResult: Record<string, unknown> | undefined;
@@ -5586,14 +5668,13 @@ export async function executeAgentTool(
 
       let phoneTask: PhoneActionTask | undefined;
       if (args.alsoQueuePhoneApp !== false) {
-        const phoneApp: PhoneActionTask['app'] =
-          appKeyRaw === 'makemytrip' ? 'web' : (appKeyRaw as PhoneActionTask['app']);
+        const phoneApp = appKeyRaw as PhoneActionTask['app'];
         phoneTask = createPhoneActionTask(state, {
           app: phoneApp,
-          title: `${entry.name}: ${query.slice(0, 48)}`,
-          description: `Open ${entry.name} for "${query}". Review items & complete checkout directly on your phone.`,
+          title: `${appName}: ${query.slice(0, 48)}`,
+          description: `Open ${appName} for "${query}". Review items & complete checkout directly on your phone.`,
           query,
-          ...(appKeyRaw === 'makemytrip' ? { customUrl: searchWebUrl } : {}),
+          ...(!entry ? { customUrl: searchWebUrl } : {}),
         });
       }
 
@@ -5601,10 +5682,10 @@ export async function executeAgentTool(
         output: JSON.stringify({
           ok: true,
           app: appKeyRaw,
-          appName: entry.name,
+          appName,
           query,
           searchWebUrl,
-          deepLinkUrl: entry.buildDeepLink(query),
+          deepLinkUrl,
           liveBrowserUrl,
           ...(browserResult ? { browser: browserResult } : {}),
           ...(phoneTask ? { phoneTask } : {}),
@@ -5616,20 +5697,26 @@ export async function executeAgentTool(
 
     case 'dispatch_phone_app_action': {
       const validPhoneApps = new Set<PhoneActionTask['app']>([
+        'abhibus',
         'redbus',
         'swiggy',
         'zomato',
         'blinkit',
+        'zepto',
         'uber',
+        'ola',
+        'rapido',
         'amazon',
         'irctc',
+        'makemytrip',
         'maps',
         'upi',
         'dialer',
         'web',
       ]);
-      const rawApp = String(args.app || 'web').trim().toLowerCase() as PhoneActionTask['app'];
-      const app: PhoneActionTask['app'] = validPhoneApps.has(rawApp) ? rawApp : 'web';
+      const rawAppInput = String(args.app || 'web').trim().toLowerCase();
+      const normalizedApp = (resolveAndroidApp(rawAppInput)?.key || rawAppInput) as PhoneActionTask['app'];
+      const app: PhoneActionTask['app'] = validPhoneApps.has(normalizedApp) ? normalizedApp : 'web';
       const title = String(args.title || '').trim() || `Open ${app.toUpperCase()}`;
       const description = String(args.description || args.query || title).trim();
       const task = createPhoneActionTask(state, {
@@ -5808,6 +5895,237 @@ export async function executeAgentTool(
           renewals,
         }),
         mutated: scanRes.addedCount > 0,
+      };
+    }
+
+    case 'get_user_current_location': {
+      const loc = state.lastKnownLocation;
+      if (
+        loc &&
+        typeof loc.lat === 'number' &&
+        typeof loc.lng === 'number' &&
+        Number.isFinite(loc.lat) &&
+        Number.isFinite(loc.lng)
+      ) {
+        const updatedMs = Date.parse(loc.updatedAt || '');
+        const ageMinutes = Number.isFinite(updatedMs)
+          ? Math.max(0, Math.round((Date.now() - updatedMs) / 60_000))
+          : null;
+        const displayLabel =
+          [loc.area, loc.city, loc.state, loc.postalCode].filter(Boolean).join(', ') ||
+          loc.address ||
+          `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
+        return {
+          output: JSON.stringify({
+            ok: true,
+            hasLiveGps: true,
+            location: loc,
+            displayLabel,
+            ageMinutes,
+          }),
+          mutated: false,
+        };
+      }
+
+      // Live GPS not synced yet — infer best available location from userFacts + recent travel/WhatsApp/history mentions
+      const cityAreaRegex =
+        /\b(Bengaluru|Bangalore|Indiranagar|Koramangala|HSR\s*Layout|Whitefield|BTM\s*Layout|Jayanagar|Malleshwaram|Electronic\s*City|Marathahalli|Yelahanka|Bellandur|JP\s*Nagar|Hebbal|Rajajinagar|Majestic|Puttur|Mangaluru|Mangalore|Mysuru|Mysore|Hyderabad|Mumbai|Delhi|Gurugram|Noida|Chennai|Pune|Kolkata|Kochi|Goa|Udupi|Hubballi|Belagavi)\b/gi;
+      const inferredSignals: Array<{ source: string; detail: string }> = [];
+      const detectedPlaces: string[] = [];
+      const pushPlace = (place: string) => {
+        const clean = place.trim().replace(/\s+/g, ' ');
+        if (clean && !detectedPlaces.some((p) => p.toLowerCase() === clean.toLowerCase())) {
+          detectedPlaces.push(clean);
+        }
+      };
+
+      for (const fact of state.userFacts || []) {
+        const isLocFact =
+          /\b(location|city|area|address|home|office|base|stay|neighborhood|locality|boarding|region|state|country|pin)\b/i.test(
+            fact.key
+          );
+        const matches = fact.value.match(cityAreaRegex);
+        if (isLocFact || matches) {
+          inferredSignals.push({
+            source: `userFact:${fact.key}`,
+            detail: redactSecrets(fact.value).slice(0, 140),
+          });
+          if (isLocFact) pushPlace(fact.value);
+          if (matches) matches.forEach(pushPlace);
+        }
+      }
+
+      // Scan recent agent history for boarding points / cities
+      for (const h of [...(state.agentHistory || [])].slice(-12).reverse()) {
+        const boarding = h.text.match(/\bboarding\s+point\s*[:\-]?\s*([A-Za-z0-9 ,.-]{3,40})/i);
+        if (boarding?.[1]) {
+          pushPlace(boarding[1]);
+          inferredSignals.push({ source: 'recent_chat', detail: redactSecrets(boarding[0]).slice(0, 100) });
+        }
+        const m = h.text.match(cityAreaRegex);
+        if (m) m.forEach(pushPlace);
+      }
+
+      // Scan recent non-archived, non-blocked WhatsApp messages
+      const recentChats = [...(state.chats || [])]
+        .filter((c) => c && !c.archived && c.permission !== 'blocked')
+        .sort((a, b) => (Date.parse(b.lastTimestamp || '') || 0) - (Date.parse(a.lastTimestamp || '') || 0))
+        .slice(0, 20);
+      for (const c of recentChats) {
+        for (const msg of (c.messages || []).slice(-5)) {
+          const text = String(msg.body || '');
+          const boarding = text.match(/\bboarding\s+point\s*[:\-]?\s*([A-Za-z0-9 ,.-]{3,45})/i);
+          if (boarding?.[1]) {
+            pushPlace(boarding[1]);
+            inferredSignals.push({
+              source: `whatsapp:${c.name}`,
+              detail: redactSecrets(boarding[0]).slice(0, 100),
+            });
+          }
+          const m = text.match(cityAreaRegex);
+          if (m && inferredSignals.length < 5) {
+            m.forEach(pushPlace);
+            inferredSignals.push({
+              source: `whatsapp:${c.name}`,
+              detail: redactSecrets(text).slice(0, 110),
+            });
+          }
+        }
+      }
+
+      const inferredLocation =
+        detectedPlaces.length > 0 ? detectedPlaces.slice(0, 4).join(', ') : null;
+
+      return {
+        output: JSON.stringify({
+          ok: true,
+          hasLiveGps: false,
+          inferredLocation,
+          inferredSignals: inferredSignals.slice(0, 5),
+          hint: 'Open Qone Android app and allow Location permission once so live GPS syncs automatically.',
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'run_phone_app_automation': {
+      const appRaw = String(args.app || '').trim();
+      const goal = String(args.goal || '').trim();
+      if (!appRaw || !goal) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Both app and goal are required to queue a Phone Autopilot job.',
+          }),
+          mutated: false,
+        };
+      }
+      const maxSteps =
+        args.maxSteps !== undefined && Number.isFinite(Number(args.maxSteps))
+          ? Number(args.maxSteps)
+          : undefined;
+      const resolved = resolveAndroidApp(appRaw) || resolveAndroidApp(goal);
+      const job = createPhoneAutomationJob(state, {
+        app: resolved?.key || appRaw,
+        goal,
+        targetPackage: resolved?.packageName,
+        maxSteps,
+      });
+
+      const registeredAndroidDevices = (state.mobileDevices || [])
+        .filter((d) => d.platform === 'android')
+        .map((d) => ({
+          id: d.id,
+          deviceName: d.deviceName || 'Android Phone',
+          appVersion: d.appVersion || 'unknown',
+          hasAutopilotApk: /-autopilot\b/i.test(String(d.appVersion || '')),
+          lastSeenAt: d.lastSeenAt,
+        }));
+      const hasAutopilotDevice = registeredAndroidDevices.some((d) => d.hasAutopilotApk);
+
+      return {
+        output: JSON.stringify({
+          ok: true,
+          job,
+          resolvedApp: resolved
+            ? {
+                key: resolved.key,
+                name: resolved.name,
+                packageName: resolved.packageName,
+                webUrl: resolved.webUrl,
+              }
+            : null,
+          supportedApps: ANDROID_APP_DIRECTORY.map((a) => a.key),
+          registeredAndroidDevices,
+          hasAutopilotDevice,
+          safetyGuardrail:
+            'ALWAYS hard-stops before any UPI, payment, card, net-banking, or OTP screen.',
+          instruction:
+            'Tell the user Qone Phone Autopilot has queued this task on their phone (and note that if they have the Autopilot APK with Accessibility enabled, it will open the app automatically and stop before payment; if on Play Store edition, they can also open it via the phone action card).',
+        }),
+        mutated: true,
+      };
+    }
+
+    case 'get_phone_automation_status': {
+      const action = String(args.action || 'status').trim().toLowerCase();
+      const jobId = args.jobId ? String(args.jobId).trim() : '';
+      const jobs = Array.isArray(state.phoneAutomationJobs) ? state.phoneAutomationJobs : [];
+
+      if (action === 'cancel') {
+        let cancelledCount = 0;
+        const cancelledIds: string[] = [];
+        for (const job of jobs) {
+          if (jobId && job.id !== jobId) continue;
+          if (
+            job.status === 'queued' ||
+            job.status === 'running' ||
+            job.status === 'awaiting_payment'
+          ) {
+            job.status = 'cancelled';
+            job.lastActionNote = 'Cancelled via get_phone_automation_status';
+            job.updatedAt = now;
+            cancelledCount++;
+            cancelledIds.push(job.id);
+          }
+        }
+        return {
+          output: JSON.stringify({
+            ok: true,
+            action: 'cancel',
+            cancelledCount,
+            cancelledIds,
+          }),
+          mutated: cancelledCount > 0,
+        };
+      }
+
+      const targetJob = jobId ? jobs.find((j) => j.id === jobId) : jobs[0];
+      const activeJobs = jobs.filter(
+        (j) =>
+          j.status === 'queued' || j.status === 'running' || j.status === 'awaiting_payment'
+      );
+      return {
+        output: JSON.stringify({
+          ok: true,
+          action: 'status',
+          found: Boolean(targetJob),
+          job: targetJob || null,
+          activeCount: activeJobs.length,
+          totalJobs: jobs.length,
+          recentJobs: jobs.slice(0, 5).map((j) => ({
+            id: j.id,
+            app: j.app,
+            targetPackage: j.targetPackage,
+            goal: j.goal,
+            status: j.status,
+            stepCount: j.stepCount,
+            maxSteps: j.maxSteps,
+            resultSummary: j.resultSummary,
+            updatedAt: j.updatedAt,
+          })),
+        }),
+        mutated: false,
       };
     }
 

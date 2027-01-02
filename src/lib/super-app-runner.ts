@@ -13,19 +13,31 @@ export interface SuperAppCatalogEntry {
 }
 
 export type SuperAppKey =
+  | 'abhibus'
   | 'redbus'
   | 'swiggy'
   | 'zomato'
   | 'blinkit'
+  | 'zepto'
   | 'amazon'
   | 'irctc'
   | 'makemytrip'
   | 'uber'
+  | 'ola'
+  | 'rapido'
   | 'bookmyshow'
   | 'jio'
   | 'airtel';
 
 export const SUPER_APP_CATALOG: Record<SuperAppKey, SuperAppCatalogEntry> = {
+  abhibus: {
+    name: 'AbhiBus',
+    category: 'Bus & Travel',
+    webUrl: 'https://www.abhibus.com',
+    myOrdersUrl: 'https://www.abhibus.com/mybookings',
+    buildDeepLink: () => 'abhibus://home',
+    buildSearchWebUrl: () => 'https://www.abhibus.com',
+  },
   redbus: {
     name: 'RedBus',
     category: 'Bus & Travel',
@@ -88,6 +100,19 @@ export const SUPER_APP_CATALOG: Record<SuperAppKey, SuperAppCatalogEntry> = {
       return q
         ? `https://blinkit.com/s/?q=${encodeURIComponent(q)}`
         : 'https://blinkit.com/account/orders';
+    },
+  },
+  zepto: {
+    name: 'Zepto',
+    category: 'Quick Commerce',
+    webUrl: 'https://www.zeptonow.com',
+    myOrdersUrl: 'https://www.zeptonow.com',
+    buildDeepLink: () => 'zepto://',
+    buildSearchWebUrl: (query: string) => {
+      const q = (query || '').trim();
+      return q
+        ? `https://www.zeptonow.com/search?query=${encodeURIComponent(q)}`
+        : 'https://www.zeptonow.com';
     },
   },
   amazon: {
@@ -162,6 +187,22 @@ export const SUPER_APP_CATALOG: Record<SuperAppKey, SuperAppCatalogEntry> = {
         : 'https://riders.uber.com/trips';
     },
   },
+  ola: {
+    name: 'Ola',
+    category: 'Rides & Cabs',
+    webUrl: 'https://book.olacabs.com',
+    myOrdersUrl: 'https://book.olacabs.com',
+    buildDeepLink: () => 'olacabs://',
+    buildSearchWebUrl: () => 'https://book.olacabs.com',
+  },
+  rapido: {
+    name: 'Rapido',
+    category: 'Bike Taxi & Auto',
+    webUrl: 'https://www.rapido.bike',
+    myOrdersUrl: 'https://www.rapido.bike',
+    buildDeepLink: () => 'rapido://',
+    buildSearchWebUrl: () => 'https://www.rapido.bike',
+  },
   bookmyshow: {
     name: 'BookMyShow',
     category: 'Movies & Events',
@@ -197,29 +238,39 @@ export const SUPER_APP_CATALOG: Record<SuperAppKey, SuperAppCatalogEntry> = {
 };
 
 const PHONE_TASK_APPS = new Set<PhoneActionTask['app']>([
+  'abhibus',
   'redbus',
   'swiggy',
   'zomato',
   'blinkit',
+  'zepto',
   'uber',
+  'ola',
+  'rapido',
   'amazon',
   'irctc',
+  'makemytrip',
   'maps',
   'upi',
   'dialer',
   'web',
 ]);
 
-function inferSuperAppKey(appHint?: string, query?: string): SuperAppKey | null {
+function detectExplicitBrandAppKey(appHint?: string, query?: string): SuperAppKey | null {
   const combined = `${appHint || ''} ${query || ''}`.toLowerCase();
-  if (/\b(redbus|abhibus|bus\s+ticket|sleeper\s+bus|volvo\s+bus|boarding\s+point)\b/.test(combined)) return 'redbus';
+  // Match AbhiBus strictly BEFORE RedBus!
+  if (/\b(abhibus|abhi\s+bus)\b/.test(combined)) return 'abhibus';
+  if (/\b(redbus|red\s+bus)\b/.test(combined)) return 'redbus';
+  if (/\b(rapido)\b/.test(combined)) return 'rapido';
+  if (/\b(zepto)\b/.test(combined)) return 'zepto';
+  if (/\b(ola|olacabs|ola\s+cabs?)\b/.test(combined)) return 'ola';
   if (/\b(swiggy|instamart)\b/.test(combined)) return 'swiggy';
   if (/\b(zomato)\b/.test(combined)) return 'zomato';
-  if (/\b(blinkit)\b/.test(combined)) return 'blinkit';
+  if (/\b(blinkit|grofers)\b/.test(combined)) return 'blinkit';
   if (/\b(amazon|amzn)\b/.test(combined)) return 'amazon';
   if (/\b(irctc|train|rail|pnr|vande\s+bharat|shatabdi|rajdhani)\b/.test(combined)) return 'irctc';
   if (/\b(makemytrip|mmt|flight|indigo|air\s+india|akasa|vistara|spicejet|hotel\s+booking|goibibo)\b/.test(combined)) return 'makemytrip';
-  if (/\b(uber|cab|ride)\b/.test(combined)) return 'uber';
+  if (/\b(uber)\b/.test(combined)) return 'uber';
   if (/\b(bookmyshow|bms|movie\s+ticket|pvr|inox)\b/.test(combined)) return 'bookmyshow';
   if (/\b(jio|myjio|jiofiber)\b/.test(combined)) return 'jio';
   if (/\b(airtel)\b/.test(combined)) return 'airtel';
@@ -229,6 +280,39 @@ function inferSuperAppKey(appHint?: string, query?: string): SuperAppKey | null 
     return exact;
   }
   return null;
+}
+
+export function detectAppKey(appHint?: string, query?: string): SuperAppKey | null {
+  const explicit = detectExplicitBrandAppKey(appHint, query);
+  if (explicit) return explicit;
+
+  const combined = `${appHint || ''} ${query || ''}`.toLowerCase();
+  if (/\b(bus\s+ticket|sleeper\s+bus|volvo\s+bus|boarding\s+point)\b/.test(combined)) return 'redbus';
+  if (/\b(bike\s+taxi)\b/.test(combined)) return 'rapido';
+  if (/\b(cab|ride)\b/.test(combined)) return 'uber';
+  return null;
+}
+
+function sanitizeSuperAppSummaryText(raw: string): string {
+  let out = validateAndSanitizeReply(raw);
+  // Strip any markdown links [label](url): preserve only clean bare https:// URLs and remove custom schemes
+  out = out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
+    const cleanLabel = String(label || '').trim();
+    const cleanUrl = String(url || '').trim();
+    if (/^https?:\/\//i.test(cleanUrl)) {
+      if (!cleanLabel || cleanLabel === cleanUrl || /^https?:\/\//i.test(cleanLabel)) {
+        return cleanUrl;
+      }
+      return `${cleanLabel}: ${cleanUrl}`;
+    }
+    return cleanLabel;
+  });
+  // Strip any bare custom-scheme URLs (e.g. redbus://, abhibus://, swiggy://, intent://), keeping only http(s)://
+  out = out.replace(/\b(?!https?:\/\/)[a-z][a-z0-9+.-]{1,20}:\/\/[^\s<>()]+/gi, '');
+  return out
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 function toPhoneTaskApp(appKey: SuperAppKey | null): PhoneActionTask['app'] {
@@ -245,8 +329,8 @@ function extractStructuredBookingDetails(corpus: string): Record<string, string>
 
   // 1. PNR / Ticket ID
   const pnrMatch =
-    flat.match(/\b(?:pnr|ticket\s*(?:no|number|id|#)|tin)\s*[:#-]?\s*([A-Z0-9-]{5,20})\b/i) ||
-    flat.match(/\bbooking\s*(?:ref|reference|id|no|#)\s*[:#-]?\s*([A-Z0-9-]{5,20})\b/i);
+    flat.match(/\b(?:pnr|ticket\s*(?:no\.?|number|id|#)|tin)\s*[:#-]?\s*([A-Z0-9-]{5,20})\b/i) ||
+    flat.match(/\bbooking\s*(?:ref|reference|id|no\.?|#)\s*[:#-]?\s*([A-Z0-9-]{5,20})\b/i);
   if (pnrMatch?.[1] && !/^(?:status|is|for|your|details|number|confirmed)$/i.test(pnrMatch[1])) {
     details['PNR / Ticket ID'] = pnrMatch[1].trim();
   }
@@ -289,11 +373,21 @@ function extractStructuredBookingDetails(corpus: string): Record<string, string>
     details['Boarding Point'] = boardingMatch[1].trim().replace(/\s+/g, ' ');
   }
 
-  // 6. Seat No
-  const seatMatch = flat.match(
-    /\b(?:seat\s*(?:no\.?|number|#|s)?|coach\s*\/?\s*seat|berth)\s*[:#-]?\s*([A-Z0-9]{1,6}(?:\s*[,/&]\s*[A-Z0-9]{1,6}){0,4})\b/i
-  );
-  if (seatMatch?.[1] && !/^(?:is|are|booked|confirmed|available|map)$/i.test(seatMatch[1])) {
+  // 6. Seat No (skip optional No./Number/# before separator; require at least one digit so literal words like "Number", "No", "is", "at" never match)
+  const seatMatch =
+    flat.match(
+      /\bseat(?:\s*(?:nos?\.?|numbers?|#))?\s*[:\-]?\s*([A-Z]{0,2}\d{1,3}[A-Z]?(?:\s*,\s*[A-Z]{0,2}\d{1,3}[A-Z]?)*)\b/i
+    ) ||
+    flat.match(
+      /\b(?:seats|coach\s*\/?\s*seat|berth(?:\s*(?:no\.?|number|#))?)\s*[:#\-]?\s*([A-Z]{0,2}\d{1,3}[A-Z]?(?:\s*[,/&]\s*[A-Z]{0,2}\d{1,3}[A-Z]?)*)\b/i
+    );
+  if (
+    seatMatch?.[1] &&
+    /\d/.test(seatMatch[1]) &&
+    !/^(?:number|numbers|no|nos|is|are|at|booked|confirmed|available|map|details|type)$/i.test(
+      seatMatch[1].trim()
+    )
+  ) {
     details['Seat No'] = seatMatch[1].trim();
   }
 
@@ -349,15 +443,18 @@ export async function checkBookingOrOrderMultiSource(
 }> {
   const userId = params.userId || 'owner';
   const cleanQuery = String(params.query || '').trim();
-  const appKey = inferSuperAppKey(params.app, cleanQuery);
-  const catalogEntry = appKey ? SUPER_APP_CATALOG[appKey] : null;
-  const appDisplay = catalogEntry?.name || params.app?.trim() || 'Booking / Order';
+  const explicitAppKey = detectExplicitBrandAppKey(params.app, cleanQuery);
+  const initialAppKey = detectAppKey(params.app, cleanQuery);
+  const initialCatalogEntry = initialAppKey ? SUPER_APP_CATALOG[initialAppKey] : null;
+  const isGenericBusQuery =
+    !explicitAppKey && /\b(bus|sleeper|volvo|boarding\s+point)\b/i.test(`${params.app || ''} ${cleanQuery}`);
 
   // Build focused search terms for WhatsApp and Gmail
   const waQueries = Array.from(
     new Set(
       [
-        ...(catalogEntry ? [catalogEntry.name, appKey!] : []),
+        ...(isGenericBusQuery ? ['AbhiBus', 'abhibus', 'RedBus', 'redbus'] : []),
+        ...(initialCatalogEntry ? [initialCatalogEntry.name, initialAppKey!] : []),
         ...(cleanQuery ? [cleanQuery] : []),
       ].filter((q) => q && q.trim().length >= 2)
     )
@@ -365,8 +462,12 @@ export async function checkBookingOrOrderMultiSource(
   if (waQueries.length === 0) waQueries.push('booking', 'order', 'ticket');
 
   const gmailTerms: string[] = [];
-  if (catalogEntry) gmailTerms.push(catalogEntry.name);
-  if (cleanQuery && (!catalogEntry || !cleanQuery.toLowerCase().includes(appKey!))) {
+  if (isGenericBusQuery) {
+    gmailTerms.push('(AbhiBus OR RedBus OR bus)');
+  } else if (initialCatalogEntry) {
+    gmailTerms.push(initialCatalogEntry.name);
+  }
+  if (cleanQuery && (!initialCatalogEntry || !cleanQuery.toLowerCase().includes(initialAppKey!))) {
     gmailTerms.push(cleanQuery);
   }
   const gmailQuery = `${gmailTerms.join(' ') || 'booking OR order OR ticket'} (ticket OR booking OR order OR PNR OR tracking OR delivery OR confirmed OR invoice)`;
@@ -434,8 +535,26 @@ export async function checkBookingOrOrderMultiSource(
   const extractedDetails = extractStructuredBookingDetails(combinedCorpus);
   const foundInMessages = topWaHits.length > 0 || gmailHits.length > 0;
 
-  const portalUrl = catalogEntry
+  // If no explicit brand was requested in the prompt, infer the real provider from matched messages (e.g., AbhiBus vs RedBus)
+  const matchedBrandKey = !explicitAppKey
+    ? detectExplicitBrandAppKey(
+        '',
+        [
+          ...topWaHits.map((h) => `${h.chatName} ${h.body}`),
+          ...gmailHits.map((g) => `${g.from} ${g.subject} ${g.snippet}`),
+          topGmailBody.slice(0, 800),
+        ].join(' ')
+      )
+    : null;
+  const appKey = explicitAppKey || matchedBrandKey || initialAppKey;
+  const catalogEntry = appKey ? SUPER_APP_CATALOG[appKey] : null;
+  const appDisplay = catalogEntry?.name || params.app?.trim() || 'Booking / Order';
+
+  const rawPortalUrl = catalogEntry
     ? catalogEntry.myOrdersUrl
+    : `https://www.google.com/search?q=${encodeURIComponent(cleanQuery || appDisplay)}`;
+  const portalUrl = /^https?:\/\//i.test(rawPortalUrl)
+    ? rawPortalUrl
     : `https://www.google.com/search?q=${encodeURIComponent(cleanQuery || appDisplay)}`;
 
   const phoneTaskApp = toPhoneTaskApp(appKey);
@@ -451,7 +570,7 @@ export async function checkBookingOrOrderMultiSource(
     fallbackWebUrl,
   };
 
-  // Build crisp Perisclaw summaryText
+  // Build crisp Perisclaw summaryText (never emit markdown links or custom-scheme URLs)
   const lines: string[] = [`*${appDisplay} Check*`];
   if (foundInMessages) {
     const detailEntries = Object.entries(extractedDetails);
@@ -493,7 +612,7 @@ export async function checkBookingOrOrderMultiSource(
     gmailHits,
     portalUrl,
     phoneTaskSuggestion,
-    summaryText: validateAndSanitizeReply(lines.join('\n')),
+    summaryText: sanitizeSuperAppSummaryText(lines.join('\n')),
   };
 }
 
