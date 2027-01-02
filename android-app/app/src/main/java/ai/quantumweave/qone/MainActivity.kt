@@ -3,6 +3,7 @@ package ai.quantumweave.qone
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -40,6 +41,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -52,7 +54,10 @@ import com.google.android.material.snackbar.Snackbar
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
 
@@ -64,6 +69,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     private var pendingCameraUri: Uri? = null
     private var pendingVoiceCommand: String? = null
     private var pendingSharedFileJson: String = ""
+    private var pendingExternalDeepLink: Pair<String, String>? = null
 
     private var currentActiveTab: String = "today"
     private var suppressBottomNavListener: Boolean = false
@@ -75,6 +81,10 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     private var pageLoadReady: Boolean = false
     private var isVoiceFabRequestedByWeb: Boolean = false
     private var isKeyboardCurrentlyVisible: Boolean = false
+
+    @Volatile
+    private var hasRegisteredDeviceThisLaunch: Boolean = false
+    private val isDeviceRegistrationInFlight = AtomicBoolean(false)
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -155,6 +165,7 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
 
         val initialUrl = resolveIntentTargetUrl(intent) ?: QoneConfig.TODAY_URL
         loadUrlSafely(initialUrl)
+        handleNotificationDeepLinkIntent(intent)
 
         requestNotificationPermissionIfNeeded()
     }
@@ -162,8 +173,9 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val handledDeepLink = handleNotificationDeepLinkIntent(intent)
         val targetUrl = resolveIntentTargetUrl(intent)
-        if (!targetUrl.isNullOrBlank()) {
+        if (!handledDeepLink && !targetUrl.isNullOrBlank()) {
             loadUrlSafely(targetUrl)
         }
     }
@@ -309,6 +321,9 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                 if (!url.isNullOrBlank()) {
                     lastLoadedUrl = url
                     updateChromeForUrl(url)
+                    if (isTodayWorkspaceUrl(url)) {
+                        maybeRegisterAndroidDevice()
+                    }
                 }
 
                 // Trigger a background notification sync check once logged in
@@ -326,6 +341,9 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
                 if (!url.isNullOrBlank()) {
                     lastLoadedUrl = url
                     updateChromeForUrl(url)
+                    if (isTodayWorkspaceUrl(url)) {
+                        maybeRegisterAndroidDevice()
+                    }
                 }
             }
 
@@ -423,8 +441,11 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
             return true
         }
 
-        // Native intents like tel:, mailto:, whatsapp:, intent:
+        // Native intents like tel:, mailto:, whatsapp:, upi:, geo:, super-apps (never intent:)
         if (scheme != "http" && scheme != "https") {
+            if (scheme == "intent" || scheme !in ALLOWED_WEBVIEW_NATIVE_SCHEMES) {
+                return true
+            }
             runCatching {
                 suppressNextResumeLock = true
                 startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -648,6 +669,14 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         isBiometricPromptActive = false
         binding.biometricLockOverlay.isVisible = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+        val queuedDeepLink = pendingExternalDeepLink
+        if (queuedDeepLink != null) {
+            pendingExternalDeepLink = null
+            binding.root.post {
+                dispatchNotificationDeepLink(queuedDeepLink.first, queuedDeepLink.second)
+            }
+        }
     }
 
     private fun promptBiometricUnlock() {
@@ -1035,9 +1064,215 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
         return prefs.isBiometricLockEnabled
     }
 
+    private fun isTodayWorkspaceUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        if (uri.host?.lowercase() != QoneConfig.HOST) return false
+        val path = uri.path?.lowercase().orEmpty()
+        return path == "/today" || path.startsWith("/today/")
+    }
+
+    private fun maybeRegisterAndroidDevice() {
+        if (hasRegisteredDeviceThisLaunch) return
+
+        val cookieHeader = runCatching {
+            val cm = CookieManager.getInstance()
+            cm.getCookie(QoneConfig.BASE_URL) ?: cm.getCookie(QoneConfig.TODAY_URL)
+        }.getOrNull().orEmpty()
+
+        val hasValidSession = cookieHeader.split(";")
+            .map { it.trim() }
+            .any { pair ->
+                pair.startsWith("${QoneConfig.SESSION_COOKIE_NAME}=") &&
+                    pair.substringAfter("=").isNotBlank()
+            }
+        if (!hasValidSession) return
+        if (!isDeviceRegistrationInFlight.compareAndSet(false, true)) return
+
+        val deviceName = buildDeviceDisplayName()
+        val appVersion = BuildConfig.VERSION_NAME
+
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                val payload = JSONObject()
+                    .put("platform", "android")
+                    .put("deviceName", deviceName)
+                    .put("appVersion", appVersion)
+                    .toString()
+                    .toByteArray(Charsets.UTF_8)
+
+                val endpoint = URL(MOBILE_REGISTER_API_URL)
+                connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    doOutput = true
+                    useCaches = false
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cookie", cookieHeader)
+                    setRequestProperty("User-Agent", QoneConfig.USER_AGENT_TAG)
+                    setRequestProperty("X-Qone-Client", "android")
+                    setRequestProperty("X-Qone-App-Version", appVersion)
+                }
+
+                connection.outputStream.use { it.write(payload) }
+                if (connection.responseCode in 200..299) {
+                    hasRegisteredDeviceThisLaunch = true
+                }
+            } catch (_: Exception) {
+                // Lightweight best-effort registration; retry on next /today load if needed
+            } finally {
+                connection?.disconnect()
+                isDeviceRegistrationInFlight.set(false)
+            }
+        }.apply {
+            isDaemon = true
+            name = "qone-device-register"
+            start()
+        }
+    }
+
+    private fun buildDeviceDisplayName(): String {
+        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        val raw = when {
+            manufacturer.isNotEmpty() && model.isNotEmpty() -> {
+                if (model.startsWith(manufacturer, ignoreCase = true)) {
+                    model
+                } else {
+                    "$manufacturer $model"
+                }
+            }
+            model.isNotEmpty() -> model
+            manufacturer.isNotEmpty() -> manufacturer
+            else -> "Android Device"
+        }
+        return raw.trim().take(100)
+    }
+
+    private fun handleNotificationDeepLinkIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+
+        val notifId = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_ID, -1)
+        if (notifId > 0) {
+            runCatching { NotificationManagerCompat.from(this).cancel(notifId) }
+            intent.removeExtra(NotificationHelper.EXTRA_NOTIFICATION_ID)
+        }
+
+        val deepLinkUrl = intent.getStringExtra(NotificationHelper.EXTRA_DEEP_LINK_URL)?.trim().orEmpty()
+        val fallbackWebUrl = intent.getStringExtra(NotificationHelper.EXTRA_FALLBACK_WEB_URL)?.trim().orEmpty()
+        if (deepLinkUrl.isEmpty() && fallbackWebUrl.isEmpty()) return false
+
+        intent.removeExtra(NotificationHelper.EXTRA_DEEP_LINK_URL)
+        intent.removeExtra(NotificationHelper.EXTRA_FALLBACK_WEB_URL)
+
+        if (isAppLocked) {
+            pendingExternalDeepLink = deepLinkUrl to fallbackWebUrl
+            return true
+        }
+
+        binding.root.post {
+            dispatchNotificationDeepLink(deepLinkUrl, fallbackWebUrl)
+        }
+        return true
+    }
+
+    private fun dispatchNotificationDeepLink(deepLinkUrl: String, fallbackWebUrl: String) {
+        if (deepLinkUrl.isNotEmpty() && isInternalQoneDeepLink(deepLinkUrl)) {
+            val resolved = QoneConfig.resolveDeepLinkUri(runCatching { Uri.parse(deepLinkUrl) }.getOrNull())
+            if (!resolved.isNullOrBlank()) {
+                loadUrlSafely(resolved)
+                return
+            }
+        }
+        openAppDeepLinkSafely(deepLinkUrl, fallbackWebUrl)
+    }
+
+    private fun isInternalQoneDeepLink(rawUrl: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()?.trim().orEmpty()
+        if (scheme == QoneConfig.CUSTOM_SCHEME) return true
+        return scheme == "https" && uri.host?.lowercase() == QoneConfig.HOST
+    }
+
+    private fun isAllowedDeepLinkScheme(rawUrl: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()?.trim().orEmpty()
+        if (scheme.isEmpty() || scheme == "intent") return false
+        return scheme in ALLOWED_DEEP_LINK_SCHEMES
+    }
+
+    private fun isAllowedFallbackWebUrl(rawUrl: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()?.trim().orEmpty()
+        return scheme == "https" || scheme == "http"
+    }
+
+    private fun openAppDeepLinkSafely(deepLinkUrl: String, fallbackWebUrl: String) {
+        val cleanDeepLink = deepLinkUrl.trim()
+        val cleanFallback = fallbackWebUrl.trim()
+
+        if (cleanDeepLink.isEmpty()) {
+            if (isAllowedFallbackWebUrl(cleanFallback)) {
+                suppressNextResumeLock = true
+                CustomTabHelper.openUrl(this, cleanFallback)
+            }
+            return
+        }
+
+        if (!isAllowedDeepLinkScheme(cleanDeepLink)) {
+            return
+        }
+
+        val uri = runCatching { Uri.parse(cleanDeepLink) }.getOrNull() ?: return
+        val scheme = uri.scheme?.lowercase()?.trim().orEmpty()
+        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            if ((scheme == "https" || scheme == "http") &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ) {
+                addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+            }
+        }
+
+        suppressNextResumeLock = true
+        try {
+            startActivity(viewIntent)
+        } catch (_: ActivityNotFoundException) {
+            val fallbackTarget = when {
+                isAllowedFallbackWebUrl(cleanFallback) -> cleanFallback
+                scheme == "https" || scheme == "http" -> cleanDeepLink
+                else -> ""
+            }
+            if (fallbackTarget.isNotEmpty()) {
+                CustomTabHelper.openUrl(this, fallbackTarget)
+            } else {
+                suppressNextResumeLock = false
+            }
+        } catch (_: SecurityException) {
+            val fallbackTarget = when {
+                isAllowedFallbackWebUrl(cleanFallback) -> cleanFallback
+                scheme == "https" || scheme == "http" -> cleanDeepLink
+                else -> ""
+            }
+            if (fallbackTarget.isNotEmpty()) {
+                CustomTabHelper.openUrl(this, fallbackTarget)
+            } else {
+                suppressNextResumeLock = false
+            }
+        }
+    }
+
     override fun onOpenExternalUrl(url: String) {
         runOnUiThread {
             CustomTabHelper.openUrl(this, url)
+        }
+    }
+
+    override fun onOpenAppDeepLink(deepLinkUrl: String, fallbackWebUrl: String) {
+        runOnUiThread {
+            openAppDeepLinkSafely(deepLinkUrl, fallbackWebUrl)
         }
     }
 
@@ -1110,5 +1345,24 @@ class MainActivity : AppCompatActivity(), QoneJsBridge.HostCallbacks {
 
     companion object {
         private const val JS_BRIDGE_NAME = "QoneAndroid"
+        private const val MOBILE_REGISTER_API_URL = "${QoneConfig.BASE_URL}/api/mobile/register"
+
+        private val ALLOWED_DEEP_LINK_SCHEMES = setOf(
+            "redbus",
+            "swiggy",
+            "zomato",
+            "blinkit",
+            "uber",
+            "geo",
+            "tel",
+            "upi",
+            "https",
+            "http"
+        )
+
+        private val ALLOWED_WEBVIEW_NATIVE_SCHEMES = ALLOWED_DEEP_LINK_SCHEMES + setOf(
+            "mailto",
+            "whatsapp"
+        )
     }
 }

@@ -24,7 +24,9 @@ import {
   ingestMeetingContext,
 } from './meeting-context';
 import {
+  activateFocusShield,
   callWorkerEndpoint,
+  deactivateFocusShield,
   dispatchWhatsAppSend,
   findMatchingChat,
   getPublicBaseUrl,
@@ -32,6 +34,9 @@ import {
   normalizeWhatsAppPhone,
   type SendDispatchResult,
 } from './agent-tools';
+import { buildRelationshipRadar } from './relationship-radar';
+import { buildPersonDossier } from './person-dossier';
+import { generateCommuteAudioBriefing } from './commute-briefing';
 import { getLastOpenAiFailureReason, runAgenticLoop } from './agent-engine';
 
 export { dispatchWhatsAppSend };
@@ -676,6 +681,151 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
     };
   }
 
+  // 3b. Executive Intelligence Fast Slash Commands (/focus, /brief audio, /dossier, /deals, /clear drafts)
+  if (/^\/focus(?:\s+(?:off|stop|end|disable))$/i.test(cleanPrompt)) {
+    const res = deactivateFocusShield(state);
+    return {
+      reply: validateAndSanitizeReply(res.catchUpSummary),
+      provider: 'local',
+      mutated: res.wasActive,
+    };
+  }
+
+  if (/^\/focus\s+status$/i.test(cleanPrompt)) {
+    const fsState = state.focusShield;
+    const isLive = Boolean(fsState?.active && Date.parse(fsState.endsAt || '') > Date.now());
+    if (!isLive || !fsState) {
+      return {
+        reply: 'Focus Shield is currently *OFF*. Start a session anytime with */focus 1h Deep Work* or */focus 30m Driving*.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const endLabel = formatIstTimestamp(fsState.endsAt);
+    return {
+      reply: [
+        `*Focus Shield ACTIVE — ${fsState.label}*`,
+        `• Ends at: *${endLabel} IST*`,
+        `• Held messages: *${(fsState.heldMessages || []).length}* (${(fsState.heldMessages || []).filter((m) => m.isVip).length} VIP/urgent)`,
+        `• Reply */focus off* anytime to end early and view your catch-up digest.`,
+      ].join('\n'),
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  const focusOnMatch = cleanPrompt.match(/^\/focus(?:\s+([\s\S]+))?$/i);
+  if (focusOnMatch) {
+    const rawRest = (focusOnMatch[1] || '').trim();
+    let durationMinutes = 60;
+    let label = 'Deep Work';
+    if (rawRest) {
+      const durMatch = rawRest.match(
+        /^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b(?:\s+([\s\S]+))?$/i
+      );
+      if (durMatch) {
+        const val = Number(durMatch[1]);
+        const unit = durMatch[2].toLowerCase();
+        durationMinutes = unit.startsWith('h') ? Math.round(val * 60) : Math.round(val);
+        label = (durMatch[3] || '').trim() || 'Deep Work';
+      } else {
+        label = rawRest;
+      }
+    }
+    const focus = activateFocusShield(state, { durationMinutes, label });
+    const endLabel = formatIstTimestamp(focus.endsAt);
+    return {
+      reply: [
+        `*Focus Shield Activated — ${focus.label}*`,
+        `• Active until: *${endLabel} IST* (${durationMinutes} min)`,
+        `• Non-VIP DMs will receive a single polite auto-acknowledgment and be held for your catch-up digest.`,
+        `• VIPs & emergency keywords ("urgent", "asap", "hospital", "payment failed") break through immediately.`,
+        '',
+        `_Reply */focus off* anytime to end early and review held messages._`,
+      ].join('\n'),
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  if (/^\/(?:brief\s+audio|audio\s+brief|commute(?:\s+brief)?)$/i.test(cleanPrompt)) {
+    const res = await generateCommuteAudioBriefing(state, userId, {
+      sendToWhatsApp: source === 'self_chat',
+    });
+    const fullAudioUrl = res.record.audioUrl ? `${getPublicBaseUrl(state)}${res.record.audioUrl}` : '';
+    const lines = [
+      `*60-Second Commute Audio Briefing* (~${res.record.durationHintSec}s)`,
+      '',
+      res.record.script,
+      fullAudioUrl ? `\n*Audio Link:* ${fullAudioUrl}` : '',
+      res.record.deliveredToWhatsApp
+        ? '_Also delivered as a WhatsApp voice briefing._'
+        : res.error
+          ? `_Note: ${res.error}_`
+          : '',
+    ].filter(Boolean);
+    return {
+      reply: validateAndSanitizeReply(lines.join('\n')),
+      provider: 'local',
+      mutated: true,
+    };
+  }
+
+  const dossierMatch = cleanPrompt.match(/^\/dossier(?:\s+([\s\S]+))?$/i);
+  if (dossierMatch) {
+    const personQuery = (dossierMatch[1] || '').trim();
+    if (!personQuery) {
+      return {
+        reply: 'Tell me who to brief you on — e.g. */dossier Pavana* or */dossier +919845012345*.',
+        provider: 'local',
+        mutated: false,
+      };
+    }
+    const dossier = await buildPersonDossier(state, personQuery, userId);
+    return {
+      reply: dossier.formattedBrief,
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  if (/^\/(?:deals|radar\s+deals)$/i.test(cleanPrompt)) {
+    const radar = buildRelationshipRadar(state);
+    return {
+      reply: radar.summaryText,
+      provider: 'local',
+      mutated: false,
+    };
+  }
+
+  if (/^\/clear\s+(?:stale\s+)?drafts$/i.test(cleanPrompt)) {
+    const nowMs = Date.now();
+    const staleThresholdMs = 48 * 3_600_000;
+    let clearedCount = 0;
+    for (const draft of state.approvals || []) {
+      if (draft.status !== 'pending') continue;
+      const ageMs = nowMs - (Date.parse(draft.createdAt || '') || nowMs);
+      if (draft.source === 'automation' || ageMs >= staleThresholdMs) {
+        draft.status = 'rejected';
+        draft.resolvedAt = now;
+        draft.error =
+          draft.source === 'automation'
+            ? 'Dismissed via /clear drafts'
+            : 'Auto-expired (>48h) via /clear drafts';
+        clearedCount++;
+      }
+    }
+    const remaining = (state.approvals || []).filter((a) => a.status === 'pending').length;
+    return {
+      reply:
+        clearedCount > 0
+          ? `*Cleared ${clearedCount} pending automation/stale draft${clearedCount === 1 ? '' : 's'}.* (${remaining} manual pending draft${remaining === 1 ? '' : 's'} remaining)`
+          : `No pending automation or stale (>48h) drafts to clear. (${remaining} pending draft${remaining === 1 ? '' : 's'} total)`,
+      provider: 'local',
+      mutated: clearedCount > 0,
+    };
+  }
+
   // 3. Kill Switch ("pause everything" / "resume sending")
   if (/^(pause\s+everything|stop\s+all\s+sends?|pause\s+sends?)$/i.test(cleanPrompt)) {
     state.settings.globalSendPolicy = 'never';
@@ -707,6 +857,10 @@ export async function runQuantumClawAgent(params: RunAgentParams): Promise<RunAg
         '• *pause everything* / *resume sending* — Outbound send kill switch',
         '• */stop* — Cancel current pending drafts / browser takeover instantly',
         '• */ignore [Name]* — Silence a chat from Needs You & future nudges',
+        '• */focus 1h Deep Work* / */focus off* — Focus Shield autopilot & catch-up digest',
+        '• */brief audio* — 60-second spoken commute briefing',
+        '• */dossier [Name]* / */deals* — Pre-call dossier & deal/relationship radar',
+        '• */clear drafts* — Dismiss stale/automation pending drafts',
         '• *connect google* — 1-click Gmail, Calendar, Drive, Sheets & Contacts link',
         '• *sync contacts* / *sync meet* — Refresh Google Contacts or Meet transcripts',
         '• *meeting notes: [notes]* → *delegate tasks* / *build proposal for [Client]*',

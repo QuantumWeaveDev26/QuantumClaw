@@ -299,6 +299,16 @@ export function getWorkspace(userId = 'owner'): ClawWorkspace {
                 quietHoursStartIst: '22:30',
                 quietHoursEndIst: '07:30',
               },
+        focusShield: parsed.focusShield && typeof parsed.focusShield === 'object' ? parsed.focusShield : undefined,
+        ledgerEntries: Array.isArray(parsed.ledgerEntries) ? parsed.ledgerEntries : [],
+        phoneTasks: Array.isArray(parsed.phoneTasks) ? parsed.phoneTasks : [],
+        latestCommuteBriefing:
+          parsed.latestCommuteBriefing && typeof parsed.latestCommuteBriefing === 'object'
+            ? parsed.latestCommuteBriefing
+            : undefined,
+        preCallDossierSentEventIds: Array.isArray(parsed.preCallDossierSentEventIds)
+          ? parsed.preCallDossierSentEventIds
+          : [],
         lastBriefItems: Array.isArray(parsed.lastBriefItems) ? parsed.lastBriefItems : [],
         briefedCalendarEventIds: Array.isArray(parsed.briefedCalendarEventIds) ? parsed.briefedCalendarEventIds : [],
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,

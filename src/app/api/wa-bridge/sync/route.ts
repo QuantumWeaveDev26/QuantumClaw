@@ -487,6 +487,82 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // 2b. Focus Shield Autopilot (VIP/Emergency breakthrough OR polite 1-time auto-ack + hold for catch-up)
+      const fsState = workspace.focusShield;
+      const focusShieldActive = Boolean(
+        fsState?.active && !Number.isNaN(Date.parse(fsState.endsAt || '')) && Date.parse(fsState.endsAt) > Date.now()
+      );
+      let handledByFocusShieldNonVip = false;
+      const isHumanNonServiceDm =
+        !isGroup &&
+        phone.length >= 10 &&
+        !phone.endsWith('9187951540') &&
+        !(ownerPhone.length >= 10 && phone.endsWith(ownerPhone.slice(-10))) &&
+        !isBusinessLeadAlertChat(name, phone, lastMessage) &&
+        !isTransactionalServiceChat(updatedChat) &&
+        !isPromotionalChat(updatedChat, ownerPhone);
+
+      if (focusShieldActive && fsState && isHumanNonServiceDm) {
+        if (!Array.isArray(fsState.heldMessages)) fsState.heldMessages = [];
+        if (!Array.isArray(fsState.ackedChatIds)) fsState.ackedChatIds = [];
+        if (!Array.isArray(fsState.vipPhones)) fsState.vipPhones = [];
+
+        const senderLast10 = phone.slice(-10);
+        const isVipPhone = fsState.vipPhones.some((vp) => {
+          const d = String(vp || '').replace(/\D/g, '');
+          return d.length >= 10 && d.slice(-10) === senderLast10;
+        });
+        const isEmergencyMsg =
+          /\b(urgent|emergency|hospital|asap|call\s+now|stuck|payment\s+failed)\b/i.test(lastMessage);
+        const isVipBreakthrough = isVipPhone || isEmergencyMsg;
+
+        const alreadyHeldSameMsg = fsState.heldMessages.some(
+          (h) => h.chatId === id && h.timestamp === lastTimestamp
+        );
+        if (!alreadyHeldSameMsg) {
+          fsState.heldMessages.push({
+            chatId: id,
+            chatName: name,
+            phone,
+            body: redactSecrets(lastMessage).slice(0, 260),
+            timestamp: lastTimestamp,
+            isVip: isVipBreakthrough,
+          });
+          if (fsState.heldMessages.length > 60) {
+            fsState.heldMessages = fsState.heldMessages.slice(-60);
+          }
+        }
+
+        if (isVipBreakthrough) {
+          if (ownerPhone && !alreadyHeldSameMsg) {
+            await deliverProactiveToOwner(
+              ownerPhone,
+              `🚨 *Focus Shield VIP Breakthrough (${fsState.label})*\n*${name}* (+${phone}) sent an ${
+                isVipPhone ? 'VIP' : 'urgent'
+              } message:\n> ${redactSecrets(lastMessage).slice(0, 260)}`,
+              userId
+            ).catch(() => {});
+          }
+        } else {
+          handledByFocusShieldNonVip = true;
+          if (
+            updatedChat.permission === 'read_write' &&
+            !fsState.ackedChatIds.includes(id) &&
+            workspace.settings.globalSendPolicy !== 'never' &&
+            fsState.autoAckMessage?.trim()
+          ) {
+            const ackRes = await dispatchWhatsAppSend(
+              updatedChat.phone,
+              fsState.autoAckMessage,
+              userId
+            ).catch(() => ({ ok: false }));
+            if (ackRes.ok) {
+              fsState.ackedChatIds.push(id);
+            }
+          }
+        }
+      }
+
       // 3. Proactive Smart Reply Suggestions (Perisclaw's #1 hook: auto-drafts in owner's writing voice for real 1-to-1 inbound questions!)
       const proactiveEnabled = workspace.settings.proactiveDraftSuggestions !== false;
       const trimmedLastMessage = lastMessage.trim();
@@ -524,6 +600,7 @@ export async function POST(req: NextRequest) {
 
       if (
         proactiveEnabled &&
+        !handledByFocusShieldNonVip &&
         !isBotOrSpam &&
         looksReplyWorthy &&
         !alreadySuggested &&

@@ -36,6 +36,12 @@ import {
   normalizeVaultOrigin,
 } from '../src/lib/vault-crypto';
 import { runQuantumClawAgent } from '../src/lib/agent-brain';
+import { buildRelationshipRadar } from '../src/lib/relationship-radar';
+import { scanExpenseLedger } from '../src/lib/expense-ledger';
+import { buildPersonDossier } from '../src/lib/person-dossier';
+import { generateNegotiationOptions } from '../src/lib/negotiation-copilot';
+import { generateCommuteAudioBriefing } from '../src/lib/commute-briefing';
+import { checkBookingOrOrderMultiSource } from '../src/lib/super-app-runner';
 import type { ClawWorkspace } from '../src/lib/types';
 
 // 1. Secret Redaction
@@ -893,8 +899,11 @@ async function verifyNewPerisclawTools() {
     'searchWhatsAppMessages wildcard date scan must spread across all 3 months'
   );
 
-  // 20b. buildWhatsAppHistoryDigest(daysBack: 75) covers all 3 months, resolves group senders, excludes promo & archived
-  const digest = buildWhatsAppHistoryDigest(mockWs, { daysBack: 75 });
+  // 20b. buildWhatsAppHistoryDigest covers all 3 months (Oct–Dec 2026), resolves group senders, excludes promo & archived
+  const digest = buildWhatsAppHistoryDigest(mockWs, {
+    dateFromIso: '2026-10-17',
+    dateToIso: '2026-12-31',
+  });
   const abhilashDigest = digest.chats.find((c) => c.chatName === 'Abhilash Bro Office');
   assert(
     Boolean(abhilashDigest) &&
@@ -936,11 +945,11 @@ async function verifyNewPerisclawTools() {
     'buildWhatsAppHistoryDigest must strictly exclude promo, archived, and blocked chats'
   );
 
-  // 20c. executeAgentTool(..., 'get_whatsapp_history_digest', { daysBack: 75 }) + tool count >= 71
+  // 20c. executeAgentTool(..., 'get_whatsapp_history_digest', ...) + tool count >= 71
   const digestToolRes = await executeAgentTool(
     { state: mockWs, userId: 'owner', source: 'web_agent' },
     'get_whatsapp_history_digest',
-    { daysBack: 75 }
+    { dateFromIso: '2026-10-17', dateToIso: '2026-12-31' }
   );
   const digestToolParsed = JSON.parse(digestToolRes.output);
   assert(
@@ -958,9 +967,456 @@ async function verifyNewPerisclawTools() {
     'AGENT_TOOLS must include get_whatsapp_history_digest'
   );
 
+  // 21. Relationship & Revenue Radar (stalled quote with ₹ value + ghosting contact, strictly ignores promo/archived!)
+  const daysAgoIso = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  mockWs.chats.push(
+    {
+      id: '919800112233',
+      name: 'Rohan Mehta (Enterprise)',
+      phone: '919800112233',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'waiting',
+      lastDirection: 'outbound',
+      lastMessage: 'Shared the final proposal and pricing quote for ₹1,25,000 for the AI automation rollout.',
+      lastTimestamp: daysAgoIso(5),
+      messages: [
+        {
+          id: 'rm-1',
+          direction: 'inbound',
+          body: 'Please share the proposal and commercials for the AI rollout.',
+          timestamp: daysAgoIso(6),
+        },
+        {
+          id: 'rm-2',
+          direction: 'outbound',
+          body: 'Shared the final proposal and pricing quote for ₹1,25,000 for the AI automation rollout.',
+          timestamp: daysAgoIso(5),
+        },
+      ],
+    },
+    {
+      id: '919811223344',
+      name: 'Meera Nair',
+      phone: '919811223344',
+      isGroup: false,
+      permission: 'read_write',
+      archived: false,
+      triage: 'needs_you',
+      lastDirection: 'inbound',
+      lastMessage: 'Hey Naveen, did you get a chance to review the updated architecture deck?',
+      lastTimestamp: daysAgoIso(3),
+      messages: [
+        {
+          id: 'mn-1',
+          direction: 'outbound',
+          body: 'Sure Meera, send it over and I will review.',
+          timestamp: daysAgoIso(4),
+        },
+        {
+          id: 'mn-2',
+          direction: 'inbound',
+          body: 'Hey Naveen, did you get a chance to review the updated architecture deck?',
+          timestamp: daysAgoIso(3),
+        },
+      ],
+    }
+  );
+
+  const radar = buildRelationshipRadar(mockWs, { onlyAtRisk: true });
+  const rohanRadar = radar.items.find((i) => i.chatName === 'Rohan Mehta (Enterprise)');
+  const meeraRadar = radar.items.find((i) => i.chatName === 'Meera Nair');
+  assert(
+    rohanRadar?.riskType === 'stalled_quote' && rohanRadar.estimatedDealInr === 125000,
+    'Suite #21: Must detect stalled quote with ₹1,25,000 deal value: ' + JSON.stringify(rohanRadar)
+  );
+  assert(
+    meeraRadar?.riskType === 'ghosting_them' && meeraRadar.daysSilent >= 2,
+    'Suite #21: Must detect ghosting contact Meera Nair: ' + JSON.stringify(meeraRadar)
+  );
+  assert(
+    !radar.items.some(
+      (i) =>
+        i.chatName === 'MyJio' ||
+        i.chatName === 'HDFC Bank' ||
+        i.chatName === 'Secret Archived' ||
+        i.chatName === 'Blocked Person' ||
+        i.chatId === '918925996237'
+    ),
+    'Suite #21: Relationship Radar must strictly exclude promo, transactional, archived & blocked chats'
+  );
+  const radarToolRes = await executeAgentTool(ctx, 'get_relationship_radar', { onlyAtRisk: true });
+  assert(
+    JSON.parse(radarToolRes.output).atRiskCount >= 2,
+    'Suite #21: get_relationship_radar tool must surface at-risk contacts'
+  );
+
+  // 22. WhatsApp UPI & Expense Ledger (Indian ₹ debited/credited, dedupes duplicate UTR, detects upcoming renewal!)
+  const renewalIn5Days = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+  mockWs.chats.push({
+    id: 'upi-bank-alert',
+    name: 'ICICI Bank UPI',
+    phone: '917000111222',
+    isGroup: false,
+    permission: 'read_write',
+    archived: false,
+    isPromotional: true,
+    triage: 'later',
+    lastDirection: 'inbound',
+    lastMessage: `Your Jio recharge successful of Rs 666 valid till ${renewalIn5Days}`,
+    lastTimestamp: nowIso,
+    messages: [
+      {
+        id: 'upi-1',
+        direction: 'inbound',
+        body: 'Rs 1,450 debited from A/c XX5125 and credited to Swiggy via UPI Ref 412345678901',
+        timestamp: daysAgoIso(1),
+      },
+      {
+        id: 'upi-1-dup',
+        direction: 'inbound',
+        body: 'Alert copy: Rs 1,450 debited from A/c XX5125 and credited to Swiggy UPI Ref 412345678901',
+        timestamp: daysAgoIso(1),
+      },
+      {
+        id: 'upi-2',
+        direction: 'inbound',
+        body: 'Rs 45,000 credited to your A/c XX5125 via UPI payment received from BrandMint Client UTR 998877665544',
+        timestamp: daysAgoIso(2),
+      },
+      {
+        id: 'upi-3',
+        direction: 'inbound',
+        body: `Your Jio recharge successful of Rs 666 for 9380815125, valid till ${renewalIn5Days}`,
+        timestamp: nowIso,
+      },
+    ],
+  });
+
+  const ledgerScan = await scanExpenseLedger(mockWs, { daysBack: 30, includeGmail: false });
+  const swiggyEntries = ledgerScan.entries.filter((e) => e.refId === '412345678901');
+  assert(
+    swiggyEntries.length === 1 && swiggyEntries[0].direction === 'expense' && swiggyEntries[0].amountInr === 1450,
+    'Suite #22: Must extract ₹1,450 Swiggy UPI debit exactly once (no double-counting same UTR): ' +
+      JSON.stringify(swiggyEntries)
+  );
+  assert(
+    ledgerScan.totalIncomeInr >= 45000 && ledgerScan.totalExpenseInr >= 1450 + 666,
+    `Suite #22: Ledger must aggregate income (${ledgerScan.totalIncomeInr}) and expenses (${ledgerScan.totalExpenseInr})`
+  );
+  assert(
+    ledgerScan.upcomingRenewals.some((r) => r.vendor === 'Jio' && r.amountInr === 666),
+    'Suite #22: Must detect upcoming Jio renewal within 7 days: ' + JSON.stringify(ledgerScan.upcomingRenewals)
+  );
+
+  const manualLedgerRes = await executeAgentTool(ctx, 'add_manual_ledger_entry', {
+    vendor: 'Figma Pro',
+    amountInr: 1200,
+    direction: 'expense',
+    category: 'software',
+    notes: 'Monthly design seat',
+  });
+  assert(
+    manualLedgerRes.mutated && JSON.parse(manualLedgerRes.output).ok === true,
+    'Suite #22: add_manual_ledger_entry tool must append manual entry'
+  );
+  const renewalsToolRes = await executeAgentTool(ctx, 'check_upcoming_renewals', { daysAhead: 10 });
+  assert(
+    JSON.parse(renewalsToolRes.output).count >= 1,
+    'Suite #22: check_upcoming_renewals tool must return upcoming Jio renewal'
+  );
+
+  // 23. Person Dossier + Shadow Negotiator (DM + Group + Commitments; 3 deterministic tactical options!)
+  // Ensure Rohan Mehta appears in a shared group and an open commitment
+  techGroupChat.messages.push({
+    id: 'grp-msg-rohan',
+    direction: 'inbound',
+    senderName: 'Rohan Mehta (Enterprise)',
+    senderPhone: '919800112233',
+    body: 'Rohan Mehta checking in on the API timeline before Friday.',
+    timestamp: nowIso,
+  });
+  mockWs.matters.unshift({
+    id: 'mat-rohan-1',
+    title: 'Walk Rohan Mehta through ROI sheet',
+    summary: 'Share revised ROI breakdown before closing ₹1.25L deal',
+    chatId: '919800112233',
+    chatName: 'Rohan Mehta (Enterprise)',
+    bucket: 'needs_you',
+    dueLabel: 'Tomorrow',
+    done: false,
+    updatedAt: nowIso,
+  });
+
+  // Temporarily clear googleOAuth so dossier doesn't hit live Google endpoints in unit tests
+  const savedGoogleOAuth = mockWs.settings.googleOAuth;
+  mockWs.settings.googleOAuth = undefined;
+
+  const dossier = await buildPersonDossier(mockWs, 'Rohan Mehta', 'owner');
+  assert(
+    dossier.ok === true &&
+      dossier.dmSummary.includes('1,25,000') &&
+      dossier.groupMentions.length >= 1 &&
+      dossier.openCommitments.some((c) => c.title.includes('ROI sheet')) &&
+      dossier.formattedBrief.includes('*Pre-Call Dossier:'),
+    'Suite #23: Person Dossier must fuse DM + Group mentions + Open Commitments: ' +
+      JSON.stringify({
+        ok: dossier.ok,
+        groups: dossier.groupMentions.length,
+        commitments: dossier.openCommitments.length,
+      })
+  );
+
+  const neg = await generateNegotiationOptions(mockWs, {
+    targetNameOrPhone: 'Rohan Mehta',
+    objectionContext: 'Price feels too high for this quarter, can you reduce it?',
+    floorPriceHint: '₹1,10,000',
+  });
+  const strategies = neg.options.map((o) => o.strategy);
+  assert(
+    neg.ok === true &&
+      neg.options.length === 3 &&
+      strategies.includes('hold_firm') &&
+      strategies.includes('value_swap') &&
+      strategies.includes('urgency_close') &&
+      new Set(neg.options.map((o) => o.draftMessage)).size === 3,
+    'Suite #23: Shadow Negotiator must return 3 distinct deterministic options (hold_firm, value_swap, urgency_close): ' +
+      JSON.stringify(strategies)
+  );
+  const negToolRes = await executeAgentTool(ctx, 'generate_negotiation_options', {
+    targetNameOrPhone: 'Rohan Mehta',
+    objectionContext: 'Need a discount',
+    floorPriceHint: '₹1,10,000',
+  });
+  assert(JSON.parse(negToolRes.output).options.length === 3, 'Suite #23: generate_negotiation_options tool must work');
+
+  // 24. Focus Shield Autopilot (/focus 2h Deep Work, /focus off catch-up) + Stale Draft Auto-Expiry + Commute Audio Briefing
+  const focusEnableSlash = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: '/focus 2h Deep Work',
+    userId: 'owner',
+    source: 'self_chat',
+  });
+  assert(
+    focusEnableSlash.mutated &&
+      mockWs.focusShield?.active === true &&
+      mockWs.focusShield.label === 'Deep Work' &&
+      Date.parse(mockWs.focusShield.endsAt) - Date.parse(mockWs.focusShield.startedAt) >= 115 * 60_000,
+    'Suite #24: /focus 2h Deep Work must enable Focus Shield for 2 hours: ' + focusEnableSlash.reply
+  );
+
+  mockWs.focusShield!.heldMessages.push(
+    {
+      chatId: '919811223344',
+      chatName: 'Meera Nair',
+      phone: '919811223344',
+      body: 'Sent the updated architecture slides for review',
+      timestamp: nowIso,
+      isVip: false,
+    },
+    {
+      chatId: '919800112233',
+      chatName: 'Rohan Mehta (Enterprise)',
+      phone: '919800112233',
+      body: 'URGENT: ready to sign the contract today',
+      timestamp: nowIso,
+      isVip: true,
+    }
+  );
+
+  const focusDisableSlash = await runQuantumClawAgent({
+    state: mockWs,
+    prompt: '/focus off',
+    userId: 'owner',
+    source: 'self_chat',
+  });
+  assert(
+    mockWs.focusShield?.active === false &&
+      focusDisableSlash.reply.includes('Post-Focus Catch-Up Digest') &&
+      focusDisableSlash.reply.includes('Rohan Mehta') &&
+      focusDisableSlash.reply.includes('Meera Nair'),
+    'Suite #24: /focus off must disable Focus Shield and return Catch-Up Digest: ' + focusDisableSlash.reply
+  );
+
+  // Stale Draft Auto-Expiry (manage_stale_approvals)
+  const staleIso = new Date(Date.now() - 55 * 3_600_000).toISOString();
+  const freshIso = new Date(Date.now() - 1 * 3_600_000).toISOString();
+  mockWs.approvals.unshift(
+    {
+      id: 'stale-auto-1',
+      channel: 'whatsapp',
+      targetPhone: '919811223344',
+      targetName: 'Meera Nair',
+      message: 'Old suggested reply',
+      reason: 'Old proactive draft',
+      source: 'automation',
+      status: 'pending',
+      createdAt: staleIso,
+    },
+    {
+      id: 'fresh-manual-1',
+      channel: 'whatsapp',
+      targetPhone: '919800112233',
+      targetName: 'Rohan Mehta (Enterprise)',
+      message: 'Fresh draft',
+      reason: 'User requested',
+      source: 'self_chat',
+      status: 'pending',
+      createdAt: freshIso,
+    }
+  );
+
+  const staleExpireRes = await executeAgentTool(ctx, 'manage_stale_approvals', {
+    action: 'expire_stale',
+    olderThanHours: 48,
+  });
+  const staleExpireParsed = JSON.parse(staleExpireRes.output);
+  const staleDraftObj = mockWs.approvals.find((a) => a.id === 'stale-auto-1')!;
+  const freshDraftObj = mockWs.approvals.find((a) => a.id === 'fresh-manual-1')!;
+  assert(
+    staleExpireParsed.ok === true &&
+      staleExpireParsed.clearedCount >= 1 &&
+      staleDraftObj.status === 'rejected' &&
+      freshDraftObj.status === 'pending',
+    'Suite #24: manage_stale_approvals must expire >48h stale draft while keeping fresh draft pending'
+  );
+
+  // Commute Audio Briefing script generation (deterministic path without TTS API key)
+  const commuteRes = await generateCommuteAudioBriefing(mockWs, 'owner', { sendToWhatsApp: false });
+  assert(
+    commuteRes.ok === true &&
+      commuteRes.record.script.length >= 100 &&
+      !commuteRes.record.script.includes('**') &&
+      !commuteRes.record.script.includes('###') &&
+      mockWs.latestCommuteBriefing?.id === commuteRes.record.id,
+    'Suite #24: generateCommuteAudioBriefing must produce clean spoken script & store record: ' +
+      commuteRes.record.script.slice(0, 120)
+  );
+
+  // 25. Indian Super-App Booking Extractor (RedBus PNR/boarding/seat) + Phone Deep-Link Tasks + 85+ Tools Verified!
+  mockWs.chats.push({
+    id: 'redbus-wa-1',
+    name: 'redBus India',
+    phone: '918040998877',
+    isGroup: false,
+    permission: 'read_write',
+    archived: false,
+    isPromotional: true,
+    triage: 'later',
+    lastDirection: 'inbound',
+    lastMessage:
+      'Booking Confirmed! RedBus PNR: RB98765432 | Operator: VRL Travels | Seat No: L12 | Departure Time: 10:30 PM | Boarding Point: Majestic Bus Stand, Bengaluru | Driver Phone: +919845012345 | Amount Paid: ₹1,250',
+    lastTimestamp: nowIso,
+    messages: [
+      {
+        id: 'rb-1',
+        direction: 'inbound',
+        body: 'Booking Confirmed! RedBus PNR: RB98765432 | Operator: VRL Travels | Seat No: L12 | Departure Time: 10:30 PM | Boarding Point: Majestic Bus Stand, Bengaluru | Driver Phone: +919845012345 | Amount Paid: ₹1,250',
+        timestamp: nowIso,
+      },
+    ],
+  });
+
+  const redbusCheck = await checkBookingOrOrderMultiSource(mockWs, {
+    app: 'redbus',
+    query: 'bus ticket Bengaluru to Hyderabad',
+  });
+  assert(
+    redbusCheck.ok === true &&
+      redbusCheck.foundInMessages === true &&
+      redbusCheck.extractedDetails['PNR / Ticket ID'] === 'RB98765432' &&
+      redbusCheck.extractedDetails['Seat No'] === 'L12' &&
+      redbusCheck.extractedDetails['Boarding Point']?.includes('Majestic') &&
+      redbusCheck.extractedDetails['Driver Phone'] === '+919845012345',
+    'Suite #25: RedBus extractor must capture PNR, Seat No, Boarding Point & Driver Phone: ' +
+      JSON.stringify(redbusCheck.extractedDetails)
+  );
+
+  const redbusPhoneTaskRes = await executeAgentTool(ctx, 'dispatch_phone_app_action', {
+    app: 'redbus',
+    title: 'Track RedBus Ticket',
+    query: 'RB98765432',
+  });
+  const redbusTask = JSON.parse(redbusPhoneTaskRes.output).task;
+  assert(
+    redbusPhoneTaskRes.mutated && redbusTask.deepLinkUrl.startsWith('redbus://'),
+    'Suite #25: dispatch_phone_app_action(redbus) must generate redbus:// deep-link: ' +
+      JSON.stringify(redbusTask)
+  );
+
+  const swiggyPhoneTaskRes = await executeAgentTool(ctx, 'dispatch_phone_app_action', {
+    app: 'swiggy',
+    title: 'Order Hyderabadi Biryani',
+    query: 'Hyderabadi Biryani',
+  });
+  const swiggyTask = JSON.parse(swiggyPhoneTaskRes.output).task;
+  assert(
+    swiggyPhoneTaskRes.mutated && swiggyTask.deepLinkUrl.startsWith('swiggy://'),
+    'Suite #25: dispatch_phone_app_action(swiggy) must generate swiggy:// deep-link: ' +
+      JSON.stringify(swiggyTask)
+  );
+
+  const prepOrderRes = await executeAgentTool(ctx, 'prepare_super_app_order', {
+    app: 'swiggy',
+    query: 'Chicken Biryani',
+    openInCloudBrowser: false,
+    alsoQueuePhoneApp: true,
+  });
+  const prepOrderData = JSON.parse(prepOrderRes.output);
+  assert(
+    prepOrderData.ok === true &&
+      prepOrderData.checkoutGuardrail?.includes('NEVER complete payment') &&
+      prepOrderData.phoneTask?.deepLinkUrl?.startsWith('swiggy://'),
+    'Suite #25: prepare_super_app_order must enforce checkout guardrail & queue phone task'
+  );
+
+  const listTasksRes = await executeAgentTool(ctx, 'list_phone_action_tasks', {});
+  assert(
+    JSON.parse(listTasksRes.output).pendingCount >= 3,
+    'Suite #25: list_phone_action_tasks must list queued phone actions'
+  );
+
+  // Meta-ping guardrail on draft_whatsapp_for_approval
+  const metaPingDraft = await executeAgentTool(ctx, 'draft_whatsapp_for_approval', {
+    targetNameOrPhone: 'Meera Nair',
+    message: 'OK',
+    userIntentQuote: 'Reply with just: OK',
+  });
+  assert(
+    JSON.parse(metaPingDraft.output).ok === false,
+    'Suite #25: draft_whatsapp_for_approval must refuse meta-ping like "Reply with just: OK"'
+  );
+
+  // Verify 85+ Tools Registered!
+  assert(
+    AGENT_TOOLS.length >= 85,
+    `Expected >= 85 agent tools registered, got ${AGENT_TOOLS.length}`
+  );
+  const allToolNames = new Set(AGENT_TOOLS.map((t) => t.function.name));
+  for (const requiredNewTool of [
+    'get_relationship_radar',
+    'get_person_dossier',
+    'generate_negotiation_options',
+    'scan_expense_ledger',
+    'log_expense_to_sheet',
+    'generate_commute_audio_briefing',
+    'manage_focus_shield',
+    'check_booking_or_order',
+    'prepare_super_app_order',
+    'dispatch_phone_app_action',
+    'manage_stale_approvals',
+    'add_manual_ledger_entry',
+    'list_phone_action_tasks',
+    'check_upcoming_renewals',
+  ]) {
+    assert(allToolNames.has(requiredNewTool), `Missing required new tool: ${requiredNewTool}`);
+  }
+
+  mockWs.settings.googleOAuth = savedGoogleOAuth;
   if (savedKey) process.env.OPENAI_API_KEY = savedKey;
 
-  console.log(`ALL 20 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
+  console.log(`ALL 25 REGRESSION SUITES PASSED 100%! (${AGENT_TOOLS.length} agent tools verified)`);
 }
 
 verifyNewPerisclawTools().catch((err) => {

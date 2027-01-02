@@ -66,7 +66,10 @@ class QoneNotificationWorker(
 
             val parsed = parseNotifications(payload)
             for (item in parsed.items) {
-                if (parsed.quietHoursActive && item.channelId != NotificationHelper.CHANNEL_SECURITY) {
+                if (parsed.quietHoursActive &&
+                    item.channelId != NotificationHelper.CHANNEL_SECURITY &&
+                    item.channelId != NotificationHelper.CHANNEL_PHONE_ACTIONS
+                ) {
                     continue
                 }
                 if (prefs.hasSeenNotification(item.id)) continue
@@ -77,7 +80,10 @@ class QoneNotificationWorker(
                     title = item.title,
                     body = item.body,
                     targetUrl = item.url,
-                    targetTab = item.tab
+                    targetTab = item.tab,
+                    deepLinkUrl = item.deepLinkUrl,
+                    fallbackWebUrl = item.fallbackWebUrl,
+                    actionLabel = item.actionLabel
                 )
                 prefs.markNotificationSeen(item.id)
             }
@@ -145,13 +151,25 @@ class QoneNotificationWorker(
                 "$channelId|$title|$body".hashCode().toString()
             }
 
-            val url = obj.optString("targetUrl")
-                .ifBlank { obj.optString("url") }
-                .ifBlank { obj.optString("route") }
-                .ifBlank { obj.optString("deepLink") }
+            val url = obj.optNonNullString("targetUrl")
+                .ifBlank { obj.optNonNullString("url") }
+                .ifBlank { obj.optNonNullString("route") }
+                .ifBlank { obj.optNonNullString("deepLink") }
                 .takeIf { it.isNotBlank() }
 
-            val tab = obj.optString("tab")
+            val deepLinkUrl = obj.optNonNullString("deepLinkUrl")
+                .ifBlank { obj.optNonNullString("deep_link_url") }
+                .takeIf { it.isNotBlank() }
+
+            val fallbackWebUrl = obj.optNonNullString("fallbackWebUrl")
+                .ifBlank { obj.optNonNullString("fallback_web_url") }
+                .takeIf { it.isNotBlank() }
+
+            val actionLabel = obj.optNonNullString("actionLabel")
+                .ifBlank { obj.optNonNullString("ctaLabel") }
+                .takeIf { it.isNotBlank() }
+
+            val tab = obj.optNonNullString("tab")
                 .ifBlank { defaultTabForChannel(channelId, rawChannel) }
 
             result.add(
@@ -161,18 +179,31 @@ class QoneNotificationWorker(
                     title = title.ifBlank { "Qone" },
                     body = body.ifBlank { title },
                     url = url,
-                    tab = tab
+                    tab = tab,
+                    deepLinkUrl = deepLinkUrl,
+                    fallbackWebUrl = fallbackWebUrl,
+                    actionLabel = actionLabel
                 )
             )
         }
         return NotificationSyncPayload(quietHoursActive, result)
     }
 
+    private fun JSONObject.optNonNullString(key: String): String {
+        if (isNull(key)) return ""
+        return optString(key, "").trim()
+    }
+
     private fun defaultTabForChannel(channelId: String, rawChannel: String): String {
-        if (rawChannel.equals("urgent", ignoreCase = true)) return "inbox"
+        if (rawChannel.equals("urgent", ignoreCase = true) ||
+            rawChannel.equals("focus_vip", ignoreCase = true)
+        ) {
+            return "inbox"
+        }
         return when (channelId) {
             NotificationHelper.CHANNEL_APPROVALS -> "today"
             NotificationHelper.CHANNEL_SECURITY -> "today"
+            NotificationHelper.CHANNEL_PHONE_ACTIONS -> "today"
             else -> "today"
         }
     }
@@ -188,7 +219,10 @@ class QoneNotificationWorker(
         val title: String,
         val body: String,
         val url: String?,
-        val tab: String?
+        val tab: String?,
+        val deepLinkUrl: String? = null,
+        val fallbackWebUrl: String? = null,
+        val actionLabel: String? = null
     )
 
     companion object {

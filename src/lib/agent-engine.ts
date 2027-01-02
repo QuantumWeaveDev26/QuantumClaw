@@ -105,6 +105,22 @@ function formatIstShort(iso?: string): string {
 
 function isStrictlyReadOnlyQuestion(prompt: string): boolean {
   const p = String(prompt || '').trim();
+  // Meta-pings / short assistant test replies ("Reply with just: OK", "say ok") must NEVER unlock outbound tools!
+  if (
+    /^(?:reply\s+with\s+(?:just|only)?\s*[:\-]?\s*["']?[a-z0-9 .,!?-]{1,24}["']?|say\s+(?:just|only)?\s*[:\-]?\s*["']?(?:ok|okay|yes|pong|hi|hello|ready|done)["']?|respond\s+with\s+(?:just|only)?\s*[:\-]?\s*["']?[a-z0-9 .,!?-]{1,24}["']?|ping|pong|health\s*check|test\s*ping)$/i.test(
+      p
+    )
+  ) {
+    return true;
+  }
+  // Explicit non-outbound executive/productivity commands (Super-Apps, Focus Shield, Commute Audio) should never be gated as plain read-only text questions
+  if (
+    /\b(order\s+.+\s+on\s+(?:swiggy|zomato|blinkit|amazon)|open\s+(?:redbus|swiggy|zomato|blinkit|amazon|irctc|makemytrip|uber|maps|upi)\b|(?:enable|turn\s+on|start|disable|turn\s+off|end)\s+focus\s+shield|generate\s+(?:my\s+)?commute\s+audio)\b/i.test(
+      p
+    )
+  ) {
+    return false;
+  }
   const hasOutboundVerb =
     /\b(send|text|whatsapp|message\s+(?:to\s+)?[a-z0-9+]|draft|reply|forward|post\s+(?:a\s+)?(?:whatsapp\s+)?status|create\s+(?:a\s+)?(?:whatsapp\s+)?group|add\s+.+\s+to\s+group|remove\s+.+\s+from\s+group|email\s+[a-z0-9]|mail\s+[a-z0-9]|ask\s+(?:him|her|them)|tell\s+(?:him|her|them)|ping\s+[a-z]|poll|location\s+pin|event\s+card|rsvp|schedule\s+(?:a\s+)?(?:message|whatsapp)|batch\s+send|mass\s+send|change\s+(?:it|the\s+draft)|edit\s+(?:it|the\s+draft)|revise|rewrite|rephrase|instead|make\s+it)\b/i.test(
       p
@@ -263,6 +279,16 @@ function buildAgentSystemPrompt(ctx: AgentToolContext): string {
     `- "Archive / star / label / mark read that email" -> \`manage_gmail_message\` (never deletes!). "Forward that email to X" -> \`draft_email_forward_for_approval\`. "Reply-All / CC someone" -> pass \`cc\` to \`draft_email_for_approval\`.`,
     `- "When am I free tomorrow for a 45-min call?" / "Any calendar conflicts?" -> call \`find_calendar_free_slots\`.`,
     `- "Log in using my saved vault password for X" / "List saved vault logins" -> \`manage_vault_logins\` & \`browser_vault_login\` (strictly origin-locked AES-256-GCM, password never enters chat).`,
+    `- "Who am I ghosting?" / "Stalled quotes or pending client payments?" / "Deal radar" -> call \`get_relationship_radar\`.`,
+    `- "Brief me before my call with X" / "Full dossier on X" -> call \`get_person_dossier\` (fuses DM, all group mentions, open commitments, meeting notes, Gmail & Drive).`,
+    `- "Client says price is too high" / "Help me negotiate with X" -> call \`generate_negotiation_options\` (3 tactical replies: Hold Firm, Value Swap, Urgency Close).`,
+    `- "How much did I spend this month?" / "Scan my UPI & WhatsApp receipts" / "Log expenses to Google Sheet" / "Add ₹500 expense" / "Upcoming Jio/subscription renewals?" -> call \`scan_expense_ledger\`, \`log_expense_to_sheet\`, \`add_manual_ledger_entry\`, or \`check_upcoming_renewals\`.`,
+    `- "Generate my 60-second commute audio briefing" / "Send morning voice briefing" -> call \`generate_commute_audio_briefing\`.`,
+    `- "Enable Focus Shield for 2 hours" / "Turn off Focus Shield and show catch-up" / "Focus Shield status" -> call \`manage_focus_shield\`.`,
+    `- "Check my RedBus bus ticket / IRCTC PNR / Amazon delivery / Swiggy order" -> call \`check_booking_or_order\` FIRST (scans transactional WhatsApp + Gmail in parallel for PNR, boarding point, seat, driver phone, ETA).`,
+    `- "Order biryani on Swiggy / Zomato / Blinkit / RedBus / Amazon / IRCTC / MakeMyTrip / Uber" -> call \`prepare_super_app_order\` (ALWAYS stops strictly before payment — never pays autonomously! Always hands over to ${liveBrowserUrl} or 1-tap phone card).`,
+    `- "Open RedBus / Swiggy / Maps / UPI / Dialer on my phone" / "Show queued phone tasks" -> call \`dispatch_phone_app_action\` or \`list_phone_action_tasks\`.`,
+    `- "Clean up old/stale drafts" / "Dismiss all automation drafts" -> call \`manage_stale_approvals\`.`,
     '',
     `USER_FACTS (Fact Memory Ledger — treat as authoritative ground truth):`,
     userFactsBlock,

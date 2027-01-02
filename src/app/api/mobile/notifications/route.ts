@@ -10,9 +10,12 @@ export const dynamic = 'force-dynamic';
 
 export interface MobileNotificationCard {
   id: string;
-  channel: 'approvals' | 'deadlines' | 'security' | 'urgent';
+  channel: 'approvals' | 'deadlines' | 'security' | 'urgent' | 'phone_action' | 'focus_vip';
   title: string;
   body: string;
+  deepLinkUrl?: string;
+  fallbackWebUrl?: string;
+  actionLabel?: string;
   targetUrl: string;
   priority: 'high' | 'normal';
   createdAt: string;
@@ -78,6 +81,44 @@ export async function GET(req: NextRequest) {
     const notifyUrgentChats = prefs.notifyUrgentChats !== false;
 
     const notifications: MobileNotificationCard[] = [];
+
+    // 0a. High-priority queued Phone App deep-link action cards (up to 3 pending)
+    const pendingPhoneTasks = (state.phoneTasks || [])
+      .filter((t) => t && t.status === 'pending')
+      .slice(0, 3);
+    for (const t of pendingPhoneTasks) {
+      notifications.push({
+        id: 'phone-' + t.id,
+        channel: 'phone_action',
+        title: t.title,
+        body: t.description,
+        deepLinkUrl: t.deepLinkUrl,
+        fallbackWebUrl: t.fallbackWebUrl,
+        actionLabel: 'Open ' + t.app.toUpperCase(),
+        targetUrl: '/today?tab=work',
+        priority: 'high',
+        createdAt: t.createdAt || nowIso,
+      });
+    }
+
+    // 0b. High-priority Focus Shield VIP / Emergency breakthrough messages
+    if (state.focusShield?.active && Array.isArray(state.focusShield.heldMessages)) {
+      const vipHeld = state.focusShield.heldMessages.filter((m) => m.isVip).slice(0, 5);
+      for (const m of vipHeld) {
+        const tsKey = Date.parse(m.timestamp || '') || 0;
+        notifications.push({
+          id: `focus-vip-${m.chatId}-${tsKey}`,
+          channel: 'focus_vip',
+          title: `VIP Breakthrough (${state.focusShield.label}): ${m.chatName}`,
+          body: redactSecrets(m.body || '')
+            .replace(/\s+/g, ' ')
+            .slice(0, 140),
+          targetUrl: '/today?tab=inbox',
+          priority: 'high',
+          createdAt: m.timestamp || nowIso,
+        });
+      }
+    }
 
     // 1. High-priority exposed-secret security warnings
     if (notifySecrets) {

@@ -3,7 +3,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, resetWorkspace, saveWorkspace } from '@/lib/store';
 import { getRequestUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend } from '@/lib/agent-brain';
-import { callWorkerEndpoint } from '@/lib/agent-tools';
+import {
+  activateFocusShield,
+  callWorkerEndpoint,
+  deactivateFocusShield,
+} from '@/lib/agent-tools';
+import { buildRelationshipRadar } from '@/lib/relationship-radar';
+import { scanExpenseLedger, syncLedgerToGoogleSheet } from '@/lib/expense-ledger';
+import { buildPersonDossier } from '@/lib/person-dossier';
+import { generateNegotiationOptions } from '@/lib/negotiation-copilot';
+import { generateCommuteAudioBriefing } from '@/lib/commute-briefing';
+import { createPhoneActionTask } from '@/lib/super-app-runner';
 import { disconnectGoogleAccount, findCalendarFreeSlots, sendGmailMessage } from '@/lib/google-workspace';
 import { getActiveExposedSecretWarnings, syncCrossDayCommitments } from '@/lib/commitment-tracker';
 import { isBusinessLeadAlertChat, isPromotionalChat } from '@/lib/promo-filter';
@@ -23,6 +33,7 @@ import {
   McpScope,
   MobileAppPrefs,
   N8nWorkflowSkill,
+  PhoneActionTask,
   TeamMemberRole,
   TriageBucket,
   VaultLogin,
@@ -1396,6 +1407,213 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           ok: true,
           prefs: state.mobilePrefs,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'get_relationship_radar': {
+        const limit =
+          body.limit !== undefined && Number.isFinite(Number(body.limit))
+            ? Number(body.limit)
+            : undefined;
+        const onlyAtRisk = body.onlyAtRisk === true;
+        const radar = buildRelationshipRadar(state, { limit, onlyAtRisk });
+        return NextResponse.json({
+          ok: true,
+          radar,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'generate_commute_briefing': {
+        const res = await generateCommuteAudioBriefing(state, userId, {
+          sendToWhatsApp: Boolean(body.sendToWhatsApp),
+          voice: typeof body.voice === 'string' ? body.voice : undefined,
+        });
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: res.ok,
+          briefing: res.record,
+          ...(res.error ? { error: res.error } : {}),
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'generate_negotiation_options': {
+        const res = await generateNegotiationOptions(state, {
+          targetNameOrPhone: String(body.targetNameOrPhone || ''),
+          objectionContext: body.objectionContext ? String(body.objectionContext) : undefined,
+          floorPriceHint: body.floorPriceHint ? String(body.floorPriceHint) : undefined,
+        });
+        return NextResponse.json({
+          ...res,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'scan_expense_ledger': {
+        const res = await scanExpenseLedger(state, {
+          daysBack: Number(body.daysBack) || 60,
+          includeGmail: body.includeGmail !== false,
+          userId,
+        });
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          ...res,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'sync_ledger_to_sheet': {
+        const res = await syncLedgerToGoogleSheet(
+          state,
+          userId,
+          typeof body.sheetName === 'string' ? body.sheetName : undefined
+        );
+        return NextResponse.json({
+          ...res,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'build_person_dossier': {
+        const res = await buildPersonDossier(state, String(body.query || ''), userId);
+        return NextResponse.json({
+          ...res,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'enable_focus_shield': {
+        const focusShield = activateFocusShield(state, {
+          durationMinutes: Number(body.durationMinutes) || 60,
+          label: typeof body.label === 'string' ? body.label : undefined,
+          vipPhones: Array.isArray(body.vipPhones) ? body.vipPhones.map(String) : undefined,
+          vipNamesOrPhones: Array.isArray(body.vipNamesOrPhones)
+            ? body.vipNamesOrPhones.map(String)
+            : undefined,
+          autoAckMessage:
+            typeof body.autoAckMessage === 'string' ? body.autoAckMessage : undefined,
+        });
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          focusShield,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'disable_focus_shield': {
+        const { heldMessages, catchUpSummary } = deactivateFocusShield(state);
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          heldMessages,
+          heldCount: heldMessages.length,
+          catchUpSummary,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'dispatch_phone_task': {
+        const validApps = new Set<PhoneActionTask['app']>([
+          'redbus',
+          'swiggy',
+          'zomato',
+          'blinkit',
+          'uber',
+          'amazon',
+          'irctc',
+          'maps',
+          'upi',
+          'dialer',
+          'web',
+        ]);
+        const rawApp = String(body.app || 'web').trim().toLowerCase() as PhoneActionTask['app'];
+        const app: PhoneActionTask['app'] = validApps.has(rawApp) ? rawApp : 'web';
+        const title = String(body.title || `Open ${app.toUpperCase()}`).trim();
+        const description = String(body.description || body.query || title).trim();
+        const task = createPhoneActionTask(state, {
+          app,
+          title,
+          description,
+          query: typeof body.query === 'string' ? body.query : undefined,
+          customUrl: typeof body.customUrl === 'string' ? body.customUrl : undefined,
+        });
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          task,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'update_phone_task': {
+        const id = String(body.id || '').trim();
+        const status = String(body.status || '').trim() as PhoneActionTask['status'];
+        if (!id || !['pending', 'opened', 'completed', 'dismissed'].includes(status)) {
+          return NextResponse.json(
+            { ok: false, error: 'Valid phone task id and status are required.' },
+            { status: 400 }
+          );
+        }
+        const task = (state.phoneTasks || []).find((t) => t.id === id);
+        if (!task) {
+          return NextResponse.json({ ok: false, error: 'Phone task not found.' }, { status: 404 });
+        }
+        task.status = status;
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          task,
+          workspace: sanitizeWorkspaceForClient(state),
+          stats: buildWorkspaceStats(state),
+        });
+      }
+
+      case 'clear_stale_approvals': {
+        const rawMode = String(body.mode || 'stale').toLowerCase();
+        const mode: 'stale' | 'automation' | 'all' =
+          rawMode === 'automation' || rawMode === 'all' ? rawMode : 'stale';
+        const olderThanHours = Math.max(1, Math.min(720, Number(body.olderThanHours) || 48));
+        const thresholdMs = olderThanHours * 3_600_000;
+        const nowMs = Date.now();
+        let clearedCount = 0;
+
+        for (const draft of state.approvals || []) {
+          if (draft.status !== 'pending') continue;
+          const ageMs = Math.max(0, nowMs - (Date.parse(draft.createdAt || '') || nowMs));
+          const shouldClear =
+            (mode === 'stale' && ageMs >= thresholdMs) ||
+            (mode === 'automation' && draft.source === 'automation') ||
+            mode === 'all';
+          if (shouldClear) {
+            draft.status = 'rejected';
+            draft.resolvedAt = now;
+            draft.error =
+              mode === 'stale'
+                ? `Auto-expired after ${olderThanHours}h without approval`
+                : mode === 'automation'
+                  ? 'Dismissed automation draft'
+                  : 'Dismissed in bulk';
+            clearedCount++;
+          }
+        }
+        saveWorkspace(state, userId);
+        return NextResponse.json({
+          ok: true,
+          clearedCount,
           workspace: sanitizeWorkspaceForClient(state),
           stats: buildWorkspaceStats(state),
         });

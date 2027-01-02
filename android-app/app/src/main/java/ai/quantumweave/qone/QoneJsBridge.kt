@@ -12,6 +12,7 @@ class QoneJsBridge(
         fun onSetBiometricLock(enabled: Boolean): Boolean
         fun onIsBiometricLockEnabled(): Boolean
         fun onOpenExternalUrl(url: String)
+        fun onOpenAppDeepLink(deepLinkUrl: String, fallbackWebUrl: String)
         fun onShareText(title: String, text: String)
         fun onVibrateLight()
         fun onSyncNotificationsNow()
@@ -59,6 +60,15 @@ class QoneJsBridge(
     fun openExternalUrl(url: String) {
         if (url.isNotBlank()) {
             host.onOpenExternalUrl(url)
+        }
+    }
+
+    @JavascriptInterface
+    fun openAppDeepLink(deepLinkUrl: String?, fallbackWebUrl: String?) {
+        val cleanDeepLink = deepLinkUrl?.trim().orEmpty()
+        val cleanFallback = fallbackWebUrl?.trim().orEmpty()
+        if (cleanDeepLink.isNotEmpty() || cleanFallback.isNotEmpty()) {
+            host.onOpenAppDeepLink(cleanDeepLink, cleanFallback)
         }
     }
 

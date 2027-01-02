@@ -70,6 +70,8 @@ import QoneFlowPanel from '@/components/QoneFlowPanel';
 import CommitmentsAndSecurityPanel from '@/components/CommitmentsAndSecurityPanel';
 import WatchRulesAndAutomationsPanel from '@/components/WatchRulesAndAutomationsPanel';
 import InboxPowerBar from '@/components/InboxPowerBar';
+import ExecutiveIntelligenceHub from '@/components/ExecutiveIntelligenceHub';
+import PhoneTasksBanner from '@/components/PhoneTasksBanner';
 import {
   MobileAppSettingsCard,
   MobileBottomNav,
@@ -1871,6 +1873,17 @@ export default function Q1App() {
             }`}
           >
             {/* Mobile Top Segmented Switcher + Dedicated Voice Mic */}
+            {(workspace?.phoneTasks || []).some((t) => t.status === 'pending') && (
+              <div className="shrink-0 px-3 pt-2 bg-white">
+                <PhoneTasksBanner
+                  tasks={workspace?.phoneTasks ?? []}
+                  onWorkspaceRefresh={(ws) => {
+                    if (ws) setWorkspace(ws);
+                    else void fetchWorkspace();
+                  }}
+                />
+              </div>
+            )}
             <div className="lg:hidden shrink-0 bg-white border-b border-[#E5E7EB] px-3 py-2 flex items-center gap-2">
               <div className="flex-1 min-w-0 grid grid-cols-3 bg-[#F3F4F6] p-1 rounded-xl">
                 <button
@@ -2477,29 +2490,47 @@ export default function Q1App() {
 
                 {/* Collapsible "What needs you" Approval Card — strictly contained above chat thread */}
                 <div className="shrink-0 border-b border-[#E5E7EB] bg-white overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setApprovalsExpanded((v) => !v)}
-                    className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#111827] hover:bg-[#F8F9FA] cursor-pointer"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      {approvalsExpanded ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-[#6B7280]" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-[#6B7280]" />
-                      )}
-                      What needs you
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                        pendingApprovals.length > 0
-                          ? 'bg-[#111827] text-white'
-                          : 'bg-[#F4F4F6] text-[#6B7280]'
-                      }`}
+                  <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setApprovalsExpanded((v) => !v)}
+                      className="flex-1 flex items-center justify-between text-xs font-medium text-[#111827] hover:text-black cursor-pointer min-w-0"
                     >
-                      {pendingApprovals.length}
-                    </span>
-                  </button>
+                      <span className="flex items-center gap-1.5">
+                        {approvalsExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-[#6B7280]" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-[#6B7280]" />
+                        )}
+                        What needs you
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                          pendingApprovals.length > 0
+                            ? 'bg-[#111827] text-white'
+                            : 'bg-[#F4F4F6] text-[#6B7280]'
+                        }`}
+                      >
+                        {pendingApprovals.length}
+                      </span>
+                    </button>
+                    {pendingApprovals.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void mutateWorkspace(
+                            { action: 'clear_stale_approvals', mode: 'automation' },
+                            undefined,
+                            'Cleared old automation drafts'
+                          )
+                        }
+                        title="Dismiss queued automation drafts"
+                        className="text-[10px] font-medium px-2 py-0.5 rounded-md border border-[#E5E7EB] text-[#6B7280] hover:text-[#111827] hover:bg-[#F8F9FA] cursor-pointer shrink-0"
+                      >
+                        Clear auto
+                      </button>
+                    )}
+                  </div>
 
                   {approvalsExpanded && (
                     <div className="px-3 pb-3 space-y-2.5 max-h-[38vh] overflow-y-auto">
@@ -3119,6 +3150,25 @@ export default function Q1App() {
                   </button>
                 </div>
               </div>
+
+              {/* Queued Native Phone Deep-Link Tasks (RedBus, Swiggy, Zomato, Uber, etc.) */}
+              <PhoneTasksBanner
+                tasks={workspace?.phoneTasks ?? []}
+                onWorkspaceRefresh={(ws) => {
+                  if (ws) setWorkspace(ws);
+                  else void fetchWorkspace();
+                }}
+              />
+
+              {/* Qone Executive Intelligence Hub: Focus Shield, Deal Radar, Commute Audio, Negotiator, UPI Ledger, Dossier & Super-Apps */}
+              <ExecutiveIntelligenceHub
+                workspace={workspace}
+                onWorkspaceRefresh={(ws) => {
+                  if (ws) setWorkspace(ws);
+                  else void fetchWorkspace();
+                }}
+                onQuickAskQone={(p) => void runQuickAskQone(p)}
+              />
 
               {/* Persistent Cross-Day Commitments & Proactive Secret Security Alerts */}
               <CommitmentsAndSecurityPanel

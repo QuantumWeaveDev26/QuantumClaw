@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getWorkspace, listAllTenantIds, saveWorkspace } from '@/lib/store';
 import { sanitizeUserId } from '@/lib/tenants';
 import { dispatchWhatsAppSend, runQuantumClawAgent } from '@/lib/agent-brain';
+import { deactivateFocusShield } from '@/lib/agent-tools';
+import { buildPersonDossier } from '@/lib/person-dossier';
 import { generatePerisclawBriefing, generateSmartHourlyPulse } from '@/lib/proactive-briefing';
 import {
   buildApproachingDeadlineNudges,
@@ -80,6 +82,38 @@ function parseHmToMinutes(hm?: string): number | null {
   return h * 60 + min;
 }
 
+function extractMeetingPersonQuery(
+  ev: { summary?: string; attendees?: string[] },
+  ownerEmail?: string,
+  ownerName?: string
+): string | null {
+  const ownerEmailLower = (ownerEmail || '').trim().toLowerCase();
+  const ownerNameLower = (ownerName || '').trim().toLowerCase();
+  const ownerFirstLower = ownerNameLower.split(/\s+/)[0] || '';
+
+  for (const att of ev.attendees || []) {
+    const clean = String(att || '').trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (ownerEmailLower && lower === ownerEmailLower) continue;
+    if (ownerNameLower && lower === ownerNameLower) continue;
+    if (ownerFirstLower && ownerFirstLower.length >= 3 && lower === ownerFirstLower) continue;
+    return clean;
+  }
+
+  const summary = String(ev.summary || '').trim();
+  const withMatch = summary.match(
+    /\b(?:with|call\s+with|sync\s+with|1:1\s+with|meeting\s+with|demo\s+with|x|<>|\/|\-)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/
+  );
+  if (withMatch?.[1]) {
+    const candidate = withMatch[1].trim();
+    if (candidate.toLowerCase() !== ownerNameLower && candidate.toLowerCase() !== ownerFirstLower) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   const forceBriefing = req.nextUrl.searchParams.get('forceBriefing') === '1';
   const forcePulse = req.nextUrl.searchParams.get('forcePulse') === '1';
@@ -101,6 +135,48 @@ export async function POST(req: NextRequest) {
 
     let mutated = false;
     const actions: string[] = [];
+
+    // 0a. 48-Hour Stale Automation Draft Auto-Expiry (prevents approval queue bloat!)
+    const staleThresholdMs = 48 * 3_600_000;
+    let expiredDraftsCount = 0;
+    for (const draft of state.approvals || []) {
+      if (draft.status !== 'pending' || draft.source !== 'automation') continue;
+      const createdMs = Date.parse(draft.createdAt || '');
+      if (!Number.isNaN(createdMs) && nowMs - createdMs >= staleThresholdMs) {
+        draft.status = 'rejected';
+        draft.resolvedAt = nowIso;
+        draft.error = 'Auto-expired after 48h without approval';
+        expiredDraftsCount++;
+      }
+    }
+    if (expiredDraftsCount > 0) {
+      actions.push(`${userId}:stale_drafts_expired:${expiredDraftsCount}`);
+      mutated = true;
+    }
+
+    // 0b. Focus Shield Auto-Expiry & Post-Focus Catch-Up Delivery
+    if (
+      state.focusShield?.active &&
+      !Number.isNaN(Date.parse(state.focusShield.endsAt || '')) &&
+      Date.parse(state.focusShield.endsAt) <= nowMs
+    ) {
+      const { heldMessages, catchUpSummary } = deactivateFocusShield(state);
+      const sent = await deliverProactiveToOwner(ownerPhone, catchUpSummary, userId).catch(() => ({
+        ok: false,
+        via: undefined,
+      }));
+      if (sent.ok) {
+        if (!Array.isArray(state.agentHistory)) state.agentHistory = [];
+        state.agentHistory.push({
+          role: 'assistant',
+          text: catchUpSummary.slice(0, 2200),
+          time: nowIso,
+        });
+        if (state.agentHistory.length > 30) state.agentHistory = state.agentHistory.slice(-30);
+      }
+      actions.push(`${userId}:focus_shield_expired:${heldMessages.length}held`);
+      mutated = true;
+    }
 
     // 1. Run scheduled (or forced) Automations & Perisclaw Briefings with a resilient 45-min catch-up window
     //    (NEVER misses 08:00 AM or 20:00 PM due to timer drift or container restarts!)
@@ -331,12 +407,53 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2c. Pre-Call Google Meet Briefings (15-20 min before upcoming Calendar meetings)
+    // 2c. Pre-Call Google Meet Briefings (15-20 min before) & 10-Minute Pre-Call Person Dossier Auto-Delivery (5-15 min before)
     if (state.settings.googleOAuth?.accessToken) {
       const soon = await listUpcomingMeetingsSoon(state, 18, userId).catch(() => ({ ok: false, events: [] }));
       if (soon.ok && soon.events && soon.events.length > 0) {
         if (!Array.isArray(state.briefedCalendarEventIds)) state.briefedCalendarEventIds = [];
+        if (!Array.isArray(state.preCallDossierSentEventIds)) state.preCallDossierSentEventIds = [];
+
         for (const ev of soon.events) {
+          // 10-Minute Pre-Call Person Dossier (5-15 min window before start)
+          const startMs = Date.parse(ev.start || '');
+          const minsUntilStart = !Number.isNaN(startMs) ? (startMs - nowMs) / 60_000 : -1;
+          if (
+            minsUntilStart >= 5 &&
+            minsUntilStart <= 15 &&
+            !state.preCallDossierSentEventIds.includes(ev.id)
+          ) {
+            const personQuery = extractMeetingPersonQuery(
+              ev,
+              state.settings.googleOAuth?.email,
+              state.settings.ownerName
+            );
+            if (personQuery) {
+              const dossier = await buildPersonDossier(state, personQuery, userId).catch(() => null);
+              if (dossier?.ok && dossier.formattedBrief) {
+                const dossierMsg = [
+                  `🎯 *10-Min Pre-Call Dossier — ${ev.summary}*`,
+                  ev.meetLink ? `Google Meet: ${ev.meetLink}` : '',
+                  '',
+                  dossier.formattedBrief,
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+                const sentDossier = await deliverProactiveToOwner(ownerPhone, dossierMsg, userId).catch(
+                  () => ({ ok: false })
+                );
+                if (sentDossier.ok) {
+                  state.preCallDossierSentEventIds.push(ev.id);
+                  if (state.preCallDossierSentEventIds.length > 50) {
+                    state.preCallDossierSentEventIds = state.preCallDossierSentEventIds.slice(-50);
+                  }
+                  actions.push(`${userId}:precall_dossier:${ev.id}:${dossier.name}`);
+                  mutated = true;
+                }
+              }
+            }
+          }
+
           if (state.briefedCalendarEventIds.includes(ev.id)) continue;
           state.briefedCalendarEventIds.push(ev.id);
           if (state.briefedCalendarEventIds.length > 50) {

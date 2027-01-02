@@ -337,6 +337,58 @@ export interface MobileAppPrefs {
   quietHoursEndIst?: string; // e.g. "07:30"
 }
 
+export interface FocusShieldState {
+  active: boolean;
+  label: string; // e.g. "Deep Work", "In Client Meeting", "Driving"
+  startedAt: string;
+  endsAt: string;
+  autoAckMessage: string;
+  vipPhones: string[];
+  ackedChatIds: string[];
+  heldMessages: Array<{
+    chatId: string;
+    chatName: string;
+    phone: string;
+    body: string;
+    timestamp: string;
+    isVip?: boolean;
+  }>;
+}
+
+export interface LedgerEntry {
+  id: string;
+  dateIso: string;
+  vendor: string;
+  amountInr: number;
+  direction: 'expense' | 'income';
+  category: 'travel' | 'food' | 'telecom' | 'software' | 'client_payment' | 'bills' | 'other';
+  source: 'whatsapp' | 'gmail' | 'manual';
+  sourceChatName: string;
+  refId?: string;
+  recurringRenewalIso?: string;
+  notes?: string;
+}
+
+export interface PhoneActionTask {
+  id: string;
+  app: 'redbus' | 'swiggy' | 'zomato' | 'blinkit' | 'uber' | 'amazon' | 'irctc' | 'maps' | 'upi' | 'dialer' | 'web';
+  title: string;
+  description: string;
+  deepLinkUrl: string;
+  fallbackWebUrl: string;
+  status: 'pending' | 'opened' | 'completed' | 'dismissed';
+  createdAt: string;
+}
+
+export interface CommuteBriefingRecord {
+  id: string;
+  createdAt: string;
+  script: string;
+  audioUrl?: string;
+  durationHintSec: number;
+  deliveredToWhatsApp?: boolean;
+}
+
 export interface ClawWorkspace {
   settings: ClawSettings;
   chats: ClawChat[];
@@ -353,6 +405,11 @@ export interface ClawWorkspace {
   billing?: BillingProfile;
   mobileDevices?: MobileDeviceRecord[];
   mobilePrefs?: MobileAppPrefs;
+  focusShield?: FocusShieldState;
+  ledgerEntries?: LedgerEntry[];
+  phoneTasks?: PhoneActionTask[];
+  latestCommuteBriefing?: CommuteBriefingRecord;
+  preCallDossierSentEventIds?: string[];
   syncedMeetDriveFileIds?: string[];
   lastMeetSyncAt?: string;
   proactiveSuggestedChatKeys?: string[];

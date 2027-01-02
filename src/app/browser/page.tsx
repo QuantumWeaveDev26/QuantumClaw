@@ -62,11 +62,54 @@ interface ClickRipple {
 const VIEWPORT_W = 1280;
 const VIEWPORT_H = 800;
 
-const QUICK_LAUNCH_SITES = [
+const EVERYDAY_APPS_PORTALS = [
+  {
+    name: 'RedBus',
+    url: 'https://www.redbus.in',
+    subtitle: 'Bus tickets & RedCare',
+  },
+  {
+    name: 'Swiggy',
+    url: 'https://www.swiggy.com',
+    subtitle: 'Food & Instamart',
+  },
+  {
+    name: 'Zomato',
+    url: 'https://www.zomato.com',
+    subtitle: 'Delivery & dining',
+  },
+  {
+    name: 'Blinkit',
+    url: 'https://blinkit.com',
+    subtitle: '10-min groceries',
+  },
+  {
+    name: 'Amazon',
+    url: 'https://www.amazon.in/gp/css/order-history',
+    subtitle: 'Orders & returns',
+  },
+  {
+    name: 'IRCTC',
+    url: 'https://www.irctc.co.in',
+    subtitle: 'Rail bookings & PNR',
+  },
+  {
+    name: 'MakeMyTrip',
+    url: 'https://www.makemytrip.com',
+    subtitle: 'Flights & hotels',
+  },
+  {
+    name: 'Uber',
+    url: 'https://m.uber.com',
+    subtitle: 'Rides & receipts',
+  },
+];
+
+const TELECOM_PORTALS = [
   {
     name: 'MyJio',
     url: 'https://www.jio.com/selfcare/login/',
-    subtitle: 'Mobile & JioFiber plans',
+    subtitle: 'Mobile & JioFiber',
   },
   {
     name: 'Airtel',
@@ -74,10 +117,28 @@ const QUICK_LAUNCH_SITES = [
     subtitle: 'Postpaid & broadband',
   },
   {
-    name: 'IRCTC',
-    url: 'https://www.irctc.co.in/nget/train-search',
-    subtitle: 'Rail bookings & PNR',
+    name: 'Vi',
+    url: 'https://www.myvi.in/account',
+    subtitle: 'Plans & recharge',
   },
+  {
+    name: 'BSNL',
+    url: 'https://portal.bsnl.in/',
+    subtitle: 'Bharat Fiber & bills',
+  },
+  {
+    name: 'ACT Fibernet',
+    url: 'https://www.actcorp.in/my-account',
+    subtitle: 'Broadband account',
+  },
+  {
+    name: 'Tata Play',
+    url: 'https://www.tataplay.com/my-account',
+    subtitle: 'DTH packs & Binge',
+  },
+];
+
+const WORK_PORTALS = [
   {
     name: 'Zoho',
     url: 'https://accounts.zoho.com/signin',
@@ -567,7 +628,7 @@ export default function LiveBrowserPage() {
                   urlFocusedRef.current = false;
                 }}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Enter URL (myjio.com, airtel.in, zoho.com, aws)..."
+                placeholder="Enter URL (redbus.in, swiggy.com, myjio.com, zoho.com)..."
                 className="w-full min-h-[40px] pl-8 pr-3 py-1.5 text-base sm:text-sm bg-[#F8F9FA] border border-[#E5E7EB] rounded-lg focus:outline-none focus:bg-white focus:border-[#111827] transition-colors"
               />
             </div>
@@ -1100,6 +1161,14 @@ export default function LiveBrowserPage() {
               </div>
             </div>
 
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-emerald-950">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                <strong className="font-semibold">Checkout Protected:</strong> Qone prepares bookings
+                &amp; carts and ALWAYS hands over to you before payment or UPI confirmation.
+              </span>
+            </div>
+
             <div className="text-[11px] text-[#6B7280] flex flex-wrap items-center justify-between gap-2 px-1">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -1110,8 +1179,8 @@ export default function LiveBrowserPage() {
           </div>
         ) : (
           /* Inactive / Quick Launch Screen */
-          <div className="flex-1 flex items-center justify-center py-4 sm:py-10">
-            <div className="w-full max-w-2xl rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-8 shadow-xs">
+          <div className="flex-1 flex items-center justify-center py-4 sm:py-8">
+            <div className="w-full max-w-3xl rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-8 shadow-xs">
               <div className="flex items-center justify-between gap-3 mb-4">
                 <div className="w-11 h-11 rounded-xl bg-[#111827] text-emerald-400 flex items-center justify-center">
                   <Globe className="w-5 h-5" />
@@ -1126,10 +1195,21 @@ export default function LiveBrowserPage() {
                 Qone On-Demand Cloud Browser
               </h1>
               <p className="text-sm text-[#6B7280] mt-1.5 leading-relaxed">
-                Launch a persistent private browser for portals like MyJio, Airtel, IRCTC, Zoho, or AWS.
-                Autofill saved AES-256 origin-locked logins in 1 tap or enter OTPs safely yourself, then hand
-                control straight back to Qone.
+                Launch a persistent private browser for everyday Indian super-apps, telecom portals, and work
+                consoles. Autofill saved AES-256 origin-locked logins in 1 tap or enter OTPs safely yourself,
+                then hand control straight back to Qone.
               </p>
+
+              {/* Checkout Protected Payment Safety Badge */}
+              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-3 flex items-start gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <p className="text-xs sm:text-sm text-emerald-950 leading-snug">
+                  <strong className="font-semibold">Checkout Protected:</strong> Qone prepares bookings &amp;
+                  carts and ALWAYS hands over to you before payment or UPI confirmation.
+                </p>
+              </div>
 
               {/* Saved Vault Portals Quick Open */}
               {vaultLogins.length > 0 && (
@@ -1158,29 +1238,90 @@ export default function LiveBrowserPage() {
                 </div>
               )}
 
-              {/* 1-Click Quick Launch */}
+              {/* Everyday Apps & Bookings Quick Portals */}
               <div className="mt-6">
-                <div className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] mb-2.5">
-                  1-Click Quick Launch
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                    Everyday Apps &amp; Bookings
+                  </div>
+                  <span className="text-[11px] font-medium text-emerald-700">
+                    Handover before payment
+                  </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {QUICK_LAUNCH_SITES.map((site) => (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {EVERYDAY_APPS_PORTALS.map((site) => (
                     <button
                       key={site.name}
                       type="button"
                       disabled={busyAction === 'open'}
                       onClick={() => void handleOpenUrl(site.url)}
-                      className="min-h-[68px] text-left p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] hover:bg-white hover:border-[#111827] transition-all group disabled:opacity-50"
+                      className="min-h-[68px] text-left p-3 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] hover:bg-white hover:border-[#111827] transition-all group disabled:opacity-50"
                     >
-                      <div className="text-sm font-semibold text-[#111827] flex items-center justify-between">
-                        <span>{site.name}</span>
+                      <div className="text-sm font-semibold text-[#111827] flex items-center justify-between gap-1">
+                        <span className="truncate">{site.name}</span>
                         {busyAction === 'open' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6B7280]" />
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6B7280] shrink-0" />
                         ) : (
-                          <Globe className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#111827]" />
+                          <Globe className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#111827] shrink-0" />
                         )}
                       </div>
-                      <div className="text-xs text-[#6B7280] mt-0.5">{site.subtitle}</div>
+                      <div className="text-[11px] text-[#6B7280] mt-0.5 truncate">{site.subtitle}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Telecom Quick Portals */}
+              <div className="mt-5">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] mb-2.5">
+                  Telecom &amp; Broadband Portals
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {TELECOM_PORTALS.map((site) => (
+                    <button
+                      key={site.name}
+                      type="button"
+                      disabled={busyAction === 'open'}
+                      onClick={() => void handleOpenUrl(site.url)}
+                      className="min-h-[64px] text-left p-3 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] hover:bg-white hover:border-[#111827] transition-all group disabled:opacity-50"
+                    >
+                      <div className="text-sm font-semibold text-[#111827] flex items-center justify-between gap-1">
+                        <span className="truncate">{site.name}</span>
+                        {busyAction === 'open' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6B7280] shrink-0" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#111827] shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-xs text-[#6B7280] mt-0.5 truncate">{site.subtitle}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Work & Cloud Portals */}
+              <div className="mt-5">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#6B7280] mb-2.5">
+                  Work &amp; Cloud Portals
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {WORK_PORTALS.map((site) => (
+                    <button
+                      key={site.name}
+                      type="button"
+                      disabled={busyAction === 'open'}
+                      onClick={() => void handleOpenUrl(site.url)}
+                      className="min-h-[64px] text-left p-3 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] hover:bg-white hover:border-[#111827] transition-all group disabled:opacity-50"
+                    >
+                      <div className="text-sm font-semibold text-[#111827] flex items-center justify-between gap-1">
+                        <span className="truncate">{site.name}</span>
+                        {busyAction === 'open' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6B7280] shrink-0" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#111827] shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-xs text-[#6B7280] mt-0.5 truncate">{site.subtitle}</div>
                     </button>
                   ))}
                 </div>

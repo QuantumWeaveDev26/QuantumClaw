@@ -6,6 +6,9 @@ import {
   ClawMission,
   ClawReminder,
   ClawWorkspace,
+  FocusShieldState,
+  LedgerEntry,
+  PhoneActionTask,
   UserFact,
   WikiEntry,
 } from './types';
@@ -24,6 +27,17 @@ import {
   syncCrossDayCommitments,
 } from './commitment-tracker';
 import { normalizeVaultOrigin } from './vault-crypto';
+import { buildRelationshipRadar } from './relationship-radar';
+import { scanExpenseLedger, syncLedgerToGoogleSheet } from './expense-ledger';
+import { buildPersonDossier } from './person-dossier';
+import { generateNegotiationOptions } from './negotiation-copilot';
+import { generateCommuteAudioBriefing } from './commute-briefing';
+import {
+  SUPER_APP_CATALOG,
+  checkBookingOrOrderMultiSource,
+  createPhoneActionTask,
+  type SuperAppKey,
+} from './super-app-runner';
 import {
   appendGoogleSheetRow,
   buildGoogleConnectUrl,
@@ -738,6 +752,151 @@ export function buildLeadsReport(
       count: u.count,
     })),
     summaryText: blocks.join('\n\n'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Focus Shield Autopilot Helpers (shared across Tools, Slash Commands, Scheduler & REST API)
+// ---------------------------------------------------------------------------
+
+function formatIstShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function activateFocusShield(
+  state: ClawWorkspace,
+  opts?: {
+    durationMinutes?: number;
+    label?: string;
+    vipNamesOrPhones?: string[];
+    vipPhones?: string[];
+    autoAckMessage?: string;
+  }
+): FocusShieldState {
+  const durationMinutes = Math.min(
+    720,
+    Math.max(5, Math.round(Number(opts?.durationMinutes) || 60))
+  );
+  const label = String(opts?.label || '').trim().slice(0, 60) || 'Deep Work';
+  const startedAt = new Date().toISOString();
+  const endsAt = new Date(Date.now() + durationMinutes * 60_000).toISOString();
+
+  const rawVips = [
+    ...(Array.isArray(opts?.vipPhones) ? opts!.vipPhones : []),
+    ...(Array.isArray(opts?.vipNamesOrPhones) ? opts!.vipNamesOrPhones : []),
+  ];
+  const vipSet = new Set<string>();
+  const vipPhones: string[] = [];
+  for (const item of rawVips) {
+    const raw = String(item || '').trim();
+    if (!raw) continue;
+    const direct = normalizeWhatsAppPhone(raw);
+    let resolved = direct.length >= 10 ? direct : '';
+    if (!resolved) {
+      const cand = resolveWhatsAppRecipients(state, raw).find((c) => !c.isGroup && c.phone);
+      if (cand?.phone) resolved = normalizeWhatsAppPhone(cand.phone);
+    }
+    if (resolved.length >= 10) {
+      const key = resolved.slice(-10);
+      if (!vipSet.has(key)) {
+        vipSet.add(key);
+        vipPhones.push(resolved);
+      }
+    }
+  }
+
+  const ownerName = (state.settings.ownerName || 'I').trim().split(/\s+/)[0] || 'I';
+  const endsAtIst = formatIstShortTime(endsAt);
+  const defaultAck = `Hi — this is ${state.settings.brandName || 'Qone'}, ${ownerName}'s assistant. ${ownerName} is currently in ${label} mode until ${endsAtIst} IST. Your message has been noted for catch-up right after. If it's urgent, reply with "URGENT" and I'll alert them right away.`;
+  const autoAckMessage = String(opts?.autoAckMessage || '').trim() || defaultAck;
+
+  const focus: FocusShieldState = {
+    active: true,
+    label,
+    startedAt,
+    endsAt,
+    autoAckMessage,
+    vipPhones,
+    ackedChatIds: [],
+    heldMessages: [],
+  };
+  state.focusShield = focus;
+  return focus;
+}
+
+export function formatFocusShieldCatchUpDigest(focus?: FocusShieldState | null): string {
+  const label = focus?.label || 'Focus';
+  const held = Array.isArray(focus?.heldMessages) ? focus!.heldMessages : [];
+  if (held.length === 0) {
+    return [
+      `*Focus Shield Ended (${label})*`,
+      '',
+      'All clear — no messages arrived while Focus Shield was active.',
+    ].join('\n');
+  }
+
+  const vips = held.filter((m) => m.isVip);
+  const regular = held.filter((m) => !m.isVip);
+  const lines: string[] = [
+    `*Post-Focus Catch-Up Digest (${label})*`,
+    `Held *${held.length}* message${held.length === 1 ? '' : 's'}${vips.length > 0 ? ` · *${vips.length} VIP/Urgent*` : ''}`,
+    '',
+  ];
+
+  if (vips.length > 0) {
+    lines.push('*VIP / Urgent Breakthroughs:*');
+    for (const m of vips.slice(0, 8)) {
+      lines.push(
+        `• *${m.chatName}* (${formatIstShortTime(m.timestamp)} IST): "${redactSecrets(m.body || '').replace(/\s+/g, ' ').slice(0, 140)}"`
+      );
+    }
+    if (regular.length > 0) lines.push('');
+  }
+
+  if (regular.length > 0) {
+    lines.push('*Held Messages:*');
+    for (const m of regular.slice(0, 12)) {
+      lines.push(
+        `• *${m.chatName}* (${formatIstShortTime(m.timestamp)} IST): "${redactSecrets(m.body || '').replace(/\s+/g, ' ').slice(0, 140)}"`
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function deactivateFocusShield(state: ClawWorkspace): {
+  wasActive: boolean;
+  label: string;
+  heldMessages: FocusShieldState['heldMessages'];
+  catchUpSummary: string;
+} {
+  const prev = state.focusShield;
+  const wasActive = Boolean(prev?.active);
+  const label = prev?.label || 'Focus';
+  const heldMessages = Array.isArray(prev?.heldMessages) ? [...prev.heldMessages] : [];
+  const catchUpSummary = formatFocusShieldCatchUpDigest(prev);
+
+  if (prev) {
+    state.focusShield = {
+      ...prev,
+      active: false,
+      endsAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    wasActive,
+    label,
+    heldMessages,
+    catchUpSummary,
   };
 }
 
@@ -2290,6 +2449,263 @@ export const AGENT_TOOLS = [
       },
     },
   },
+
+  // ---- EXECUTIVE INTELLIGENCE, FOCUS SHIELD, UPI LEDGER & INDIAN SUPER-APPS (14 NEW TOOLS -> 85 TOTAL) ----
+  {
+    type: 'function',
+    function: {
+      name: 'get_relationship_radar',
+      description:
+        'Scan active human WhatsApp chats (strictly excluding promo, archived, and blocked chats) to detect revenue/relationship risks: uncollected payments, stalled quotes with ₹ pipeline value, ghosting contacts, and response drift, with tailored follow-ups.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Max contacts to return (default 15, max 100).' },
+          onlyAtRisk: { type: 'boolean', description: 'If true, return only at-risk contacts (default false).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_person_dossier',
+      description:
+        'Build a 1-tap Pre-Call Person Dossier fusing 1-on-1 WhatsApp DM history, every shared WhatsApp group mention, open commitments, meeting notes, recent Gmail threads, Drive files, relationship health score, and a tailored opening line.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Person name, phone number, or email address.' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_negotiation_options',
+      description:
+        'Shadow Negotiator Copilot: reads the latest 25 WhatsApp messages with a contact + pricing wiki and generates 3 distinct tactical reply options (hold_firm, value_swap, urgency_close) matched to the owner’s writing voice.',
+      parameters: {
+        type: 'object',
+        properties: {
+          targetNameOrPhone: { type: 'string', description: 'Contact name or phone number.' },
+          objectionContext: { type: 'string', description: 'Optional client objection or pricing context.' },
+          floorPriceHint: { type: 'string', description: 'Optional floor price or boundary never to undercut.' },
+        },
+        required: ['targetNameOrPhone'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'scan_expense_ledger',
+      description:
+        'Scan synced WhatsApp transactional chats (banks, UPI, Swiggy, Jio, RedBus, Amazon, IRCTC) and optionally Gmail receipts to extract deduplicated Indian ₹ expenses, client inflows, category totals, and upcoming subscription/telecom renewals.',
+      parameters: {
+        type: 'object',
+        properties: {
+          daysBack: { type: 'number', description: 'How many days back to scan (default 30, max 365).' },
+          includeGmail: { type: 'boolean', description: 'Also scan Gmail receipts if Google is connected (default true).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'log_expense_to_sheet',
+      description:
+        'Export and deduplicate Qone’s Expense & Revenue Ledger entries into a Google Sheet (creates the sheet if it does not exist yet).',
+      parameters: {
+        type: 'object',
+        properties: {
+          sheetName: { type: 'string', description: 'Optional Google Sheet title (default "Qone Expense & Revenue Ledger").' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_commute_audio_briefing',
+      description:
+        'Generate a crisp 60-second spoken executive audio briefing (MP3 + clean voice script) covering top urgent WhatsApp replies, deal risks, today’s deadlines, calendar meetings, and 30-day UPI spend pulse, with optional WhatsApp audio delivery.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sendToWhatsApp: { type: 'boolean', description: 'Also send the synthesized MP3 audio directly to the owner on WhatsApp (default false).' },
+          voice: { type: 'string', description: 'Optional TTS voice name (e.g. nova, alloy, onyx, coral) or ElevenLabs voice ID.' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_focus_shield',
+      description:
+        'Control Qone Focus Shield Autopilot (enable Deep Work / In Meeting / Driving mode with polite 1-time auto-ack & VIP/emergency breakthrough, disable with Post-Focus Catch-Up Digest, or check current status).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['enable', 'disable', 'status'],
+            description: 'Enable Focus Shield, disable it (returning held messages digest), or check status.',
+          },
+          durationMinutes: { type: 'number', description: 'Duration in minutes when enabling (default 60, max 720).' },
+          label: { type: 'string', description: 'Session label when enabling (e.g. "Deep Work", "In Client Meeting", "Driving").' },
+          vipNamesOrPhones: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional VIP contact names or phone numbers allowed to break through immediately.',
+          },
+          autoAckMessage: { type: 'string', description: 'Optional custom polite one-time auto-acknowledgment message.' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_booking_or_order',
+      description:
+        'Multi-source Indian Super-App booking & order checker: searches transactional WhatsApp chats AND Gmail in parallel to extract structured PNR, Ticket/Order ID, Operator, Departure/Boarding Time, Boarding Point, Seat No, Driver Phone, ETA, and Amount Paid.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search query (e.g. "RedBus ticket to Hyderabad", "Amazon delivery", "IRCTC PNR").' },
+          app: { type: 'string', description: 'Optional app name hint (redbus, swiggy, zomato, blinkit, amazon, irctc, makemytrip, uber, bookmyshow, jio, airtel).' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'prepare_super_app_order',
+      description:
+        'Prepare a RedBus, Swiggy, Zomato, Blinkit, Amazon, IRCTC, MakeMyTrip, or Uber search/cart via Cloud Browser and/or queue a 1-tap native Android Phone App deep-link card. STRICT SAFETY RULE: NEVER completes payment or checkout automatically — always hands over to the user.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app: {
+            type: 'string',
+            enum: ['redbus', 'swiggy', 'zomato', 'blinkit', 'amazon', 'irctc', 'makemytrip', 'uber'],
+            description: 'Target Indian Super-App.',
+          },
+          query: { type: 'string', description: 'Item, route, destination, or order query.' },
+          openInCloudBrowser: { type: 'boolean', description: 'Open the super-app search URL in Qone Live Cloud Browser (default false).' },
+          alsoQueuePhoneApp: { type: 'boolean', description: 'Queue a 1-tap native phone deep-link card on Qone Android/Dashboard (default true).' },
+        },
+        required: ['app', 'query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'dispatch_phone_app_action',
+      description:
+        'Push a 1-tap native Android deep-link action card (redbus://, swiggy://, zomato://, blinkit://, uber://, upi://, geo:, tel:, amazon, irctc, web) to the user’s Qone Android app and Dashboard.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app: {
+            type: 'string',
+            enum: ['redbus', 'swiggy', 'zomato', 'blinkit', 'uber', 'amazon', 'irctc', 'maps', 'upi', 'dialer', 'web'],
+            description: 'Target app or native phone protocol.',
+          },
+          title: { type: 'string', description: 'Short card title shown on the phone notification.' },
+          description: { type: 'string', description: 'Optional helpful context shown on the card.' },
+          query: { type: 'string', description: 'Search query, PNR, address, UPI VPA/amount, or phone number.' },
+          customUrl: { type: 'string', description: 'Optional explicit deep-link or HTTPS URL.' },
+        },
+        required: ['app', 'title'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_stale_approvals',
+      description:
+        'Inspect or clean up pending approval drafts: list pending drafts with age, expire stale drafts older than N hours (default 48h), dismiss all pending automation drafts, or clear all pending drafts.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'expire_stale', 'dismiss_all_automation', 'dismiss_all_pending'],
+            description: 'Cleanup action to run on pending approval drafts.',
+          },
+          olderThanHours: { type: 'number', description: 'Age threshold in hours for list/expire_stale (default 48).' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_manual_ledger_entry',
+      description:
+        'Manually log an Indian Rupee (₹) expense or client income entry into Qone’s Expense & Revenue Ledger.',
+      parameters: {
+        type: 'object',
+        properties: {
+          vendor: { type: 'string', description: 'Merchant, vendor, or client name.' },
+          amountInr: { type: 'number', description: 'Amount in INR (must be > 0).' },
+          direction: { type: 'string', enum: ['expense', 'income'], description: 'Whether money was spent or received.' },
+          category: {
+            type: 'string',
+            enum: ['travel', 'food', 'telecom', 'software', 'client_payment', 'bills', 'other'],
+            description: 'Optional expense/income category.',
+          },
+          notes: { type: 'string', description: 'Optional short note or reference.' },
+        },
+        required: ['vendor', 'amountInr', 'direction'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_phone_action_tasks',
+      description: 'List queued native Android / phone deep-link action cards (pending by default, or all including completed/dismissed).',
+      parameters: {
+        type: 'object',
+        properties: {
+          includeCompleted: { type: 'boolean', description: 'Include opened, completed, and dismissed tasks (default false).' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_upcoming_renewals',
+      description:
+        'Scan synced WhatsApp transactions/ledger and list upcoming telecom, broadband, and software subscription renewals/expiries within the next N days (default 10 days).',
+      parameters: {
+        type: 'object',
+        properties: {
+          daysAhead: { type: 'number', description: 'Lookahead window in days (default 10, max 90).' },
+        },
+        required: [],
+      },
+    },
+  },
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -3421,6 +3837,28 @@ export async function executeAgentTool(
             ok: false,
             error:
               'userIntentQuote is required to confirm the user explicitly requested an outbound message.',
+          }),
+          mutated: false,
+        };
+      }
+      const metaPingRegex =
+        /^(?:reply\s+with\s+(?:just|only)?\s*[:\-]?\s*["']?[a-z0-9 .,!?-]{1,20}["']?|say\s+(?:just|only)?\s*[:\-]?\s*["']?(?:ok|okay|yes|pong|hi|hello|ready|done)["']?|ping|pong|test|ok|okay)[\s.!?]*$/i;
+      const targetTokens = rawTarget
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3);
+      const intentNamesTarget =
+        targetTokens.length > 0 &&
+        targetTokens.some((tok) => userIntentQuote.toLowerCase().includes(tok));
+      if (
+        (metaPingRegex.test(userIntentQuote) && !intentNamesTarget) ||
+        (metaPingRegex.test(message) && message.length <= 16 && !intentNamesTarget)
+      ) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error:
+              'Refused: the prompt looks like a direct meta-ping/test to Qone rather than an explicit request naming an external WhatsApp recipient.',
           }),
           mutated: false,
         };
@@ -4986,6 +5424,390 @@ export async function executeAgentTool(
           liveBrowserUrl: `${baseUrl}/browser`,
         }),
         mutated: false,
+      };
+    }
+
+    // ---- EXECUTIVE INTELLIGENCE, FOCUS SHIELD, UPI LEDGER & INDIAN SUPER-APPS ----
+    case 'get_relationship_radar': {
+      const limit = typeof args.limit === 'number' ? args.limit : undefined;
+      const onlyAtRisk = args.onlyAtRisk === true;
+      const res = buildRelationshipRadar(state, { limit, onlyAtRisk });
+      return { output: JSON.stringify({ ok: true, ...res }), mutated: false };
+    }
+
+    case 'get_person_dossier': {
+      const query = String(args.query || '').trim();
+      const res = await buildPersonDossier(state, query, userId);
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'generate_negotiation_options': {
+      const res = await generateNegotiationOptions(state, {
+        targetNameOrPhone: String(args.targetNameOrPhone || '').trim(),
+        objectionContext: args.objectionContext ? String(args.objectionContext).trim() : undefined,
+        floorPriceHint: args.floorPriceHint ? String(args.floorPriceHint).trim() : undefined,
+      });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'scan_expense_ledger': {
+      const daysBack = typeof args.daysBack === 'number' ? args.daysBack : undefined;
+      const includeGmail = args.includeGmail !== false;
+      const res = await scanExpenseLedger(state, { daysBack, includeGmail, userId });
+      return {
+        output: JSON.stringify({ ok: true, ...res }),
+        mutated: res.addedCount > 0,
+      };
+    }
+
+    case 'log_expense_to_sheet': {
+      const sheetName = args.sheetName ? String(args.sheetName).trim() : undefined;
+      const res = await syncLedgerToGoogleSheet(state, userId, sheetName);
+      return {
+        output: JSON.stringify(
+          res.ok
+            ? res
+            : { ...res, connectUrl: buildGoogleConnectUrl(state, undefined, userId) }
+        ),
+        mutated: false,
+      };
+    }
+
+    case 'generate_commute_audio_briefing': {
+      const sendToWhatsApp = args.sendToWhatsApp === true;
+      const voice = args.voice ? String(args.voice).trim() : undefined;
+      const res = await generateCommuteAudioBriefing(state, userId, { sendToWhatsApp, voice });
+      return {
+        output: JSON.stringify({
+          ...res,
+          ...(res.record.audioUrl ? { fullAudioUrl: `${baseUrl}${res.record.audioUrl}` } : {}),
+        }),
+        mutated: true,
+      };
+    }
+
+    case 'manage_focus_shield': {
+      const act = String(args.action || 'status').toLowerCase();
+      if (act === 'enable') {
+        const focus = activateFocusShield(state, {
+          durationMinutes: typeof args.durationMinutes === 'number' ? args.durationMinutes : undefined,
+          label: args.label ? String(args.label) : undefined,
+          vipNamesOrPhones: Array.isArray(args.vipNamesOrPhones)
+            ? args.vipNamesOrPhones.map((v) => String(v))
+            : undefined,
+          autoAckMessage: args.autoAckMessage ? String(args.autoAckMessage) : undefined,
+        });
+        return {
+          output: JSON.stringify({
+            ok: true,
+            action: 'enabled',
+            focusShield: focus,
+            endsAtIst: formatIstShortTime(focus.endsAt),
+          }),
+          mutated: true,
+        };
+      }
+      if (act === 'disable') {
+        const res = deactivateFocusShield(state);
+        return {
+          output: JSON.stringify({
+            ok: true,
+            action: 'disabled',
+            wasActive: res.wasActive,
+            label: res.label,
+            heldCount: res.heldMessages.length,
+            heldMessages: res.heldMessages,
+            catchUpSummary: res.catchUpSummary,
+          }),
+          mutated: true,
+        };
+      }
+      const fsState = state.focusShield;
+      const isLive = Boolean(fsState?.active && Date.parse(fsState.endsAt || '') > Date.now());
+      return {
+        output: JSON.stringify({
+          ok: true,
+          action: 'status',
+          active: isLive,
+          focusShield: fsState || null,
+          heldCount: fsState?.heldMessages?.length || 0,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'check_booking_or_order': {
+      const query = String(args.query || '').trim();
+      const app = args.app ? String(args.app).trim() : undefined;
+      const res = await checkBookingOrOrderMultiSource(state, { query, app, userId });
+      return { output: JSON.stringify(res), mutated: false };
+    }
+
+    case 'prepare_super_app_order': {
+      const appKeyRaw = String(args.app || '').trim().toLowerCase() as SuperAppKey;
+      const allowedApps: SuperAppKey[] = [
+        'redbus',
+        'swiggy',
+        'zomato',
+        'blinkit',
+        'amazon',
+        'irctc',
+        'makemytrip',
+        'uber',
+      ];
+      if (!allowedApps.includes(appKeyRaw)) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: `Unsupported super-app "${args.app}". Supported: ${allowedApps.join(', ')}.`,
+          }),
+          mutated: false,
+        };
+      }
+      const query = String(args.query || '').trim();
+      if (!query) {
+        return {
+          output: JSON.stringify({ ok: false, error: 'query is required.' }),
+          mutated: false,
+        };
+      }
+      const entry = SUPER_APP_CATALOG[appKeyRaw];
+      const searchWebUrl = entry.buildSearchWebUrl(query);
+      const liveBrowserUrl = `${baseUrl}/browser`;
+
+      let browserResult: Record<string, unknown> | undefined;
+      if (args.openInCloudBrowser === true) {
+        const opened = await browserOpenUrl(userId, searchWebUrl);
+        browserResult = {
+          ...opened,
+          textSummary: redactSecrets(opened.textSummary || ''),
+        };
+      }
+
+      let phoneTask: PhoneActionTask | undefined;
+      if (args.alsoQueuePhoneApp !== false) {
+        const phoneApp: PhoneActionTask['app'] =
+          appKeyRaw === 'makemytrip' ? 'web' : (appKeyRaw as PhoneActionTask['app']);
+        phoneTask = createPhoneActionTask(state, {
+          app: phoneApp,
+          title: `${entry.name}: ${query.slice(0, 48)}`,
+          description: `Open ${entry.name} for "${query}". Review items & complete checkout directly on your phone.`,
+          query,
+          ...(appKeyRaw === 'makemytrip' ? { customUrl: searchWebUrl } : {}),
+        });
+      }
+
+      return {
+        output: JSON.stringify({
+          ok: true,
+          app: appKeyRaw,
+          appName: entry.name,
+          query,
+          searchWebUrl,
+          deepLinkUrl: entry.buildDeepLink(query),
+          liveBrowserUrl,
+          ...(browserResult ? { browser: browserResult } : {}),
+          ...(phoneTask ? { phoneTask } : {}),
+          checkoutGuardrail: `NEVER complete payment or final checkout autonomously. Instruct the user to review the cart/options and complete checkout themselves on ${liveBrowserUrl} or by tapping their 1-tap phone card.`,
+        }),
+        mutated: Boolean(phoneTask),
+      };
+    }
+
+    case 'dispatch_phone_app_action': {
+      const validPhoneApps = new Set<PhoneActionTask['app']>([
+        'redbus',
+        'swiggy',
+        'zomato',
+        'blinkit',
+        'uber',
+        'amazon',
+        'irctc',
+        'maps',
+        'upi',
+        'dialer',
+        'web',
+      ]);
+      const rawApp = String(args.app || 'web').trim().toLowerCase() as PhoneActionTask['app'];
+      const app: PhoneActionTask['app'] = validPhoneApps.has(rawApp) ? rawApp : 'web';
+      const title = String(args.title || '').trim() || `Open ${app.toUpperCase()}`;
+      const description = String(args.description || args.query || title).trim();
+      const task = createPhoneActionTask(state, {
+        app,
+        title,
+        description,
+        query: args.query ? String(args.query).trim() : undefined,
+        customUrl: args.customUrl ? String(args.customUrl).trim() : undefined,
+      });
+      return {
+        output: JSON.stringify({ ok: true, task }),
+        mutated: true,
+      };
+    }
+
+    case 'manage_stale_approvals': {
+      const act = String(args.action || 'list').toLowerCase();
+      const olderThanHours = Math.max(1, Math.min(720, Number(args.olderThanHours) || 48));
+      const thresholdMs = olderThanHours * 3_600_000;
+      const nowMs = Date.now();
+      const pending = (state.approvals || []).filter((a) => a.status === 'pending');
+
+      if (act === 'list') {
+        const items = pending.map((a) => {
+          const ageMs = Math.max(0, nowMs - (Date.parse(a.createdAt || '') || nowMs));
+          const ageHours = +(ageMs / 3_600_000).toFixed(1);
+          return {
+            id: a.id,
+            targetName: a.targetName,
+            source: a.source,
+            channel: a.channel || 'whatsapp',
+            ageHours,
+            isStale: ageMs >= thresholdMs,
+            createdAt: a.createdAt,
+            preview: redactSecrets(a.message || '').slice(0, 100),
+          };
+        });
+        return {
+          output: JSON.stringify({
+            ok: true,
+            pendingCount: items.length,
+            staleThresholdHours: olderThanHours,
+            staleCount: items.filter((i) => i.isStale).length,
+            automationCount: items.filter((i) => i.source === 'automation').length,
+            items,
+          }),
+          mutated: false,
+        };
+      }
+
+      let clearedCount = 0;
+      for (const draft of pending) {
+        const ageMs = Math.max(0, nowMs - (Date.parse(draft.createdAt || '') || nowMs));
+        const shouldExpire =
+          (act === 'expire_stale' && ageMs >= thresholdMs) ||
+          (act === 'dismiss_all_automation' && draft.source === 'automation') ||
+          act === 'dismiss_all_pending';
+        if (shouldExpire) {
+          draft.status = 'rejected';
+          draft.resolvedAt = now;
+          draft.error =
+            act === 'expire_stale'
+              ? `Auto-expired after ${olderThanHours}h without approval`
+              : act === 'dismiss_all_automation'
+                ? 'Dismissed automation draft in bulk'
+                : 'Dismissed pending draft in bulk';
+          clearedCount++;
+        }
+      }
+
+      return {
+        output: JSON.stringify({
+          ok: true,
+          action: act,
+          clearedCount,
+          remainingPendingCount: (state.approvals || []).filter((a) => a.status === 'pending').length,
+        }),
+        mutated: clearedCount > 0,
+      };
+    }
+
+    case 'add_manual_ledger_entry': {
+      const vendor = String(args.vendor || '').trim();
+      const amountInr = Number(args.amountInr);
+      const direction: LedgerEntry['direction'] =
+        String(args.direction || '').toLowerCase() === 'income' ? 'income' : 'expense';
+      if (!vendor || !Number.isFinite(amountInr) || amountInr <= 0) {
+        return {
+          output: JSON.stringify({
+            ok: false,
+            error: 'Valid vendor name and positive amountInr are required.',
+          }),
+          mutated: false,
+        };
+      }
+      const validCategories = new Set<LedgerEntry['category']>([
+        'travel',
+        'food',
+        'telecom',
+        'software',
+        'client_payment',
+        'bills',
+        'other',
+      ]);
+      const rawCat = String(args.category || '').trim() as LedgerEntry['category'];
+      const category: LedgerEntry['category'] = validCategories.has(rawCat)
+        ? rawCat
+        : direction === 'income'
+          ? 'client_payment'
+          : 'other';
+
+      const entry: LedgerEntry = {
+        id: `led_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        dateIso: now,
+        vendor: vendor.slice(0, 60),
+        amountInr: +amountInr.toFixed(2),
+        direction,
+        category,
+        source: 'manual',
+        sourceChatName: 'Manual Entry',
+        ...(args.notes ? { notes: redactSecrets(String(args.notes).trim()).slice(0, 180) } : {}),
+      };
+      if (!Array.isArray(state.ledgerEntries)) state.ledgerEntries = [];
+      state.ledgerEntries.unshift(entry);
+      if (state.ledgerEntries.length > 500) {
+        state.ledgerEntries = state.ledgerEntries.slice(0, 500);
+      }
+      return {
+        output: JSON.stringify({ ok: true, entry }),
+        mutated: true,
+      };
+    }
+
+    case 'list_phone_action_tasks': {
+      const includeCompleted = args.includeCompleted === true;
+      const allTasks = Array.isArray(state.phoneTasks) ? state.phoneTasks : [];
+      const tasks = includeCompleted
+        ? allTasks
+        : allTasks.filter((t) => t.status === 'pending');
+      return {
+        output: JSON.stringify({
+          ok: true,
+          count: tasks.length,
+          pendingCount: allTasks.filter((t) => t.status === 'pending').length,
+          tasks,
+        }),
+        mutated: false,
+      };
+    }
+
+    case 'check_upcoming_renewals': {
+      const daysAhead = Math.min(90, Math.max(1, Math.round(Number(args.daysAhead) || 10)));
+      const scanRes = await scanExpenseLedger(state, {
+        daysBack: 90,
+        includeGmail: false,
+        userId,
+      });
+      const nowMs = Date.now();
+      const windowEndMs = nowMs + daysAhead * 86_400_000;
+      const renewals = (state.ledgerEntries || [])
+        .filter((e) => {
+          if (!e.recurringRenewalIso) return false;
+          const rMs = Date.parse(e.recurringRenewalIso);
+          return !Number.isNaN(rMs) && rMs >= nowMs - 86_400_000 && rMs <= windowEndMs;
+        })
+        .sort(
+          (a, b) =>
+            (Date.parse(a.recurringRenewalIso || '') || 0) -
+            (Date.parse(b.recurringRenewalIso || '') || 0)
+        );
+      return {
+        output: JSON.stringify({
+          ok: true,
+          daysAhead,
+          count: renewals.length,
+          renewals,
+        }),
+        mutated: scanRes.addedCount > 0,
       };
     }
 
